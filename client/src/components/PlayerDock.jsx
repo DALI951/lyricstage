@@ -33,6 +33,7 @@ const SPEEDS = [0.75, 0.85, 1, 1.1, 1.25];
 export default function PlayerDock({
   song,
   isPlaying,
+  isViewingOther = false,
   isSilentTimer = false,
   currentSec,
   durationSec,
@@ -75,6 +76,7 @@ export default function PlayerDock({
   onOpenQueue,
   onToggleFocus,
   onToggleFullscreen,
+  onFocusPlayingSong = null,
 }) {
   const barRef = useRef(null);
   const subInputRef = useRef(null);
@@ -199,25 +201,48 @@ export default function PlayerDock({
       </div>
 
       <div className="dock-body">
-        {/* Left: Mini track info */}
+        {/* Left: Mini track info (single playback deck — click to return when browsing another song) */}
         <div className="dock-left">
           {song ? (
             <>
-              <div className="dock-thumb">
-                {song.coverUrl ? (
-                  <img src={song.coverUrl} alt="" />
-                ) : (
-                  <span className="dock-thumb-fallback">♪</span>
-                )}
-              </div>
-              <div className="dock-meta">
-                <div className="dock-title">{song.title}</div>
-                <div className="dock-sub">
-                  <span>{song.artist || 'Unknown'}</span>
-                  <span className="dock-dot">·</span>
-                  <span className="dock-time-mono">
-                    {formatTime(currentSec)} / {formatTime(durationSec || song.durationSec || 0)}
-                  </span>
+              <div
+                className={`dock-left-jump ${isViewingOther ? 'is-clickable' : ''}`}
+                onClick={isViewingOther && onFocusPlayingSong ? onFocusPlayingSong : undefined}
+                role={isViewingOther ? 'button' : undefined}
+                tabIndex={isViewingOther ? 0 : undefined}
+                onKeyDown={
+                  isViewingOther && onFocusPlayingSong
+                    ? (e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onFocusPlayingSong();
+                        }
+                      }
+                    : undefined
+                }
+                title={isViewingOther ? `Return to playing track: ${song.title}` : song.title}
+              >
+                <div className="dock-thumb">
+                  {song.coverUrl ? (
+                    <img src={song.coverUrl} alt="" />
+                  ) : (
+                    <span className="dock-thumb-fallback">♪</span>
+                  )}
+                </div>
+                <div className="dock-meta">
+                  <div className="dock-title">
+                    <span>{song.title}</span>
+                    {isViewingOther && isPlaying && (
+                      <span className="dock-playing-badge">Playing</span>
+                    )}
+                  </div>
+                  <div className="dock-sub">
+                    <span>{song.artist || 'Unknown'}</span>
+                    <span className="dock-dot">·</span>
+                    <span className="dock-time-mono">
+                      {formatTime(currentSec)} / {formatTime(durationSec || song.durationSec || 0)}
+                    </span>
+                  </div>
                 </div>
               </div>
               <button
@@ -394,7 +419,15 @@ export default function PlayerDock({
                     }}
                   >
                     <Wand2 size={15} />
-                    <span>{busyAction === 'sync' ? 'Syncing with Gemini…' : 'AI Re-Sync Vocals'}</span>
+                    <span>
+                      {busyAction === 'sync'
+                        ? song.source === 'youtube' && !song.audioFile
+                          ? 'Fetching subtitles…'
+                          : 'Syncing with Gemini…'
+                        : song.source === 'youtube' && !song.audioFile
+                          ? 'Re-Sync YouTube Subtitles'
+                          : 'AI Re-Sync Vocals'}
+                    </span>
                   </button>
 
                   <button

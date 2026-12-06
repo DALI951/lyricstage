@@ -11,6 +11,7 @@ import {
   parseSrtOrVttContent,
   parseSubtitleAuto,
 } from '../server/lib/subtitle-io.js';
+import { parseCaptionPayload } from '../server/lib/youtube-extractor.js';
 
 describe('LyricStage v2.0 subtitle-io', () => {
   it('parses standard and enhanced word-level LRC with metadata & repeated tags', () => {
@@ -131,6 +132,162 @@ describe('LyricStage v2.0 playlists, search & backup (isolated temp dir)', () =>
       const restored = store.importLibraryBackup(backup);
       assert.equal(restored.added, 1);
       assert.equal(store.listSongs().length, 1);
+    } finally {
+      delete process.env.LYRICSTAGE_DATA_DIR;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('LyricStage v2.0.1 YouTube caption parser', () => {
+  it('parses YouTube json3 timedtext payloads without dropping mid-song cues', () => {
+    const json3 = JSON.stringify({
+      events: [
+        { tStartMs: 78500, dDurationMs: 7600, segs: [{ utf8: 'Eu juro, que eu vou matar você' }] },
+        { tStartMs: 86100, dDurationMs: 4700, segs: [{ utf8: 'Larguei ' }, { utf8: 'minha Alma' }] },
+        { tStartMs: 91200, dDurationMs: 8500, segs: [{ utf8: 'Tudo pra um dia te matar' }] },
+      ],
+    });
+    const parsed = parseCaptionPayload(json3, 'json3', false);
+    assert.ok(Array.isArray(parsed.cues));
+    assert.equal(parsed.cues.length, 3);
+    assert.equal(parsed.cues[1].startMs, 86100);
+    assert.match(parsed.cues[1].text, /Larguei minha Alma/);
+  });
+
+  it('parses YouTube XML srv3 (<timedtext format="3">) and VTT fallback payloads', () => {
+    const srv3 = `<?xml version="1.0" encoding="utf-8" ?>
+<timedtext format="3">
+<body>
+  <p t="86100" d="4700"><s>Larguei </s><s t="1200">minha Alma</s></p>
+  <p t="91200" d="8500">Tudo pra um dia te matar</p>
+</body>
+</timedtext>`;
+    const parsedXml = parseCaptionPayload(srv3, 'srv3', false);
+    assert.ok(parsedXml.cues.length >= 2);
+    assert.equal(parsedXml.cues[0].startMs, 86100);
+    assert.match(parsedXml.cues[0].text, /Larguei/);
+
+    const vtt = `WEBVTT
+
+00:01:26.100 --> 00:01:30.800
+Larguei minha Alma
+`;
+    const parsedVtt = parseCaptionPayload(vtt, 'vtt', false);
+    assert.equal(parsedVtt.cues.length, 1);
+    assert.equal(parsedVtt.cues[0].startMs, 86100);
+    assert.equal(parsedVtt.cues[0].text, 'Larguei minha Alma');
+  });
+});
+
+describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
+  it('merges songs bidirectionally, preserves treated cues & local audio, deduplicates externalId, and honors tombstones', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-sync-test-'));
+    process.env.LYRICSTAGE_DATA_DIR = tmpDir;
+    const t = Date.now() + 1;
+    const store = await import(`../server/lib/library-store.js?t=${t}`);
+    const syncSvc = await import(`../server/lib/sync-service.js?t=${t}`);
+    try {
+      // Seed treated local song with real audio file on disk
+      const dir = store.ensureSongMediaDir('suno_local1');
+      fs.writeFileSync(path.join(dir, 'audio.mp3'), Buffer.from('ID3testmp3payload'));
+      store.upsertSong({
+        id: 'suno_local1',
+        source: 'suno',
+        externalId: '11111111-1111-1111-1111-111111111111',
+        title: 'Pink Static',
+        audioFile: 'audio.mp3',
+        audioUrl: '/api/media/suno_local1/audio.mp3',
+        timingSource: 'ai-word',
+        cues: [{ id: 0, text: 'Glow of a screen', startMs: 1000, endMs: 3000 }],
+        tracks: { english: { 0: 'Glow of a screen' } },
+        playCount: 2,
+      });
+
+      store.upsertSong({
+        id: 'yt_old_del',
+        source: 'youtube',
+        externalId: 'aaaaaaaaaaa',
+        youtubeId: 'aaaaaaaaaaa',
+        title: 'Deleted On Phone',
+        cues: [],
+      });
+
+      const future = Date.now() + 60000;
+      const merged = store.mergeSyncState({
+        songs: [
+          // Same Suno externalId with different ID, newer updatedAt (favorited on phone) but untreated bpm cues
+          {
+            id: 'suno_phone_dup',
+            source: 'suno',
+            externalId: '11111111-1111-1111-1111-111111111111',
+            title: 'Pink Static',
+            favorite: true,
+            playCount: 5,
+            timingSource: 'bpm',
+            cues: [{ id: 0, text: 'Untreated bpm line', startMs: 0, endMs: 2000 }],
+            tracks: { phonetic: { 0: 'gloh ov ah skreen' } },
+            updatedAt: future,
+          },
+          // Brand new song added on phone
+          {
+            id: 'yt_phone_new',
+            source: 'youtube',
+            externalId: '6COk1VYyIlY',
+            youtubeId: '6COk1VYyIlY',
+            title: 'Daarui - Thorfinn',
+            timingSource: 'yt-cc',
+            cues: [{ id: 0, text: 'Larguei minha Alma', startMs: 86100, endMs: 90800 }],
+            updatedAt: future,
+          },
+        ],
+        deletedSongs: { yt_old_del: future },
+      });
+
+      assert.equal(merged.added, 1);
+      assert.equal(merged.deleted, 1);
+      assert.equal(merged.totalSongs, 2);
+
+      const pink = store.getSong('suno_local1');
+      assert.ok(pink);
+      assert.equal(pink.favorite, true);
+      assert.equal(pink.playCount, 5);
+      assert.equal(pink.timingSource, 'ai-word'); // preserved treated cues!
+      assert.equal(pink.audioFile, 'audio.mp3'); // preserved local MP3!
+      assert.equal(pink.tracks.phonetic[0], 'gloh ov ah skreen'); // merged track!
+      assert.equal(pink.tracks.english[0], 'Glow of a screen');
+
+      // Portable snapshot must NOT expose local disk audioFile or audioUrl
+      const snap = syncSvc.buildCloudSnapshot();
+      const snapPink = snap.songs.find((s) => s.id === 'suno_local1');
+      assert.equal(snapPink.audioFile, undefined);
+      assert.equal(snapPink.audioUrl, undefined);
+      assert.match(snapPink.remoteAudioUrl, /cdn1\.suno\.ai\/11111111/);
+
+      // AES-256-GCM vault round-trip & wrong-passphrase rejection
+      const env = syncSvc.encryptSecretEnvelope({ apiKey: 'test-key-1234', model: 'gemini-3.5-flash-lite' }, 'my-pass-99');
+      assert.equal(env.format, 'ls-vault-v1');
+      assert.equal(JSON.stringify(env).includes('test-key-1234'), false);
+      const dec = syncSvc.decryptSecretEnvelope(env, 'my-pass-99');
+      assert.equal(dec.apiKey, 'test-key-1234');
+      assert.throws(() => syncSvc.decryptSecretEnvelope(env, 'wrong-pass'), /Wrong passphrase/);
+
+      // One-time 6-digit pairing session + device token auth
+      const pair = syncSvc.createPairingSession('http://192.168.1.50:4785');
+      assert.match(pair.code, /^\d{6}$/);
+      const redeemed = syncSvc.redeemPairingCode(pair.code, { deviceName: 'Pixel Test' });
+      assert.ok(redeemed.syncToken.startsWith('lsync_'));
+      assert.ok(syncSvc.verifyDeviceToken(redeemed.syncToken));
+      assert.throws(() => syncSvc.redeemPairingCode(pair.code), /expired/i); // one-time use!
+
+      // Hard-refuse syncing to a PUBLIC GitHub repo
+      await assert.rejects(
+        () =>
+          syncSvc.ensurePrivateGitHubRepo('fake-tok', 'user/public-repo', {
+            fetchImpl: async () => new Response(JSON.stringify({ full_name: 'user/public-repo', private: false }), { status: 200 }),
+          }),
+        /PUBLIC repository/i
+      );
     } finally {
       delete process.env.LYRICSTAGE_DATA_DIR;
       fs.rmSync(tmpDir, { recursive: true, force: true });

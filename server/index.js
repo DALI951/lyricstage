@@ -11,6 +11,7 @@ import {
   importKeyFromExtension,
   readSettings,
   resolveApiKey,
+  resolveCloudToken,
   sanitizeSettingsForClient,
   writeSettings,
 } from './lib/config.js';
@@ -32,6 +33,7 @@ import {
   importLibraryBackup,
   listPlaylists,
   listSongs,
+  mergeSyncState,
   recordSongPlay,
   searchLibraryLyrics,
   toggleSongInPlaylist,
@@ -39,10 +41,28 @@ import {
   updateSong,
   upsertSong,
 } from './lib/library-store.js';
+import {
+  buildAudioInventory,
+  buildCloudSnapshot,
+  buildDeviceSyncConfig,
+  createPairingSession,
+  ensurePrivateGitHubRepo,
+  getActivePairingSession,
+  hydrateMissingRemoteMedia,
+  listPairedDevices,
+  pullEncryptedKeyVault,
+  pushEncryptedKeyVault,
+  redeemPairingCode,
+  revokePairedDevice,
+  scheduleAutoCloudSync,
+  startCloudSyncLoop,
+  syncWithGitHubCloud,
+  verifyDeviceToken,
+} from './lib/sync-service.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
-import { downloadSunoAssets, fetchSunoSong, isSunoUrl } from './lib/suno-extractor.js';
+import { downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
 import { downloadYouTubeThumbnail, inspectYouTubeVideo, isYouTubeUrl } from './lib/youtube-extractor.js';
 import {
   analyzeSongInsights,
@@ -53,7 +73,7 @@ import {
   transformLyrics,
 } from './lib/gemini-service.js';
 
-const APP_VERSION = '2.0.0';
+const APP_VERSION = '2.1.0';
 const GITHUB_REPO = 'DALI951/lyricstage';
 let _updateCache = { at: 0, data: null };
 const _sseClients = new Set();
@@ -103,7 +123,72 @@ ensureDataDirs();
 
 const app = express();
 app.disable('x-powered-by');
-app.use(express.json({ limit: '6mb' }));
+app.use(express.json({ limit: '16mb' }));
+
+// Restricted CORS for local app, mobile WebViews, and the LyricStage Chrome/Edge browser extension
+app.use((req, res, next) => {
+  const origin = String(req.headers.origin || '');
+  if (
+    !origin ||
+    origin === 'null' ||
+    /^(?:chrome|edge|moz)-extension:\/\//i.test(origin) ||
+    /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)
+  ) {
+    res.setHeader('Access-Control-Allow-Origin', origin || '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-LyricStage-Token');
+  }
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+function isLocalRequest(req) {
+  const ip = String(req.ip || req.socket?.remoteAddress || '');
+  return ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
+}
+
+function requireLocalOnly(req, res, next) {
+  if (!isLocalRequest(req)) {
+    return res.status(403).json({ error: 'This admin action is only allowed directly on the PC.' });
+  }
+  next();
+}
+
+function requireSyncAuth(req, res, next) {
+  if (isLocalRequest(req)) return next();
+  const tok = req.headers['x-lyricstage-token'] || req.query?.token || '';
+  const device = verifyDeviceToken(tok);
+  if (!device) {
+    return res.status(401).json({
+      code: 'SYNC_UNAUTHORIZED',
+      error: 'Device not paired. Enter the 6-digit pairing code shown in PC Settings.',
+    });
+  }
+  req.syncDevice = device;
+  next();
+}
+
+function notifyLibrarySynced(info = {}) {
+  broadcastSse('library_changed', { reason: info.type || 'sync', ts: Date.now(), ...info });
+}
+
+// Automatically schedule debounced private GitHub cloud sync after library mutations
+app.use((req, res, next) => {
+  res.on('finish', () => {
+    if (
+      res.statusCode >= 200 &&
+      res.statusCode < 300 &&
+      ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) &&
+      (req.path.startsWith('/api/songs') ||
+        req.path.startsWith('/api/playlists') ||
+        req.path === '/api/library/restore' ||
+        req.path === '/api/extension/send')
+    ) {
+      scheduleAutoCloudSync(notifyLibrarySynced);
+    }
+  });
+  next();
+});
 
 // Upload middleware (in-memory up to 45 MB for local audio + cover uploads)
 const upload = multer({
@@ -182,7 +267,17 @@ function safeDownloadFilename(title, ext) {
 // ---------------------------------------------------------------------------
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, app: 'LyricStage', version: APP_VERSION });
+  const st = readSettings();
+  res.json({
+    ok: true,
+    app: 'LyricStage',
+    version: APP_VERSION,
+    hasApiKey: Boolean(resolveApiKey()),
+    songCount: listSongs().length,
+    cloudSyncEnabled: Boolean(st.cloudSyncEnabled && st.cloudSyncRepo && resolveCloudToken()),
+    cloudSyncRepo: st.cloudSyncRepo || '',
+    deviceName: st.syncDeviceName || 'LyricStage PC',
+  });
 });
 
 app.get('/api/network-info', (req, res) => {
@@ -670,100 +765,434 @@ app.post('/api/songs/import/suno/preview', async (req, res) => {
   }
 });
 
-app.post('/api/songs/import/suno', async (req, res) => {
+// ---------------------------------------------------------------------------
+// Unified Suno Auto-Download + Direct AI Treat Pipeline + Browser Extension API
+// ---------------------------------------------------------------------------
+
+async function runSunoImportPipeline({
+  url,
+  overrideLyrics = '',
+  titleOverride = '',
+  artistOverride = '',
+  styleTagsOverride = '',
+  audioUrlHint = '',
+  uploadedAudioFile = null,
+  forceNew = false,
+  autoSync = true,
+  waitForSync = false,
+  broadcastLive = false,
+  sourceTag = 'app',
+}) {
+  const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const emit = (stage, message, extra = {}) => {
+    if (broadcastLive) {
+      broadcastSse('import_progress', { jobId, source: sourceTag, kind: 'suno', stage, message, ts: Date.now(), ...extra });
+    }
+  };
+
+  emit('extracting', 'Reading Suno song metadata & lyrics…');
+  const extracted = await fetchSunoSong(url);
+
+  const existing = !forceNew ? findSongByExternalId('suno', extracted.externalId) : null;
+  const songId = existing ? existing.id : createSongId('suno');
+  const mediaDir = ensureSongMediaDir(songId);
+
+  emit('downloading', `Downloading MP3 & cover for “${titleOverride || extracted.title}”…`);
+
+  // Prefer validated audio buffer sent directly from the user's open Suno browser tab when available
+  let tabAudio = null;
+  if (uploadedAudioFile?.buffer && uploadedAudioFile.buffer.byteLength > 1024 && isValidRawAudioBuffer(uploadedAudioFile.buffer)) {
+    tabAudio = saveUploadedBuffer(mediaDir, 'audio', uploadedAudioFile, '.mp3', ALLOWED_AUDIO_EXTS);
+  }
+
+  const assets = await downloadSunoAssets(extracted, mediaDir, fetch, {
+    audioUrlHint: tabAudio ? '' : audioUrlHint,
+  });
+  const finalAudio = tabAudio || assets.audio;
+
+  const lyricsSource = overrideLyrics || extracted.rawLyrics;
+  const parsed = parseLyricBlock(lyricsSource, {
+    title: titleOverride || extracted.title,
+    artist: artistOverride || extracted.artist,
+    styleTags: styleTagsOverride || extracted.styleTags,
+    displayTags: extracted.displayTags.length > 0 ? extracted.displayTags : undefined,
+    durationSec: extracted.durationSec,
+  });
+
+  const mood = inferMood({
+    title: parsed.title,
+    styleTags: parsed.styleTags,
+    lyrics: parsed.rawLyrics,
+    bpm: parsed.bpm,
+  });
+
+  const keepUploadedAudio = !finalAudio && existing?.audioSource === 'upload' && existing?.audioFile;
+  if (!finalAudio && !keepUploadedAudio) {
+    removeMatchingPrefix(mediaDir, 'audio');
+  }
+
+  const alreadyWordSynced = Boolean(
+    existing &&
+      !overrideLyrics &&
+      (existing.timingSource === 'ai-word' || existing.timingSource === 'manual') &&
+      Array.isArray(existing.cues) &&
+      existing.cues.length > 0
+  );
+
+  const audioSourceKind = tabAudio
+    ? 'extension-capture'
+    : assets.audio
+      ? 'suno-cdn'
+      : keepUploadedAudio
+        ? 'upload'
+        : 'none';
+
+  const remoteAudioUrl =
+    assets.audioSourceUrl ||
+    extracted.remoteAudioUrl ||
+    (extracted.externalId ? `https://cdn1.suno.ai/${String(extracted.externalId).toLowerCase()}.mp3` : '');
+
+  let song = upsertSong({
+    id: songId,
+    source: 'suno',
+    sourceUrl: extracted.sourceUrl,
+    embedUrl: extracted.embedUrl || '',
+    externalId: extracted.externalId,
+    remoteAudioUrl,
+    remoteCoverUrl: extracted.coverUrl || existing?.remoteCoverUrl || '',
+    title: parsed.title,
+    artist: parsed.artist,
+    artistHandle: extracted.artistHandle,
+    modelVersion: extracted.modelVersion,
+    isPublic: extracted.isPublic,
+    isInstrumental: extracted.isInstrumental,
+    audioFile: finalAudio?.fileName || (keepUploadedAudio ? existing.audioFile : ''),
+    audioMime: finalAudio?.mimeType || (keepUploadedAudio ? existing.audioMime : ''),
+    audioUrl: finalAudio
+      ? mediaUrl(songId, finalAudio.fileName)
+      : keepUploadedAudio
+        ? existing.audioUrl
+        : '',
+    audioSource: audioSourceKind,
+    audioProtected: Boolean(assets.audioProtected && !finalAudio && !keepUploadedAudio),
+    coverFile: assets.cover?.fileName || existing?.coverFile || '',
+    coverUrl: assets.cover
+      ? mediaUrl(songId, assets.cover.fileName)
+      : existing?.coverUrl || extracted.coverUrl || '',
+    avatarFile: assets.avatar?.fileName || existing?.avatarFile || '',
+    avatarUrl: assets.avatar
+      ? mediaUrl(songId, assets.avatar.fileName)
+      : existing?.avatarUrl || '',
+    durationSec: parsed.durationSec || extracted.durationSec || 0,
+    bpm: parsed.bpm,
+    styleTags: parsed.styleTags,
+    displayTags: parsed.displayTags,
+    rawLyrics: alreadyWordSynced ? existing.rawLyrics : parsed.rawLyrics,
+    sections: alreadyWordSynced ? existing.sections : parsed.sections,
+    cues: alreadyWordSynced ? existing.cues : parsed.cues,
+    tracks: alreadyWordSynced ? existing.tracks || {} : existing?.tracks || {},
+    sourceLanguage: alreadyWordSynced ? existing.sourceLanguage || 'auto' : 'auto',
+    timingSource: alreadyWordSynced ? existing.timingSource : parsed.cues.length > 0 ? 'bpm' : 'none',
+    syncConfidence: alreadyWordSynced ? existing.syncConfidence : null,
+    syncModel: alreadyWordSynced ? existing.syncModel || '' : '',
+    syncOffsetMs: existing?.syncOffsetMs || 0,
+    mood: existing?.mood || mood,
+    partial: extracted.partial && !finalAudio,
+    missingFields: [
+      ...new Set([
+        ...(finalAudio || keepUploadedAudio ? extracted.missingFields.filter((f) => f !== 'audio') : extracted.missingFields),
+        ...(parsed.cues.length === 0 && !extracted.isInstrumental ? ['lyrics'] : []),
+      ]),
+    ],
+    favorite: existing?.favorite || false,
+  });
+
+  const hasSavedAudio = Boolean(song.audioFile);
+  const apiKey = resolveApiKey();
+  const shouldAutoTreat = Boolean(
+    autoSync && hasSavedAudio && apiKey && !alreadyWordSynced && !song.isInstrumental
+  );
+
+  if (broadcastLive) {
+    emit(
+      shouldAutoTreat ? 'syncing' : 'ready',
+      shouldAutoTreat
+        ? `Downloaded “${song.title}” — syncing exact vocal timestamps with Gemini AI…`
+        : hasSavedAudio
+          ? `“${song.title}” is ready to play!`
+          : `Imported “${song.title}” (Suno protected this audio — attach an MP3 if needed).`,
+      { songId: song.id, song, focus: true, autoSyncing: shouldAutoTreat }
+    );
+    broadcastSse('library_changed', { reason: 'suno_import', songId: song.id, ts: Date.now() });
+  }
+
+  const doTreat = async () => {
+    const audioPath = getMediaFilePath(song.id, song.audioFile);
+    if (!audioPath || !fs.existsSync(audioPath)) return song;
+    try {
+      const settings = readSettings();
+      const result = await syncLyricsWithAudio({
+        apiKey,
+        model: settings.model,
+        audioPath,
+        mimeType: song.audioMime,
+        cues: song.cues || [],
+        durationSec: song.durationSec,
+        title: song.title,
+        styleTags: song.styleTags,
+      });
+      const patch = {
+        cues: result.cues,
+        timingSource: result.timingSource,
+        syncConfidence: result.confidence,
+        syncModel: result.modelUsed,
+      };
+      if (result.sourceLanguage && result.sourceLanguage !== 'auto') {
+        patch.sourceLanguage = result.sourceLanguage;
+      }
+      if (!song.rawLyrics && result.cues.length > 0) {
+        patch.rawLyrics = result.cues.map((c) => c.text).join('\n');
+      }
+      const treated = updateSong(song.id, patch);
+      if (treated) song = treated;
+      emit(
+        'ready',
+        `“${song.title}” synced (${Math.round((result.confidence || 0.9) * 100)}% match) — ready!`,
+        { songId: song.id, song, synced: true, modelUsed: result.modelUsed }
+      );
+      broadcastSse('library_changed', { reason: 'suno_synced', songId: song.id, ts: Date.now() });
+      scheduleAutoCloudSync(notifyLibrarySynced);
+      return song;
+    } catch (syncErr) {
+      emit('ready', `“${song.title}” downloaded (AI sync skipped: ${syncErr?.message || 'error'}).`, {
+        songId: song.id,
+        song,
+        synced: false,
+      });
+      return song;
+    }
+  };
+
+  if (shouldAutoTreat) {
+    if (waitForSync) {
+      await doTreat();
+    } else {
+      doTreat().catch(() => {});
+    }
+  }
+
+  return { song, reused: Boolean(existing), audioDownloaded: hasSavedAudio, autoSyncing: shouldAutoTreat };
+}
+
+app.post('/api/songs/import/suno', upload.single('audio'), async (req, res) => {
   try {
     const url = String(req.body?.url || '').trim();
-    const overrideLyrics = typeof req.body?.rawLyrics === 'string' ? req.body.rawLyrics.trim() : '';
-    const forceNew = Boolean(req.body?.forceNew);
-
-    const extracted = await fetchSunoSong(url);
-
-    // Reuse existing song record if same Suno UUID already imported (unless forceNew)
-    const existing = !forceNew ? findSongByExternalId('suno', extracted.externalId) : null;
-    const songId = existing ? existing.id : createSongId('suno');
-    const mediaDir = ensureSongMediaDir(songId);
-
-    const assets = await downloadSunoAssets(extracted, mediaDir);
-
-    const lyricsSource = overrideLyrics || extracted.rawLyrics;
-    const parsed = parseLyricBlock(lyricsSource, {
-      title: req.body?.title?.trim() || extracted.title,
-      artist: req.body?.artist?.trim() || extracted.artist,
-      styleTags: req.body?.styleTags?.trim() || extracted.styleTags,
-      displayTags: extracted.displayTags.length > 0 ? extracted.displayTags : undefined,
-      durationSec: extracted.durationSec,
+    const autoSync =
+      req.body?.autoSync === undefined
+        ? false // UI AddSongModal handles its own autoSync toast unless explicitly requested
+        : String(req.body.autoSync) !== 'false' && req.body.autoSync !== false;
+    const waitForSync = String(req.body?.waitForSync) === 'true' || req.body?.waitForSync === true;
+    const result = await runSunoImportPipeline({
+      url,
+      overrideLyrics: typeof req.body?.rawLyrics === 'string' ? req.body.rawLyrics.trim() : '',
+      titleOverride: typeof req.body?.title === 'string' ? req.body.title.trim() : '',
+      artistOverride: typeof req.body?.artist === 'string' ? req.body.artist.trim() : '',
+      styleTagsOverride: typeof req.body?.styleTags === 'string' ? req.body.styleTags.trim() : '',
+      audioUrlHint: typeof req.body?.audioUrlHint === 'string' ? req.body.audioUrlHint.trim() : '',
+      uploadedAudioFile: req.file || null,
+      forceNew: String(req.body?.forceNew) === 'true' || req.body?.forceNew === true,
+      autoSync,
+      waitForSync,
+      broadcastLive: autoSync,
+      sourceTag: 'app',
     });
-
-    const mood = inferMood({
-      title: parsed.title,
-      styleTags: parsed.styleTags,
-      lyrics: parsed.rawLyrics,
-      bpm: parsed.bpm,
-    });
-
-    const keepUploadedAudio = existing?.audioSource === 'upload' && existing?.audioFile;
-    if (!assets.audio && !keepUploadedAudio) {
-      removeMatchingPrefix(mediaDir, 'audio');
-    }
-
-    const song = upsertSong({
-      id: songId,
-      source: 'suno',
-      sourceUrl: extracted.sourceUrl,
-      embedUrl: extracted.embedUrl || '',
-      externalId: extracted.externalId,
-      title: parsed.title,
-      artist: parsed.artist,
-      artistHandle: extracted.artistHandle,
-      modelVersion: extracted.modelVersion,
-      isPublic: extracted.isPublic,
-      isInstrumental: extracted.isInstrumental,
-      audioFile: assets.audio?.fileName || (keepUploadedAudio ? existing.audioFile : ''),
-      audioMime: assets.audio?.mimeType || (keepUploadedAudio ? existing.audioMime : ''),
-      audioUrl: assets.audio
-        ? mediaUrl(songId, assets.audio.fileName)
-        : keepUploadedAudio
-          ? existing.audioUrl
-          : '',
-      audioSource: assets.audio ? 'suno-cdn' : keepUploadedAudio ? 'upload' : 'embed',
-      audioProtected: Boolean(assets.audioProtected && !keepUploadedAudio),
-      coverFile: assets.cover?.fileName || existing?.coverFile || '',
-      coverUrl: assets.cover
-        ? mediaUrl(songId, assets.cover.fileName)
-        : existing?.coverUrl || '',
-      avatarFile: assets.avatar?.fileName || existing?.avatarFile || '',
-      avatarUrl: assets.avatar
-        ? mediaUrl(songId, assets.avatar.fileName)
-        : existing?.avatarUrl || '',
-      durationSec: parsed.durationSec || extracted.durationSec || 0,
-      bpm: parsed.bpm,
-      styleTags: parsed.styleTags,
-      displayTags: parsed.displayTags,
-      rawLyrics: parsed.rawLyrics,
-      sections: parsed.sections,
-      cues: parsed.cues,
-      tracks: {},
-      sourceLanguage: 'auto',
-      timingSource: 'bpm',
-      syncConfidence: null,
-      syncOffsetMs: 0,
-      mood,
-      partial: extracted.partial,
-      missingFields: [
-        ...new Set([
-          ...extracted.missingFields,
-          ...(parsed.cues.length === 0 && !extracted.isInstrumental ? ['lyrics'] : []),
-        ]),
-      ],
-      favorite: existing?.favorite || false,
-    });
-
-    res.json({ song, reused: Boolean(existing) });
+    res.json(result);
   } catch (err) {
     res.status(err?.code === 'SUNO_NOT_FOUND' ? 404 : err?.code === 'SUNO_PRIVATE' ? 403 : 400).json({
       error: err?.message || 'Failed to import Suno link.',
       code: err?.code || 'SUNO_ERROR',
     });
+  }
+});
+
+// One-click endpoint for the Chrome/Edge/Brave Browser Extension (auto-detects Suno vs YouTube!)
+app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
+  try {
+    const url = String(req.body?.url || '').trim();
+    const autoSync = String(req.body?.autoSync ?? 'true') !== 'false';
+    const skipCaptions = String(req.body?.skipCaptions ?? 'false') === 'true';
+
+    if (isSunoUrl(url)) {
+      const result = await runSunoImportPipeline({
+        url,
+        overrideLyrics: typeof req.body?.rawLyricsHint === 'string' ? req.body.rawLyricsHint.trim() : '',
+        titleOverride: typeof req.body?.titleHint === 'string' ? req.body.titleHint.trim() : '',
+        artistOverride: typeof req.body?.artistHint === 'string' ? req.body.artistHint.trim() : '',
+        audioUrlHint: typeof req.body?.audioUrlHint === 'string' ? req.body.audioUrlHint.trim() : '',
+        uploadedAudioFile: req.file || null,
+        autoSync,
+        waitForSync: false, // opens immediately in PC app & streams AI sync progress over SSE!
+        broadcastLive: true,
+        sourceTag: 'extension',
+      });
+      return res.json({ ok: true, kind: 'suno', ...result });
+    }
+
+    if (isYouTubeUrl(url)) {
+      broadcastSse('import_progress', {
+        source: 'extension',
+        kind: 'youtube',
+        stage: 'extracting',
+        message: 'Importing YouTube video & real subtitles…',
+        ts: Date.now(),
+      });
+
+      const info = await inspectYouTubeVideo(url, String(req.body?.captionLang || 'auto'));
+      const existing = findSongByExternalId('youtube', info.youtubeId);
+      const songId = existing ? existing.id : createSongId('yt');
+      const mediaDir = ensureSongMediaDir(songId);
+      const thumb = await downloadYouTubeThumbnail(info.youtubeId, info.thumbnailUrl, mediaDir);
+
+      const cues = skipCaptions ? [] : info.cues;
+      const rawLyrics = cues.map((c) => c.text).join('\n');
+      const timingSource =
+        cues.length === 0
+          ? 'none'
+          : info.hasKaraokeBeats
+            ? 'yt-karaoke'
+            : info.captionTier === 'asr'
+              ? 'yt-asr'
+              : 'yt-cc';
+
+      const mood = inferMood({ title: info.title, styleTags: info.styleTags, lyrics: rawLyrics.slice(0, 600) });
+      if (info.nativePalette?.litColor && /^#[0-9a-fA-F]{6}$/.test(info.nativePalette.litColor)) {
+        mood.palette.lit = info.nativePalette.litColor;
+        mood.palette.accent = info.nativePalette.litColor;
+        mood.palette.glow = hexToRgba(info.nativePalette.litColor, 0.62);
+        mood.palette.accentSoft = hexToRgba(info.nativePalette.litColor, 0.24);
+      }
+
+      const tracks = {};
+      if (!skipCaptions) {
+        if (info.englishTrackMap) tracks.english = info.englishTrackMap;
+        else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && cues.length > 0) {
+          tracks.english = Object.fromEntries(cues.map((c) => [c.id, c.text]));
+        }
+      }
+
+      let song = upsertSong({
+        id: songId,
+        source: 'youtube',
+        sourceUrl: info.sourceUrl,
+        externalId: info.youtubeId,
+        youtubeId: info.youtubeId,
+        remoteCoverUrl: info.thumbnailUrl || `https://i.ytimg.com/vi/${info.youtubeId}/hqdefault.jpg`,
+        title: info.title,
+        artist: info.artist,
+        artistHandle: '',
+        coverFile: thumb?.fileName || existing?.coverFile || '',
+        coverUrl: thumb ? mediaUrl(songId, thumb.fileName) : info.thumbnailUrl,
+        avatarUrl: '',
+        audioUrl: '',
+        durationSec: info.durationSec,
+        bpm: null,
+        styleTags: info.styleTags,
+        displayTags: info.displayTags,
+        rawLyrics,
+        sections: [],
+        cues,
+        tracks,
+        sourceLanguage: info.sourceLanguage,
+        captionTier: info.captionTier,
+        selectedTrackLang: info.selectedTrackLang,
+        availableCaptions: info.availableCaptions,
+        timingSource,
+        syncConfidence: cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
+        syncOffsetMs: existing?.syncOffsetMs || 0,
+        mood,
+        favorite: existing?.favorite || false,
+      });
+
+      const apiKey = resolveApiKey();
+      const needsAiFallback = Boolean(autoSync && !skipCaptions && cues.length === 0 && apiKey);
+
+      broadcastSse('import_progress', {
+        source: 'extension',
+        kind: 'youtube',
+        stage: needsAiFallback ? 'syncing' : 'ready',
+        message: needsAiFallback
+          ? `Imported “${song.title}” — no YouTube captions found, scanning vocals with AI…`
+          : cues.length > 0
+            ? `Imported “${song.title}” with ${cues.length} real YouTube subtitle lines (video stays clean)!`
+            : `Imported “${song.title}” (pure video, no captions found).`,
+        songId: song.id,
+        song,
+        focus: true,
+        preferStageMode: true,
+        ts: Date.now(),
+      });
+      broadcastSse('library_changed', { reason: 'yt_import', songId: song.id, ts: Date.now() });
+
+      if (needsAiFallback) {
+        (async () => {
+          try {
+            const st = readSettings();
+            const tr = await transcribeYouTubeAudio({
+              apiKey,
+              model: st.model,
+              videoId: song.youtubeId,
+              videoTitle: song.title,
+              durationSec: song.durationSec,
+            });
+            const nextTracks = { ...(song.tracks || {}) };
+            if (Object.keys(tr.englishMap).length > 0) nextTracks.english = tr.englishMap;
+            if (Object.keys(tr.phoneticMap).length > 0) nextTracks.phonetic = tr.phoneticMap;
+            song = updateSong(song.id, {
+              cues: tr.cues,
+              rawLyrics: tr.cues.map((c) => c.text).join('\n'),
+              tracks: nextTracks,
+              sourceLanguage: tr.sourceLanguage,
+              timingSource: 'ai-youtube',
+              syncConfidence: 0.82,
+              syncModel: tr.modelUsed,
+            });
+            broadcastSse('import_progress', {
+              source: 'extension',
+              kind: 'youtube',
+              stage: 'ready',
+              message: `AI transcribed ${tr.cues.length} lines for “${song.title}”!`,
+              songId: song.id,
+              song,
+              ts: Date.now(),
+            });
+            broadcastSse('library_changed', { reason: 'yt_ai_synced', songId: song.id, ts: Date.now() });
+            scheduleAutoCloudSync(notifyLibrarySynced);
+          } catch {
+            // keep song without captions
+          }
+        })();
+      }
+
+      return res.json({
+        ok: true,
+        kind: 'youtube',
+        song,
+        reused: Boolean(existing),
+        cueCount: cues.length,
+        fromYouTubeCaptions: cues.length > 0,
+        autoSyncing: needsAiFallback,
+      });
+    }
+
+    return res.status(400).json({ error: 'Unsupported URL. Send a suno.com song link or youtube.com video link.' });
+  } catch (err) {
+    broadcastSse('import_progress', {
+      source: 'extension',
+      stage: 'error',
+      message: err?.message || 'Import failed.',
+      ts: Date.now(),
+    });
+    return res.status(400).json({ error: err?.message || 'Failed to import link from extension.' });
   }
 });
 
@@ -809,6 +1238,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
   try {
     const url = String(req.body?.url || '').trim();
     const captionLang = String(req.body?.captionLang || 'auto');
+    const skipCaptions = Boolean(req.body?.skipCaptions);
     const overrideLyrics = typeof req.body?.rawLyrics === 'string' ? req.body.rawLyrics.trim() : '';
     const forceNew = Boolean(req.body?.forceNew);
 
@@ -819,11 +1249,11 @@ app.post('/api/songs/import/youtube', async (req, res) => {
 
     const thumb = await downloadYouTubeThumbnail(info.youtubeId, info.thumbnailUrl, mediaDir);
 
-    let cues = info.cues;
+    let cues = skipCaptions ? [] : info.cues;
     let sections = [];
-    let rawLyrics = info.cues.map((c) => c.text).join('\n');
+    let rawLyrics = cues.map((c) => c.text).join('\n');
     let timingSource =
-      info.cues.length === 0
+      cues.length === 0
         ? 'none'
         : info.hasKaraokeBeats
           ? 'yt-karaoke'
@@ -864,12 +1294,14 @@ app.post('/api/songs/import/youtube', async (req, res) => {
     }
 
     const tracks = {};
-    if (info.englishTrackMap && !overrideLyrics) {
-      tracks.english = info.englishTrackMap;
-    } else if (info.sourceLanguage.toLowerCase().startsWith('en') && cues.length > 0) {
-      const enSelf = {};
-      for (const c of cues) enSelf[c.id] = c.text;
-      tracks.english = enSelf;
+    if (!skipCaptions) {
+      if (info.englishTrackMap && !overrideLyrics) {
+        tracks.english = info.englishTrackMap;
+      } else if (info.sourceLanguage.toLowerCase().startsWith('en') && cues.length > 0) {
+        const enSelf = {};
+        for (const c of cues) enSelf[c.id] = c.text;
+        tracks.english = enSelf;
+      }
     }
 
     const song = upsertSong({
@@ -878,6 +1310,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       sourceUrl: info.sourceUrl,
       externalId: info.youtubeId,
       youtubeId: info.youtubeId,
+      remoteCoverUrl: info.thumbnailUrl || `https://i.ytimg.com/vi/${info.youtubeId}/hqdefault.jpg`,
       title: req.body?.title?.trim() || info.title,
       artist: req.body?.artist?.trim() || info.artist,
       artistHandle: '',
@@ -898,7 +1331,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       selectedTrackLang: info.selectedTrackLang,
       availableCaptions: info.availableCaptions,
       timingSource,
-      syncConfidence: info.cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
+      syncConfidence: !overrideLyrics && cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
       syncOffsetMs: 0,
       mood,
       favorite: existing?.favorite || false,
@@ -1012,15 +1445,66 @@ app.post('/api/songs/:id/sync', async (req, res) => {
     const apiKey = resolveApiKey(req.body?.apiKey);
     const model = req.body?.model || settings.model;
 
-    if (!apiKey) {
-      return res.status(400).json({
-        code: 'NO_KEY',
-        error: 'Add your Gemini API key in Settings to enable AI vocal sync.',
-      });
-    }
-
-    // YouTube track without local audio -> Gemini multimodal YouTube video transcription
+    // YouTube track without local audio -> ALWAYS pull native YouTube subtitles first
+    // (manual -> auto-ASR), and ONLY scan audio with Gemini when no subtitles exist (or forceAi=true).
     if (song.source === 'youtube' && song.youtubeId && !song.audioFile) {
+      const forceAi = Boolean(req.body?.forceAi);
+      const captionLang = String(req.body?.captionLang || 'auto');
+
+      if (!forceAi) {
+        try {
+          const info = await inspectYouTubeVideo(song.sourceUrl || song.youtubeId, captionLang);
+          if (info.cues && info.cues.length > 0) {
+            const timingSource = info.hasKaraokeBeats
+              ? 'yt-karaoke'
+              : info.captionTier === 'asr'
+                ? 'yt-asr'
+                : 'yt-cc';
+            const nextTracks = {};
+            if (info.englishTrackMap) {
+              nextTracks.english = info.englishTrackMap;
+            } else if ((info.sourceLanguage || '').toLowerCase().startsWith('en')) {
+              const enSelf = {};
+              for (const c of info.cues) enSelf[c.id] = c.text;
+              nextTracks.english = enSelf;
+            }
+
+            const updated = updateSong(song.id, {
+              cues: info.cues,
+              rawLyrics: info.cues.map((c) => c.text).join('\n'),
+              tracks: nextTracks,
+              sourceLanguage: info.sourceLanguage,
+              captionTier: info.captionTier,
+              selectedTrackLang: info.selectedTrackLang,
+              availableCaptions: info.availableCaptions,
+              durationSec: info.durationSec || song.durationSec,
+              timingSource,
+              syncConfidence: info.hasKaraokeBeats ? 1 : 0.92,
+              syncModel: '',
+            });
+            return res.json({
+              song: updated,
+              meta: {
+                timingSource,
+                fromYouTubeCaptions: true,
+                captionTier: info.captionTier,
+                selectedLang: info.selectedTrackLang,
+                cueCount: info.cues.length,
+              },
+            });
+          }
+        } catch (capErr) {
+          console.warn('[LyricStage] YouTube caption lookup failed, falling back to AI:', capErr?.message);
+        }
+      }
+
+      if (!apiKey) {
+        return res.status(400).json({
+          code: 'NO_KEY',
+          error: 'No YouTube subtitles were found for this video. Add your Gemini API key in Settings to scan vocals with AI.',
+        });
+      }
+
       const result = await transcribeYouTubeAudio({
         apiKey,
         model,
@@ -1042,7 +1526,17 @@ app.post('/api/songs/:id/sync', async (req, res) => {
         syncConfidence: 0.82,
         syncModel: result.modelUsed,
       });
-      return res.json({ song: updated, meta: { modelUsed: result.modelUsed, timingSource: 'ai-youtube' } });
+      return res.json({
+        song: updated,
+        meta: { modelUsed: result.modelUsed, timingSource: 'ai-youtube', fromYouTubeCaptions: false },
+      });
+    }
+
+    if (!apiKey) {
+      return res.status(400).json({
+        code: 'NO_KEY',
+        error: 'Add your Gemini API key in Settings to enable AI vocal sync.',
+      });
     }
 
     // Suno / Local audio -> gemini-3.5-transcribe word-level timestamps + DP alignment!
@@ -1246,6 +1740,239 @@ app.post('/api/songs/:id/insights', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Bidirectional Phone LAN Sync + Private GitHub Cloud Sync Endpoints
+// ---------------------------------------------------------------------------
+
+app.get('/api/sync/status', (_req, res) => {
+  const st = readSettings();
+  const port = Number(process.env.PORT) || DEFAULT_PORT;
+  res.json({
+    ok: true,
+    deviceId: st.syncDeviceId,
+    deviceName: st.syncDeviceName,
+    lanEnabled: process.env.LYRICSTAGE_LAN === '1',
+    lanUrls: getLanAddresses(port),
+    pairing: getActivePairingSession(),
+    pairedDevices: listPairedDevices(),
+    cloudSync: {
+      enabled: Boolean(st.cloudSyncEnabled),
+      repo: st.cloudSyncRepo || '',
+      branch: st.cloudSyncBranch || 'main',
+      hasToken: Boolean(resolveCloudToken()),
+      intervalMin: st.cloudSyncIntervalMin || 5,
+      lastAt: st.cloudSyncLastAt || 0,
+      lastStatus: st.cloudSyncLastStatus || '',
+    },
+  });
+});
+
+app.post('/api/sync/pair/start', requireLocalOnly, (_req, res) => {
+  const port = Number(process.env.PORT) || DEFAULT_PORT;
+  const lans = getLanAddresses(port);
+  const primaryLan = lans[0] || `http://127.0.0.1:${port}`;
+  const session = createPairingSession(primaryLan);
+  res.json({
+    ok: true,
+    ...session,
+    lanUrls: lans,
+    lanEnabled: process.env.LYRICSTAGE_LAN === '1',
+  });
+});
+
+app.post('/api/sync/pair/redeem', (req, res) => {
+  try {
+    const { code, deviceId, deviceName } = req.body || {};
+    const result = redeemPairingCode(code, { deviceId, deviceName });
+    broadcastSse('library_changed', { reason: 'device_paired', deviceName: deviceName || 'Phone', ts: Date.now() });
+    res.json({ ok: true, version: APP_VERSION, ...result });
+  } catch (err) {
+    res.status(401).json({ error: err?.message || 'Pairing failed.', code: err?.code || 'PAIR_ERROR' });
+  }
+});
+
+app.delete('/api/sync/devices/:deviceId', requireLocalOnly, (req, res) => {
+  const ok = revokePairedDevice(req.params.deviceId);
+  res.json({ ok, pairedDevices: listPairedDevices() });
+});
+
+app.get('/api/sync/config', requireSyncAuth, (_req, res) => {
+  res.json({ ok: true, version: APP_VERSION, config: buildDeviceSyncConfig() });
+});
+
+// Bidirectional LAN delta exchange (PC <-> Phone, including missing MP3 detection both ways!)
+app.post('/api/sync/exchange', requireSyncAuth, (req, res) => {
+  try {
+    const body = req.body || {};
+    const clientAudioInv = body.audioInventory && typeof body.audioInventory === 'object' ? body.audioInventory : {};
+
+    const merged = mergeSyncState({
+      songs: body.songs || [],
+      playlists: body.playlists || [],
+      deletedSongs: body.deletedSongs || {},
+      deletedPlaylists: body.deletedPlaylists || {},
+    });
+
+    const serverInv = buildAudioInventory();
+    const snapshot = buildCloudSnapshot();
+
+    const missingAudioOnServer = [];
+    const availableAudioOnServer = [];
+    const missingCoversOnServer = [];
+    const availableCoversOnServer = [];
+
+    for (const s of merged.songs) {
+      const srv = serverInv[s.id] || { hasAudio: false, hasCover: false };
+      const cli = clientAudioInv[s.id] || { hasAudio: false, hasCover: false };
+      if (srv.hasAudio && !cli.hasAudio) {
+        availableAudioOnServer.push({ id: s.id, ext: srv.audioExt, sizeBytes: srv.audioSizeBytes, source: s.source });
+      } else if (!srv.hasAudio && cli.hasAudio) {
+        missingAudioOnServer.push(s.id);
+      }
+      if (srv.hasCover && !cli.hasCover) {
+        availableCoversOnServer.push({ id: s.id, ext: srv.coverExt });
+      } else if (!srv.hasCover && cli.hasCover) {
+        missingCoversOnServer.push(s.id);
+      }
+    }
+
+    if (merged.changed) {
+      broadcastSse('library_changed', { reason: 'lan_sync', added: merged.added, updated: merged.updated, deleted: merged.deleted, ts: Date.now() });
+      scheduleAutoCloudSync(notifyLibrarySynced);
+      hydrateMissingRemoteMedia(() => notifyLibrarySynced({ type: 'hydrated' })).catch(() => {});
+    }
+
+    res.json({
+      ok: true,
+      version: APP_VERSION,
+      summary: { added: merged.added, updated: merged.updated, deleted: merged.deleted },
+      snapshot,
+      missingAudioOnServer,
+      availableAudioOnServer,
+      missingCoversOnServer,
+      availableCoversOnServer,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'LAN sync exchange failed.' });
+  }
+});
+
+app.get('/api/sync/songs/:id/audio', requireSyncAuth, (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song || !song.audioFile) return res.status(404).json({ error: 'Audio not found on PC.' });
+  const fullPath = getMediaFilePath(song.id, song.audioFile);
+  if (!fullPath || !fs.existsSync(fullPath)) return res.status(404).json({ error: 'Audio file missing on disk.' });
+  res.sendFile(fullPath);
+});
+
+app.post('/api/sync/songs/:id/audio', requireSyncAuth, upload.single('audio'), (req, res) => {
+  try {
+    const song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+    if (!req.file) return res.status(400).json({ error: 'Missing audio file.' });
+    const mediaDir = ensureSongMediaDir(song.id);
+    const saved = saveUploadedBuffer(mediaDir, 'audio', req.file, '.mp3', ALLOWED_AUDIO_EXTS);
+    const updated = updateSong(song.id, {
+      audioFile: saved.fileName,
+      audioMime: saved.mimeType,
+      audioUrl: mediaUrl(song.id, saved.fileName),
+      audioSource: song.audioSource || 'upload',
+      audioProtected: false,
+    });
+    broadcastSse('library_changed', { reason: 'lan_audio_received', songId: song.id, ts: Date.now() });
+    res.json({ ok: true, fileName: saved.fileName, sizeBytes: saved.sizeBytes, song: updated });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Audio upload failed.' });
+  }
+});
+
+app.get('/api/sync/songs/:id/cover', requireSyncAuth, (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song || !song.coverFile) return res.status(404).json({ error: 'Cover not found on PC.' });
+  const fullPath = getMediaFilePath(song.id, song.coverFile);
+  if (!fullPath || !fs.existsSync(fullPath)) return res.status(404).json({ error: 'Cover missing on disk.' });
+  res.sendFile(fullPath);
+});
+
+app.post('/api/sync/songs/:id/cover', requireSyncAuth, upload.single('cover'), (req, res) => {
+  try {
+    const song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+    if (!req.file) return res.status(400).json({ error: 'Missing cover image.' });
+    const mediaDir = ensureSongMediaDir(song.id);
+    const saved = saveUploadedBuffer(mediaDir, 'cover', req.file, '.jpg', ALLOWED_IMAGE_EXTS);
+    const updated = updateSong(song.id, {
+      coverFile: saved.fileName,
+      coverUrl: mediaUrl(song.id, saved.fileName),
+    });
+    res.json({ ok: true, fileName: saved.fileName, song: updated });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Cover upload failed.' });
+  }
+});
+
+// Private GitHub Cloud Sync admin routes (always enforces repo.private === true; JSON only, zero MP3s!)
+app.post('/api/sync/cloud/setup', requireLocalOnly, async (req, res) => {
+  try {
+    const repo = String(req.body?.repo || '').trim();
+    const token = resolveCloudToken(req.body?.token);
+    const enabled = req.body?.enabled !== false;
+    const createIfMissing = req.body?.createIfMissing !== false;
+    const intervalMin = Math.max(2, Math.min(60, Number(req.body?.intervalMin) || 5));
+
+    if (!enabled) {
+      const updated = writeSettings({ cloudSyncEnabled: false, cloudSyncLastStatus: 'Paused' });
+      return res.json({ ok: true, settings: sanitizeSettingsForClient(updated) });
+    }
+
+    const repoInfo = await ensurePrivateGitHubRepo(token, repo, { createIfMissing });
+    const updated = writeSettings({
+      cloudSyncEnabled: true,
+      cloudSyncRepo: repoInfo.fullName,
+      cloudSyncBranch: req.body?.branch?.trim() || repoInfo.defaultBranch || 'main',
+      cloudSyncToken: req.body?.token && req.body.token !== '__KEEP__' ? req.body.token.trim() : '__KEEP__',
+      cloudSyncIntervalMin: intervalMin,
+    });
+    startCloudSyncLoop(notifyLibrarySynced);
+    const syncRes = await syncWithGitHubCloud({ onChanged: notifyLibrarySynced });
+    res.json({
+      ok: syncRes.ok,
+      created: repoInfo.created,
+      repo: repoInfo.fullName,
+      sync: syncRes,
+      settings: sanitizeSettingsForClient(readSettings()),
+      error: syncRes.error,
+    });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Could not configure Cloud Sync.', code: err?.code });
+  }
+});
+
+app.post('/api/sync/cloud/now', requireLocalOnly, async (_req, res) => {
+  const result = await syncWithGitHubCloud({ onChanged: notifyLibrarySynced });
+  res.status(result.ok ? 200 : 400).json({ ...result, settings: sanitizeSettingsForClient(readSettings()) });
+});
+
+app.post('/api/sync/cloud/encrypt-key', requireLocalOnly, async (req, res) => {
+  try {
+    const passphrase = String(req.body?.passphrase || '');
+    const result = await pushEncryptedKeyVault(passphrase);
+    res.json(result);
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Could not save encrypted key vault.' });
+  }
+});
+
+app.post('/api/sync/cloud/decrypt-key', requireLocalOnly, async (req, res) => {
+  try {
+    const passphrase = String(req.body?.passphrase || '');
+    const result = await pullEncryptedKeyVault(passphrase);
+    res.json({ ...result, settings: sanitizeSettingsForClient(readSettings()) });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Could not unlock encrypted key vault.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
 // Production SPA static assets
 // ---------------------------------------------------------------------------
 
@@ -1266,11 +1993,12 @@ app.use((err, _req, res, _next) => {
 
 export function startServer(port = DEFAULT_PORT) {
   const host = process.env.LYRICSTAGE_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
+  startCloudSyncLoop(notifyLibrarySynced);
   return app.listen(port, host, () => {
     console.log(`LyricStage v${APP_VERSION} listening at http://127.0.0.1:${port}`);
     if (host === '0.0.0.0') {
       const lans = getLanAddresses(port);
-      if (lans.length) console.log(`Phone / LAN Remote enabled: ${lans.join(', ')}`);
+      if (lans.length) console.log(`Phone / LAN Sync enabled: ${lans.join(', ')}`);
     }
   });
 }

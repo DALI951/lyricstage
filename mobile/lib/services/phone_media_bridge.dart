@@ -1,0 +1,196 @@
+import 'dart:convert';
+import 'dart:io';
+import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+class ScannedAudioItem {
+  final String mediaId;
+  final String stableKey;
+  final String displayName;
+  final String title;
+  final String artist;
+  final String folder;
+  final int durationMs;
+  final int sizeBytes;
+  final String mimeType;
+  final String contentUri;
+
+  const ScannedAudioItem({
+    required this.mediaId,
+    required this.stableKey,
+    required this.displayName,
+    required this.title,
+    required this.artist,
+    required this.folder,
+    required this.durationMs,
+    required this.sizeBytes,
+    required this.mimeType,
+    required this.contentUri,
+  });
+
+  factory ScannedAudioItem.fromMap(Map<dynamic, dynamic> m) => ScannedAudioItem(
+        mediaId: (m['mediaId'] ?? '').toString(),
+        stableKey: (m['stableKey'] ?? '').toString(),
+        displayName: (m['displayName'] ?? '').toString(),
+        title: (m['title'] ?? m['displayName'] ?? 'Untitled').toString(),
+        artist: (m['artist'] ?? '').toString(),
+        folder: (m['folder'] ?? 'Storage').toString(),
+        durationMs: (m['durationMs'] is num) ? (m['durationMs'] as num).toInt() : 0,
+        sizeBytes: (m['sizeBytes'] is num) ? (m['sizeBytes'] as num).toInt() : 0,
+        mimeType: (m['mimeType'] ?? 'audio/mpeg').toString(),
+        contentUri: (m['contentUri'] ?? '').toString(),
+      );
+
+  Map<String, dynamic> toSavedMeta() => {
+        'stableKey': stableKey,
+        'displayName': displayName,
+        'title': title,
+        'folder': folder,
+      };
+}
+
+/// Native Android MediaStore bridge for:
+/// 1) Saving downloaded YouTube audio into public `Music/LyricStage/` folder.
+/// 2) Opt-in phone audio scanning (NEVER auto-imports random MP3s!).
+/// 3) Persistent "Do Not Scan Again" ignore list & imported-key memory.
+class PhoneMediaBridge {
+  static const MethodChannel _ch =
+      MethodChannel('dev.dali951.lyricstage/media_store');
+  static const String _ignoredPrefKey = 'ls_scan_ignored_v1';
+  static const String _importedPrefKey = 'ls_scan_imported_v1';
+
+  static Future<bool> requestAudioScanPermission() async {
+    if (!Platform.isAndroid) return true;
+    // Android 13+ uses READ_MEDIA_AUDIO (Permission.audio); older Android uses storage.
+    final audioStatus = await Permission.audio.request();
+    if (audioStatus.isGranted) return true;
+    final storageStatus = await Permission.storage.request();
+    return storageStatus.isGranted;
+  }
+
+  static Future<void> requestNotificationPermissionIfNeeded() async {
+    if (!Platform.isAndroid) return;
+    try {
+      final st = await Permission.notification.status;
+      if (st.isDenied) {
+        await Permission.notification.request();
+      }
+    } catch (_) {}
+  }
+
+  static Future<List<ScannedAudioItem>> scanDeviceAudio() async {
+    if (!Platform.isAndroid) return const [];
+    final raw = await _ch.invokeMethod<List<dynamic>>('scanAudioFiles');
+    if (raw == null) return const [];
+    return raw
+        .whereType<Map>()
+        .map(ScannedAudioItem.fromMap)
+        .toList();
+  }
+
+  /// Copies a downloaded track into the phone's public `Music/LyricStage/` folder
+  /// using Android MediaStore (Android 10–15 scoped-storage safe!).
+  static Future<({String displayPath, String contentUri, String fileName})?>
+      saveToPublicMusicFolder({
+    required String sourcePath,
+    required String fileName,
+    required String mimeType,
+    String title = '',
+    String artist = '',
+    String subFolder = 'LyricStage',
+  }) async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+        'saveToMusicFolder',
+        {
+          'sourcePath': sourcePath,
+          'fileName': fileName,
+          'mimeType': mimeType,
+          'title': title,
+          'artist': artist,
+          'subFolder': subFolder,
+        },
+      );
+      if (res == null) return null;
+      return (
+        displayPath: (res['displayPath'] ?? 'Music/$subFolder/$fileName').toString(),
+        contentUri: (res['contentUri'] ?? '').toString(),
+        fileName: (res['fileName'] ?? fileName).toString(),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<int> copyContentUriToFile(String contentUri, String destPath) async {
+    final len = await _ch.invokeMethod<num>('copyContentUriToFile', {
+      'contentUri': contentUri,
+      'destPath': destPath,
+    });
+    return (len ?? 0).toInt();
+  }
+
+  static Future<({File file, String name})?> pickSingleAudioFile() async {
+    if (!Platform.isAndroid) return null;
+    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>('pickAudioFile');
+    if (res == null) return null;
+    final p = (res['path'] ?? '').toString();
+    if (p.isEmpty) return null;
+    return (file: File(p), name: (res['name'] ?? 'track.mp3').toString());
+  }
+
+  // ---- Persistent "Never Scan Again" ignore list ----
+
+  static Future<Map<String, Map<String, dynamic>>> loadIgnoredMap() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_ignoredPrefKey);
+    if (raw == null || raw.isEmpty) return {};
+    try {
+      final parsed = jsonDecode(raw) as Map;
+      return {
+        for (final e in parsed.entries)
+          if (e.value is Map)
+            e.key.toString(): Map<String, dynamic>.from(e.value as Map),
+      };
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> addIgnoredItems(Iterable<ScannedAudioItem> items) async {
+    final map = await loadIgnoredMap();
+    for (final it in items) {
+      map[it.stableKey] = it.toSavedMeta();
+    }
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_ignoredPrefKey, jsonEncode(map));
+  }
+
+  static Future<void> removeIgnoredKey(String stableKey) async {
+    final map = await loadIgnoredMap();
+    map.remove(stableKey);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_ignoredPrefKey, jsonEncode(map));
+  }
+
+  static Future<void> clearAllIgnored() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_ignoredPrefKey);
+  }
+
+  // ---- Persistent already-imported keys (prevents showing tracks already added) ----
+
+  static Future<Set<String>> loadImportedKeys() async {
+    final prefs = await SharedPreferences.getInstance();
+    return (prefs.getStringList(_importedPrefKey) ?? const []).toSet();
+  }
+
+  static Future<void> markImportedKeys(Iterable<String> keys) async {
+    final set = await loadImportedKeys();
+    set.addAll(keys);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_importedPrefKey, set.toList());
+  }
+}

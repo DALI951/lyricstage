@@ -112,12 +112,13 @@ export default function AddSongModal({
   const [sunoAutoSync, setSunoAutoSync] = useState(true);
   const [sunoAiMood, setSunoAiMood] = useState(false);
 
-  // YouTube state
+  // YouTube state (clean pure video on import — no subtitle overlay forced!)
   const [ytUrl, setYtUrl] = useState('');
   const [ytPreview, setYtPreview] = useState(null);
   const [ytLang, setYtLang] = useState('auto');
-  const [ytAutoEnglish, setYtAutoEnglish] = useState(true);
-  const [ytAutoPhonetic, setYtAutoPhonetic] = useState(true);
+  const [ytImportCaptions, setYtImportCaptions] = useState(true);
+  const [ytAutoEnglish, setYtAutoEnglish] = useState(false);
+  const [ytAutoPhonetic, setYtAutoPhonetic] = useState(false);
 
   // Paste state
   const [rawLyrics, setRawLyrics] = useState('');
@@ -236,6 +237,7 @@ export default function AddSongModal({
       const { song } = await api.importYouTube({
         url: ytUrl.trim(),
         captionLang: ytLang || 'auto',
+        skipCaptions: !ytImportCaptions,
       });
       const isNoCC = !song.cues || song.cues.length === 0;
       const isEnglishSource = String(song.sourceLanguage || '').toLowerCase().startsWith('en');
@@ -243,10 +245,10 @@ export default function AddSongModal({
       setYtPreview(null);
       setYtLang('auto');
       onImported(song, {
-        autoSync: Boolean(isNoCC && hasApiKey),
-        autoEnglish: Boolean(!isNoCC && ytAutoEnglish && hasApiKey && !song.tracks?.english && !isEnglishSource),
-        autoPhonetic: Boolean(!isNoCC && ytAutoPhonetic && hasApiKey && !isEnglishSource),
-        preferSubtitleMode: true,
+        autoSync: Boolean(ytImportCaptions && isNoCC && hasApiKey),
+        autoEnglish: Boolean(ytImportCaptions && !isNoCC && ytAutoEnglish && hasApiKey && !song.tracks?.english && !isEnglishSource),
+        autoPhonetic: Boolean(ytImportCaptions && !isNoCC && ytAutoPhonetic && hasApiKey && !isEnglishSource),
+        preferStageMode: true,
       });
       onClose();
     } catch (err) {
@@ -577,9 +579,17 @@ export default function AddSongModal({
               <label className="checkbox-label">
                 <input
                   type="checkbox"
+                  checked={ytImportCaptions}
+                  onChange={(e) => setYtImportCaptions(e.target.checked)}
+                />
+                <span>Import captions into side Karaoke lyrics panel (video itself stays subtitle-free)</span>
+              </label>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
                   checked={ytAutoEnglish}
                   onChange={(e) => setYtAutoEnglish(e.target.checked)}
-                  disabled={!hasApiKey}
+                  disabled={!hasApiKey || !ytImportCaptions}
                 />
                 <span>Auto-translate foreign lyrics into English meaning</span>
               </label>
@@ -588,7 +598,7 @@ export default function AddSongModal({
                   type="checkbox"
                   checked={ytAutoPhonetic}
                   onChange={(e) => setYtAutoPhonetic(e.target.checked)}
-                  disabled={!hasApiKey}
+                  disabled={!hasApiKey || !ytImportCaptions}
                 />
                 <span>Auto-generate “Sounds Like” phonetic English sing-along track</span>
               </label>

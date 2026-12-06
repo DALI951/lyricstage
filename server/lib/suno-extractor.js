@@ -271,8 +271,22 @@ function decodeHtmlEntities(str) {
     .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(parseInt(d, 10)));
 }
 
-function pickBestAudioUrl(clip) {
+function collectAudioCandidates(clip, songId = '', audioUrlHint = '', includeMirrors = true) {
   const candidates = [];
+  const seen = new Set();
+  const push = (url, contentType = 'audio/mpeg', customEncoded = false, score = 10, synthetic = false) => {
+    const clean = String(url || '').trim();
+    if (!clean || !clean.startsWith('https://')) return;
+    if (clean.includes('/api/forbidden')) return;
+    if (!isAllowedMediaHost(clean)) return;
+    if (seen.has(clean)) return;
+    seen.add(clean);
+    candidates.push({ url: clean, contentType: String(contentType || '').toLowerCase(), customEncoded, score, synthetic });
+  };
+
+  if (audioUrlHint) {
+    push(audioUrlHint, audioUrlHint.includes('.m4a') ? 'audio/mp4' : 'audio/mpeg', false, 60, false);
+  }
 
   if (Array.isArray(clip?.media_urls)) {
     for (const entry of clip.media_urls) {
@@ -288,21 +302,31 @@ function pickBestAudioUrl(clip) {
       else if (ct.includes('m4a') || ct.includes('mp4') || entry.url.endsWith('.m4a')) score += 10;
       else if (ct.includes('wav')) score += 5;
       else if (ct.includes('mpegurl') || entry.url.endsWith('.m3u8')) score -= 15;
-      candidates.push({ url: entry.url, contentType: ct, customEncoded, score });
+      push(entry.url, ct, customEncoded, score, false);
     }
   }
 
-  if (
-    typeof clip?.audio_url === 'string' &&
-    clip.audio_url.startsWith('https://') &&
-    !clip.audio_url.includes('/api/forbidden')
-  ) {
-    candidates.push({ url: clip.audio_url, contentType: 'audio/mpeg', customEncoded: false, score: 24 });
+  if (typeof clip?.audio_url === 'string') {
+    push(clip.audio_url, 'audio/mpeg', false, 28, false);
+  }
+
+  // Standard Suno progressive CDN fallback mirrors (magic-byte validated before caching!)
+  const cleanId = String(songId || '').trim().toLowerCase();
+  if (includeMirrors && cleanId && UUID_RE.test(cleanId)) {
+    push(`https://cdn1.suno.ai/${cleanId}.mp3`, 'audio/mpeg', false, 8, true);
+    push(`https://cdn2.suno.ai/${cleanId}.mp3`, 'audio/mpeg', false, 6, true);
+    push(`https://cdn1.suno.ai/${cleanId}.m4a`, 'audio/mp4', false, 4, true);
   }
 
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates.find((c) => isAllowedMediaHost(c.url));
-  return best || null;
+  return candidates;
+}
+
+function pickBestAudioUrl(clip, songId = '') {
+  const realList = collectAudioCandidates(clip, songId, '', false);
+  if (realList.length > 0) return realList[0];
+  const all = collectAudioCandidates(clip, songId, '', true);
+  return all[0] || null;
 }
 
 /**
@@ -404,7 +428,8 @@ export function parseSunoSongHtml(html, finalUrl = '') {
   const avatarUrl =
     typeof clip?.avatar_image_url === 'string' ? clip.avatar_image_url : '';
 
-  const bestAudio = pickBestAudioUrl(clip);
+  const audioCandidates = collectAudioCandidates(clip, songId, '', true);
+  const bestAudio = pickBestAudioUrl(clip, songId);
   const audioProtected = Boolean(bestAudio?.customEncoded);
   let shareParam = '';
   try {
@@ -457,6 +482,7 @@ export function parseSunoSongHtml(html, finalUrl = '') {
     avatarUrl,
     remoteAudioUrl: bestAudio?.url || '',
     remoteAudioContentType: bestAudio?.contentType || '',
+    remoteAudioCandidates: audioCandidates.filter((c) => !c.customEncoded && !c.url.endsWith('.m3u8')).map((c) => c.url),
     audioProtected,
     durationSec,
     styleTags,
@@ -560,25 +586,58 @@ async function downloadToFile(url, destBaseNoExt, extGuesser, validateFn = null,
 }
 
 /**
- * Caches standard unencoded audio (when available), cover art, and creator avatar locally under `mediaDir`.
- * Protected / custom-encoded Suno CDN streams are skipped cleanly in favor of Suno's official oEmbed player
- * or user-attached MP3/WAV files.
+ * Caches standard unencoded audio (trying all Suno CDN / hint candidates in priority order
+ * and verifying audio magic bytes!), cover art, and creator avatar locally under `mediaDir`.
  */
-export async function downloadSunoAssets(extracted, mediaDir, fetchImpl = fetch) {
+export async function downloadSunoAssets(extracted, mediaDir, fetchImpl = fetch, opts = {}) {
   fs.mkdirSync(mediaDir, { recursive: true });
 
-  const skipDirectAudio = Boolean(extracted.audioProtected);
+  const candidateUrls = [];
+  const seen = new Set();
+  const addUrl = (u) => {
+    const clean = String(u || '').trim();
+    if (!clean || seen.has(clean) || !isAllowedMediaHost(clean)) return;
+    if (clean.includes('/api/forbidden') || clean.endsWith('.m3u8')) return;
+    seen.add(clean);
+    candidateUrls.push(clean);
+  };
 
-  const [audioRaw, cover, avatar] = await Promise.all([
-    extracted.remoteAudioUrl && !skipDirectAudio
-      ? downloadToFile(
-          extracted.remoteAudioUrl,
+  if (opts?.audioUrlHint) addUrl(opts.audioUrlHint);
+  if (Array.isArray(extracted.remoteAudioCandidates)) {
+    for (const u of extracted.remoteAudioCandidates) addUrl(u);
+  }
+  if (extracted.remoteAudioUrl && !extracted.audioProtected) addUrl(extracted.remoteAudioUrl);
+  if (extracted.externalId && UUID_RE.test(extracted.externalId)) {
+    const id = extracted.externalId.toLowerCase();
+    addUrl(`https://cdn1.suno.ai/${id}.mp3`);
+    addUrl(`https://cdn2.suno.ai/${id}.mp3`);
+    addUrl(`https://cdn1.suno.ai/${id}.m4a`);
+  }
+
+  const downloadFirstValidAudio = async () => {
+    let sawProtected = Boolean(extracted.audioProtected);
+    for (const url of candidateUrls) {
+      try {
+        const res = await downloadToFile(
+          url,
           path.join(mediaDir, 'audio'),
           guessAudioExt,
           isValidRawAudioBuffer,
           fetchImpl
-        ).catch(() => null)
-      : Promise.resolve(skipDirectAudio ? { rejectedProtected: true } : null),
+        );
+        if (res && !res.rejectedProtected) {
+          return { audio: res, audioSourceUrl: url, sawProtected: false };
+        }
+        if (res?.rejectedProtected) sawProtected = true;
+      } catch {
+        // try next CDN mirror
+      }
+    }
+    return { audio: null, audioSourceUrl: '', sawProtected };
+  };
+
+  const [audioResult, cover, avatar] = await Promise.all([
+    downloadFirstValidAudio(),
     extracted.coverUrl
       ? downloadToFile(
           extracted.coverUrl,
@@ -612,8 +671,29 @@ export async function downloadSunoAssets(extracted, mediaDir, fetchImpl = fetch)
       : Promise.resolve(null),
   ]);
 
-  const audioProtected = Boolean(skipDirectAudio || audioRaw?.rejectedProtected);
-  const audio = audioRaw && !audioRaw.rejectedProtected ? audioRaw : null;
+  return {
+    audio: audioResult.audio,
+    audioSourceUrl: audioResult.audioSourceUrl,
+    audioProtected: Boolean(audioResult.sawProtected && !audioResult.audio),
+    cover,
+    avatar,
+  };
+}
 
-  return { audio, audioProtected, cover, avatar };
+export async function downloadRemoteAudioUrl(url, mediaDir, fetchImpl = fetch) {
+  fs.mkdirSync(mediaDir, { recursive: true });
+  const res = await downloadToFile(
+    url,
+    path.join(mediaDir, 'audio'),
+    guessAudioExt,
+    isValidRawAudioBuffer,
+    fetchImpl
+  );
+  if (!res || res.rejectedProtected) return null;
+  return res;
+}
+
+export async function downloadRemoteImageUrl(url, mediaDir, prefix = 'cover', fetchImpl = fetch) {
+  fs.mkdirSync(mediaDir, { recursive: true });
+  return downloadToFile(url, path.join(mediaDir, prefix), guessImageExt, null, fetchImpl);
 }

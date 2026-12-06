@@ -2,11 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   CheckCircle2,
   ClipboardPaste,
+  Cloud,
+  Copy,
   Download,
   ExternalLink,
   KeyRound,
   Loader2,
+  Lock,
+  Puzzle,
   RefreshCw,
+  Smartphone,
+  Trash2,
   Upload,
   Wifi,
   X,
@@ -28,6 +34,14 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [saving, setSaving] = useState(false);
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [netInfo, setNetInfo] = useState(null);
+  const [syncInfo, setSyncInfo] = useState(null);
+  const [pairing, setPairing] = useState(null);
+  const [pairBusy, setPairBusy] = useState(false);
+  const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || '');
+  const [cloudToken, setCloudToken] = useState('');
+  const [cloudBusy, setCloudBusy] = useState(false);
+  const [vaultPass, setVaultPass] = useState('');
+  const [vaultBusy, setVaultBusy] = useState(false);
   const [status, setStatus] = useState(null);
   const restoreInputRef = useRef(null);
 
@@ -40,8 +54,14 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setFontScale(settings.fontScale || 1.0);
       setUseCoverPalette(settings.useCoverPalette !== false);
       setReducedMotion(Boolean(settings.reducedMotion));
+      setCloudRepo(settings.cloudSyncRepo || '');
+      setCloudToken('');
       setStatus(null);
       api.networkInfo().then(setNetInfo).catch(() => {});
+      api.getSyncStatus().then((info) => {
+        setSyncInfo(info);
+        if (info?.pairing?.code) setPairing((prev) => prev || info.pairing);
+      }).catch(() => {});
     }
   }, [open, settings]);
 
@@ -153,13 +173,108 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     }
   };
 
+  const handleStartPairing = async () => {
+    setPairBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.startPhonePairing();
+      setPairing(res);
+      setStatus({
+        ok: true,
+        message: res.lanEnabled
+          ? `Pairing code ${res.code} active for 10 min — enter it in the LyricStage Android app.`
+          : `Pairing code ${res.code} generated! Launch via "Launch LyricStage (Phone LAN).bat" so your phone can reach this PC on Wi-Fi.`,
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not start pairing.' });
+    } finally {
+      setPairBusy(false);
+    }
+  };
+
+  const handleRevokeDevice = async (deviceId) => {
+    try {
+      const res = await api.revokePairedDevice(deviceId);
+      setSyncInfo((prev) => (prev ? { ...prev, pairedDevices: res.pairedDevices || [] } : prev));
+      setStatus({ ok: true, message: 'Paired device removed.' });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not remove device.' });
+    }
+  };
+
+  const handleSaveCloudSync = async (enable = true) => {
+    setCloudBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.setupCloudSync({
+        enabled: enable,
+        repo: cloudRepo.trim(),
+        token: cloudToken.trim() || '__KEEP__',
+        createIfMissing: true,
+      });
+      if (res.settings) onSaved(res.settings);
+      setCloudToken('');
+      const st = await api.getSyncStatus().catch(() => null);
+      if (st) setSyncInfo(st);
+      setStatus({
+        ok: Boolean(res.ok),
+        message: enable
+          ? res.ok
+            ? `${res.created ? 'Created PRIVATE repo & synced' : 'Cloud Sync active'}: ${res.repo} (${res.sync?.status || 'OK'})`
+            : res.error || 'Cloud sync failed.'
+          : 'Cloud Sync paused.',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not configure Cloud Sync.' });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleSyncCloudNow = async () => {
+    setCloudBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.syncCloudNow();
+      if (res.settings) onSaved(res.settings);
+      const st = await api.getSyncStatus().catch(() => null);
+      if (st) setSyncInfo(st);
+      setStatus({ ok: Boolean(res.ok), message: res.ok ? res.status : res.error || 'Sync failed.' });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Sync failed.' });
+    } finally {
+      setCloudBusy(false);
+    }
+  };
+
+  const handleEncryptKeyVault = async () => {
+    if (vaultPass.trim().length < 4) {
+      setStatus({ ok: false, message: 'Enter a passphrase (at least 4 characters) first.' });
+      return;
+    }
+    setVaultBusy(true);
+    setStatus(null);
+    try {
+      await api.pushEncryptedKeyVault(vaultPass.trim());
+      setVaultPass('');
+      setStatus({
+        ok: true,
+        message: 'Saved AES-256-GCM encrypted Gemini key to private repo (vault.enc.json — zero plaintext).',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not encrypt key vault.' });
+    } finally {
+      setVaultBusy(false);
+    }
+  };
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div>
-            <h2>Settings · LyricStage v2.0</h2>
-            <p className="modal-sub">BYOK Gemini engine, backups, phone LAN remote &amp; updates</p>
+            <h2>Settings · LyricStage v2.1</h2>
+            <p className="modal-sub">BYOK Gemini engine, phone &amp; private cloud sync, extension &amp; updates</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={18} />
@@ -350,26 +465,181 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
             </div>
           </div>
 
-          {netInfo && (
-            <div className="settings-mini-box">
-              <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                <Wifi size={12} />
-                Phone Companion / LAN Stage ({netInfo.lanEnabled ? 'Active on Wi-Fi' : 'Localhost only'})
-              </div>
-              {netInfo.lanEnabled && netInfo.lanUrls?.length > 0 ? (
-                <p className="studio-hint" style={{ margin: 0 }}>
-                  Open on your phone (same Wi-Fi):{' '}
-                  {netInfo.lanUrls.map((u) => (
-                    <code key={u} style={{ marginRight: 8 }}>{u}</code>
-                  ))}
-                </p>
-              ) : (
-                <p className="studio-hint" style={{ margin: 0 }}>
-                  Run <code>Launch LyricStage (Phone LAN).bat</code> (or set <code>LYRICSTAGE_LAN=1</code>) to open the synced karaoke stage &amp; remote on your phone over Wi-Fi.
-                </p>
+          {/* Phone APK Pairing (First-use API key + MP3 + Cloud Config sync over Wi-Fi) */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Smartphone size={12} />
+              Android APK Pairing &amp; Direct MP3 Sync ({netInfo?.lanEnabled ? 'Wi-Fi Ready' : 'Localhost only'})
+            </div>
+            <p className="studio-hint" style={{ margin: '0 0 8px' }}>
+              Pair the LyricStage Android app once over the same Wi-Fi to securely transfer your Gemini API key, private cloud sync settings, library, and local MP3s in both directions (PC ↔ Phone).
+              {!netInfo?.lanEnabled && (
+                <> Start PC with <code>Launch LyricStage (Phone LAN).bat</code> so your phone can connect.</>
+              )}
+            </p>
+            <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                className="btn-accent btn-xs"
+                disabled={pairBusy}
+                onClick={handleStartPairing}
+              >
+                {pairBusy ? <Loader2 size={12} className="spin" /> : <Wifi size={12} />}
+                {pairing?.code ? 'New Pairing Code' : 'Start Phone Pairing'}
+              </button>
+              {netInfo?.lanUrls?.[0] && (
+                <code style={{ fontSize: 11.5 }}>{netInfo.lanUrls[0]}</code>
+              )}
+              {pairing?.code && (
+                <span
+                  style={{
+                    fontFamily: 'var(--font-mono)',
+                    fontSize: 16,
+                    fontWeight: 800,
+                    letterSpacing: '0.2em',
+                    padding: '2px 10px',
+                    borderRadius: 8,
+                    background: 'var(--accent-soft)',
+                    color: 'var(--lit)',
+                  }}
+                >
+                  {pairing.code}
+                </span>
+              )}
+              {pairing?.deepLink && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  onClick={() => {
+                    navigator.clipboard?.writeText(pairing.deepLink).catch(() => {});
+                    setStatus({ ok: true, message: 'Copied pairing link — paste it directly inside the Android app!' });
+                  }}
+                >
+                  <Copy size={12} /> Copy Pair Link
+                </button>
               )}
             </div>
-          )}
+            {syncInfo?.pairedDevices?.length > 0 && (
+              <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                {syncInfo.pairedDevices.map((d) => (
+                  <span key={d.deviceId} className="meta-pill meta-pill-neutral" style={{ gap: 6 }}>
+                    {d.deviceName}
+                    <button
+                      type="button"
+                      className="clear-x"
+                      onClick={() => handleRevokeDevice(d.deviceId)}
+                      title="Unpair device"
+                    >
+                      <Trash2 size={10} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Always-On Private GitHub Cloud Sync (JSON only — NO MP3s in Git!) */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Cloud size={12} />
+                Always-On Cloud Sync (Private GitHub Repo · No PC Needed)
+              </span>
+              {settings?.cloudSyncEnabled && (
+                <span className="key-badge">Auto every {settings.cloudSyncIntervalMin || 5}m</span>
+              )}
+            </div>
+            <p className="studio-hint" style={{ margin: '0 0 8px' }}>
+              Syncs songs, treated word-level lyrics, translations, playlists &amp; deletions as tiny JSON inside a <strong>strictly PRIVATE</strong> GitHub repo (public repos are blocked). <strong>MP3 files are never pushed to Git</strong> — Suno tracks auto-download on each device and custom MP3s sync over Wi-Fi.
+            </p>
+            <div className="field-row-2" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={cloudRepo}
+                onChange={(e) => setCloudRepo(e.target.value)}
+                placeholder="owner/lyricstage-sync (auto-created private)"
+              />
+              <input
+                type="password"
+                value={cloudToken}
+                onChange={(e) => setCloudToken(e.target.value)}
+                placeholder={
+                  settings?.hasCloudToken
+                    ? `Saved (${settings.cloudTokenMasked}) — paste to replace`
+                    : 'GitHub PAT (repo scope)'
+                }
+                autoComplete="off"
+              />
+            </div>
+            <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-accent btn-xs"
+                disabled={cloudBusy || !cloudRepo.trim()}
+                onClick={() => handleSaveCloudSync(true)}
+              >
+                {cloudBusy ? <Loader2 size={12} className="spin" /> : <Cloud size={12} />}
+                Enable &amp; Sync
+              </button>
+              {settings?.cloudSyncEnabled && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={cloudBusy}
+                    onClick={handleSyncCloudNow}
+                  >
+                    <RefreshCw size={12} className={cloudBusy ? 'spin' : ''} />
+                    Sync Now
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={cloudBusy}
+                    onClick={() => handleSaveCloudSync(false)}
+                  >
+                    Pause
+                  </button>
+                </>
+              )}
+              {settings?.cloudSyncLastStatus && (
+                <span className="studio-hint" style={{ margin: 0, marginLeft: 'auto' }}>
+                  {settings.cloudSyncLastStatus}
+                </span>
+              )}
+            </div>
+            {settings?.cloudSyncEnabled && settings?.hasApiKey && (
+              <div className="key-input-row" style={{ marginTop: 8 }}>
+                <input
+                  type="password"
+                  value={vaultPass}
+                  onChange={(e) => setVaultPass(e.target.value)}
+                  placeholder="Optional passphrase to back up encrypted Gemini key (vault.enc.json)…"
+                  autoComplete="off"
+                />
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  disabled={vaultBusy}
+                  onClick={handleEncryptKeyVault}
+                >
+                  {vaultBusy ? <Loader2 size={12} className="spin" /> : <Lock size={12} />}
+                  Encrypt Key
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Chrome / Edge / Brave Extension quick instructions */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Puzzle size={12} />
+              Chrome / Edge Browser Extension (YouTube &amp; Suno 1-Click Send)
+            </div>
+            <p className="studio-hint" style={{ margin: 0 }}>
+              Open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and pick the <code>extension</code> folder inside your LyricStage directory. Adds a floating <strong>Send to LyricStage</strong> button on YouTube &amp; Suno pages!
+            </p>
+          </div>
 
           <div className="shortcuts-box">
             <div className="shortcuts-title">Keyboard Shortcuts</div>

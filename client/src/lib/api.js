@@ -180,6 +180,19 @@ export const api = {
       body: JSON.stringify({ command, ...payload }),
     }),
 
+  // Bidirectional Phone LAN & Private GitHub Cloud Sync
+  getSyncStatus: () => requestJson('/api/sync/status'),
+  startPhonePairing: () => requestJson('/api/sync/pair/start', { method: 'POST' }),
+  revokePairedDevice: (deviceId) =>
+    requestJson(`/api/sync/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
+  setupCloudSync: (payload) =>
+    requestJson('/api/sync/cloud/setup', { method: 'POST', body: JSON.stringify(payload) }),
+  syncCloudNow: () => requestJson('/api/sync/cloud/now', { method: 'POST' }),
+  pushEncryptedKeyVault: (passphrase) =>
+    requestJson('/api/sync/cloud/encrypt-key', { method: 'POST', body: JSON.stringify({ passphrase }) }),
+  pullEncryptedKeyVault: (passphrase) =>
+    requestJson('/api/sync/cloud/decrypt-key', { method: 'POST', body: JSON.stringify({ passphrase }) }),
+
   exportUrl: (id, { format = 'lrc', track = 'original', secondary = 'none' } = {}) =>
     `/api/songs/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}&track=${encodeURIComponent(track)}&secondary=${encodeURIComponent(secondary)}`,
 };

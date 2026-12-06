@@ -1,5 +1,7 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -10,6 +12,7 @@ export const DATA_DIR = process.env.LYRICSTAGE_DATA_DIR
 export const MEDIA_DIR = path.join(DATA_DIR, 'media');
 export const LIBRARY_PATH = path.join(DATA_DIR, 'library.json');
 export const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
+export const SYNC_DEVICES_PATH = path.join(DATA_DIR, 'sync-devices.json');
 export const CLIENT_DIST_DIR = path.join(ROOT_DIR, 'client', 'dist');
 export const DEFAULT_PORT = Number(process.env.PORT) || 4785;
 
@@ -86,6 +89,16 @@ export const DEFAULT_SETTINGS = {
   fontScale: 1.0,
   reducedMotion: false,
   useCoverPalette: true,
+  // Dual Sync (Private GitHub JSON cloud vault + LAN pairing)
+  syncDeviceId: '',
+  syncDeviceName: '',
+  cloudSyncEnabled: false,
+  cloudSyncRepo: '', // e.g. DALI951/lyricstage-sync (STRICTLY PRIVATE!)
+  cloudSyncToken: '', // GitHub PAT with repo scope (stored strictly locally)
+  cloudSyncBranch: 'main',
+  cloudSyncIntervalMin: 5,
+  cloudSyncLastAt: 0,
+  cloudSyncLastStatus: '',
 };
 
 export function ensureDataDirs() {
@@ -111,6 +124,16 @@ export function readSettings() {
     stored = {};
   }
   const merged = { ...DEFAULT_SETTINGS, ...stored };
+  if (!merged.syncDeviceId) {
+    merged.syncDeviceId = `pc_${crypto.randomBytes(6).toString('hex')}`;
+  }
+  if (!merged.syncDeviceName) {
+    try {
+      merged.syncDeviceName = os.hostname() || 'LyricStage PC';
+    } catch {
+      merged.syncDeviceName = 'LyricStage PC';
+    }
+  }
   if (!GEMINI_MODELS.some((m) => m.id === merged.model)) {
     merged.model = DEFAULT_SETTINGS.model;
   }
@@ -122,9 +145,9 @@ export function writeSettings(patch) {
   const next = { ...current };
   for (const [k, v] of Object.entries(patch || {})) {
     if (!(k in DEFAULT_SETTINGS)) continue;
-    if (k === 'apiKey') {
+    if (k === 'apiKey' || k === 'cloudSyncToken') {
       if (typeof v === 'string' && v !== '__KEEP__') {
-        next.apiKey = v.trim();
+        next[k] = v.trim();
       }
       continue;
     }
@@ -148,6 +171,14 @@ export function resolveApiKey(explicitKey) {
   return (process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '').trim();
 }
 
+export function resolveCloudToken(explicitToken) {
+  if (explicitToken && String(explicitToken).trim() && explicitToken !== '__KEEP__') {
+    return String(explicitToken).trim();
+  }
+  const settings = readSettings();
+  return (settings.cloudSyncToken || process.env.LYRICSTAGE_SYNC_TOKEN || '').trim();
+}
+
 export function sanitizeSettingsForClient(settings) {
   const effectiveKey = resolveApiKey(settings?.apiKey);
   const keySource = settings?.apiKey
@@ -162,12 +193,23 @@ export function sanitizeSettingsForClient(settings) {
         ? '••••••••'
         : '';
 
+  const effectiveCloudToken = resolveCloudToken(settings?.cloudSyncToken);
+  const cloudTokenMasked =
+    effectiveCloudToken.length > 8
+      ? `${effectiveCloudToken.slice(0, 4)}••••••••${effectiveCloudToken.slice(-4)}`
+      : effectiveCloudToken
+        ? '••••••••'
+        : '';
+
   return {
     ...settings,
     apiKey: undefined,
+    cloudSyncToken: undefined,
     hasApiKey: Boolean(effectiveKey),
     apiKeyMasked: masked,
     apiKeySource: keySource,
+    hasCloudToken: Boolean(effectiveCloudToken),
+    cloudTokenMasked,
     models: GEMINI_MODELS,
     languages: TARGET_LANGUAGES,
   };

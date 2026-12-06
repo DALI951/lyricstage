@@ -685,15 +685,20 @@ export async function transcribeYouTubeAudio({
   }
 
   const models = getFallbackChain(model, true);
-  const clipLen = 210; // 3.5 min per clip
+  // Tighter 105s clips with 6s overlap so Gemini NEVER skips long mid-song verses (only used when video has ZERO YouTube captions!)
+  const clipLen = 105;
+  const overlapSec = 6;
   const totalSec = durationSec > 0 ? Math.min(durationSec, 1200) : 0;
   const clips = [];
 
-  if (totalSec === 0 || totalSec <= 300) {
+  if (totalSec === 0 || totalSec <= 125) {
     clips.push({ startSec: 0, endSec: totalSec, unclipped: true });
   } else {
     for (let s = 0; s < totalSec; s += clipLen) {
-      clips.push({ startSec: s, endSec: Math.min(totalSec, s + clipLen), unclipped: false });
+      const clipStart = s === 0 ? 0 : Math.max(0, s - overlapSec);
+      const clipEnd = Math.min(totalSec, s + clipLen);
+      clips.push({ startSec: clipStart, endSec: clipEnd, unclipped: false, dedupeBeforeMs: s * 1000 });
+      if (clipEnd >= totalSec) break;
     }
   }
 
@@ -779,11 +784,24 @@ export async function transcribeYouTubeAudio({
     if (parsed.language && detectedLang === 'auto') detectedLang = parsed.language;
 
     const offsetMs = clip.unclipped ? 0 : clip.startSec * 1000;
+    const dedupeBeforeMs = clip.dedupeBeforeMs || 0;
     for (const row of parsed.lines || []) {
       const orig = String(row?.original || '').trim();
       if (!orig) continue;
       const startMs = offsetMs + Math.max(0, Math.round(Number(row.start) * 1000));
       const endMs = Math.max(startMs + 350, offsetMs + Math.round(Number(row.end) * 1000));
+      // Skip duplicate lines captured inside the 6s clip overlap window
+      const prev = allCues[allCues.length - 1];
+      if (
+        dedupeBeforeMs > 0 &&
+        startMs < dedupeBeforeMs + 1200 &&
+        prev &&
+        (Math.abs(startMs - prev.startMs) < 1800 ||
+          prev.text.toLowerCase() === orig.toLowerCase() ||
+          startMs < prev.endMs - 250)
+      ) {
+        continue;
+      }
       const id = allCues.length;
       allCues.push({
         id,

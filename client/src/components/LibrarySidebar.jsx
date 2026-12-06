@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { FolderPlus, Heart, ListPlus, Music, Plus, Search, Trash2, X } from 'lucide-react';
+import { FolderPlus, Heart, ListPlus, Music, Play, Plus, Search, Trash2, X } from 'lucide-react';
 import { formatTime } from '../lib/karaoke.js';
 
 const FILTERS = [
@@ -16,9 +16,11 @@ export default function LibrarySidebar({
   playlists = [],
   activePlaylistId = null,
   activeSongId,
+  playingSongId = null,
   isPlaying,
   onClose,
   onSelectSong,
+  onPlaySong,
   onDeleteSong,
   onToggleFavorite,
   onEnqueueSong,
@@ -183,22 +185,32 @@ export default function LibrarySidebar({
         ) : (
           filtered.map((s) => {
             const active = s.id === activeSongId;
+            const isNowPlayingTrack = s.id === playingSongId;
             const dotColor = s.mood?.palette?.accent || '#ff8cc6';
             const badge =
               s.source === 'suno' ? 'SUNO' : s.source === 'youtube' ? 'YT' : s.source === 'local' ? 'FILE' : 'TEXT';
             return (
               <div
                 key={s.id}
-                className={`song-card ${active ? 'is-active' : ''}`}
+                className={`song-card ${active ? 'is-active' : ''} ${isNowPlayingTrack && isPlaying ? 'is-playing-now' : ''}`}
                 onClick={() => onSelectSong(s.id)}
+                onDoubleClick={() => onPlaySong?.(s.id)}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    onSelectSong(s.id);
+                  } else if (e.key === ' ') {
                     e.preventDefault();
                     onSelectSong(s.id);
                   }
                 }}
+                title={
+                  isPlaying && !isNowPlayingTrack
+                    ? 'Click to view without stopping current track · Double-click to play'
+                    : s.title
+                }
               >
                 <div className="sc-cover">
                   {s.coverUrl ? (
@@ -213,13 +225,26 @@ export default function LibrarySidebar({
                       ♪
                     </div>
                   )}
-                  {active && isPlaying && (
+                  {isNowPlayingTrack && isPlaying ? (
                     <div className="sc-eq" aria-hidden="true">
                       <span />
                       <span />
                       <span />
                     </div>
-                  )}
+                  ) : onPlaySong ? (
+                    <button
+                      type="button"
+                      className="sc-play-hover"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onPlaySong(s.id);
+                      }}
+                      title={`Start playing “${s.title}”`}
+                      aria-label={`Play ${s.title}`}
+                    >
+                      <Play size={15} fill="currentColor" style={{ marginLeft: 1 }} />
+                    </button>
+                  ) : null}
                 </div>
 
                 <div className="sc-info">

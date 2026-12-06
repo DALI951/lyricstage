@@ -87,7 +87,8 @@ export default function App() {
   const [settings, setSettings] = useState(null);
   const [moodPresets, setMoodPresets] = useState([]);
   const [songs, setSongs] = useState([]);
-  const [activeSong, setActiveSong] = useState(null);
+  const [activeSong, setActiveSong] = useState(null); // currently viewed song on stage
+  const [playingSong, setPlayingSong] = useState(null); // currently loaded/playing deck song
   const [loadingInit, setLoadingInit] = useState(true);
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
@@ -108,11 +109,13 @@ export default function App() {
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [pulseEmbed, setPulseEmbed] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
-  const pulseTimerRef = useRef(null);
   const quickAudioInputRef = useRef(null);
   const playRecordedRef = useRef(null);
+  const videoSlotRef = useRef(null);
+  const ytLayerRef = useRef(null);
+  const [ytOverlayHost, setYtOverlayHost] = useState(null);
+  const pendingAutoPlayRef = useRef(null);
 
   // Playlists, Queue, Shuffle & Repeat
   const [playlists, setPlaylists] = useState([]);
@@ -150,6 +153,10 @@ export default function App() {
   // Refs for 60fps smooth clock & Web Audio FFT
   const audioRef = useRef(null);
   const ytRef = useRef(null);
+  const isPlayingRef = useRef(false);
+  isPlayingRef.current = isPlaying;
+  const playingSongRef = useRef(null);
+  playingSongRef.current = playingSong;
   const reactiveRef = useRef(null);
   const metricsRef = useRef({ bass: 0.08, mid: 0.08, energy: 0.08, bins: new Float32Array(32) });
   const ytClockRef = useRef({ lastPollPerf: 0, lastYtTime: 0 });
@@ -176,23 +183,18 @@ export default function App() {
     return list;
   }, []);
 
+  const applyUpdatedSong = useCallback((updated) => {
+    if (!updated?.id) return;
+    setActiveSong((cur) => (cur?.id === updated.id ? updated : cur));
+    setPlayingSong((cur) => (cur?.id === updated.id ? updated : cur));
+  }, []);
+
+  // Browse/view a song. If another song is currently playing, KEEP IT PLAYING uninterrupted!
+  // It only stops when the user explicitly stops/pauses it or explicitly starts another song.
   const selectSongById = useCallback(async (id, resetTrack = true) => {
     if (!id) return;
-    // Pause previous playback cleanly
-    if (audioRef.current) audioRef.current.pause();
-    ytRef.current?.pause?.();
-    setIsPlaying(false);
-    setCurrentSec(0);
-    bpmClockRef.current.sec = 0;
-    ytClockRef.current = { lastPollPerf: 0, lastYtTime: 0 };
-    setTapSync({ active: false, nextIndex: 0, stamps: [] });
-    setLoopA(null);
-    setLoopB(null);
-    playRecordedRef.current = null;
-
     const { song } = await api.getSong(id);
     setActiveSong(song);
-    setDurationSec(song.durationSec || 0);
     if (resetTrack) {
       setPrimaryTrack('original');
       setSecondaryTrack('none');
@@ -202,7 +204,98 @@ export default function App() {
     } catch {
       // ignore
     }
+
+    const curPlaying = playingSongRef.current;
+    if (curPlaying?.id === song.id) {
+      // Returning to the currently loaded/playing track — do not interrupt clock or audio
+      setPlayingSong(song);
+      return;
+    }
+
+    if (isPlayingRef.current && curPlaying) {
+      // Another track is actively playing — stay working in the background!
+      setTapSync({ active: false, nextIndex: 0, stamps: [] });
+      return;
+    }
+
+    // Nothing is currently playing -> cue this viewed track onto the bottom dock (paused at 0)
+    pendingAutoPlayRef.current = null;
+    setCurrentSec(0);
+    setDurationSec(song.durationSec || 0);
+    bpmClockRef.current.sec = 0;
+    ytClockRef.current = { lastPollPerf: 0, lastYtTime: 0 };
+    setTapSync({ active: false, nextIndex: 0, stamps: [] });
+    setLoopA(null);
+    setLoopB(null);
+    playRecordedRef.current = null;
+    setPlayingSong(song);
   }, []);
+
+  // Explicitly stop the current track (if different) and start playing another song.
+  const playSongById = useCallback(
+    async (id, { startSec = 0, resetTrack = true } = {}) => {
+      if (!id) return;
+      const safeStart = Math.max(0, Number(startSec) || 0);
+      const curPlaying = playingSongRef.current;
+
+      if (curPlaying?.id === id) {
+        if (activeSong?.id !== id) {
+          setActiveSong(curPlaying);
+        }
+        const isYt = curPlaying.source === 'youtube' && Boolean(curPlaying.youtubeId);
+        const hasAudio = !isYt && Boolean(curPlaying.audioUrl);
+        if (safeStart > 0) {
+          setCurrentSec(safeStart);
+          if (hasAudio && audioRef.current) audioRef.current.currentTime = safeStart;
+          else if (isYt && ytRef.current) {
+            ytClockRef.current = { lastPollPerf: performance.now(), lastYtTime: safeStart };
+            ytRef.current.seekTo(safeStart);
+          } else {
+            bpmClockRef.current.sec = safeStart;
+          }
+        }
+        if (hasAudio && audioRef.current) {
+          reactiveRef.current.attach(audioRef.current);
+          reactiveRef.current.resume();
+          audioRef.current.play().catch((err) => showToast(err.message, 'error'));
+        } else if (isYt && ytRef.current) {
+          ytRef.current.play();
+        } else {
+          bpmClockRef.current.lastPerf = performance.now();
+          setIsPlaying(true);
+        }
+        return;
+      }
+
+      // Stop previous track cleanly before switching deck to the new track
+      if (audioRef.current) audioRef.current.pause();
+      ytRef.current?.pause?.();
+      setIsPlaying(false);
+      setCurrentSec(safeStart);
+      bpmClockRef.current = { lastPerf: performance.now(), sec: safeStart };
+      ytClockRef.current = { lastPollPerf: 0, lastYtTime: safeStart };
+      setTapSync({ active: false, nextIndex: 0, stamps: [] });
+      setLoopA(null);
+      setLoopB(null);
+      playRecordedRef.current = null;
+
+      const { song } = await api.getSong(id);
+      pendingAutoPlayRef.current = { songId: song.id, startSec: safeStart };
+      setActiveSong(song);
+      setPlayingSong(song);
+      setDurationSec(song.durationSec || 0);
+      if (resetTrack) {
+        setPrimaryTrack('original');
+        setSecondaryTrack('none');
+      }
+      try {
+        localStorage.setItem('lyricstage_last_song', id);
+      } catch {
+        // ignore
+      }
+    },
+    [activeSong?.id, showToast]
+  );
 
   // Initial load
   useEffect(() => {
@@ -236,6 +329,7 @@ export default function App() {
         if (initial) {
           const { song } = await api.getSong(initial.id);
           setActiveSong(song);
+          setPlayingSong(song);
           setDurationSec(song.durationSec || 0);
         }
       } catch (err) {
@@ -257,6 +351,81 @@ export default function App() {
     document.addEventListener('fullscreenchange', onFs);
     return () => document.removeEventListener('fullscreenchange', onFs);
   }, []);
+
+  // Live SSE stream: receives real-time extension imports (Suno download + AI sync) & Phone/Cloud sync updates!
+  useEffect(() => {
+    if (typeof EventSource === 'undefined') return undefined;
+    const es = new EventSource('/api/remote/stream');
+
+    es.addEventListener('import_progress', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        if (data.stage === 'error') {
+          showToast(data.message || 'Import failed.', 'error', 5200);
+          setBusyAction((b) => (b === 'sync' ? null : b));
+          return;
+        }
+        if (data.stage === 'extracting' || data.stage === 'downloading' || data.stage === 'syncing') {
+          setBusyAction(data.stage === 'syncing' ? 'sync' : null);
+          if (data.message) showToast(data.message, 'info', 0);
+        } else if (data.stage === 'ready') {
+          setBusyAction((b) => (b === 'sync' ? null : b));
+          if (data.message) showToast(data.message, 'good', 4400);
+        }
+        if (data.song) {
+          applyUpdatedSong(data.song);
+          refreshLibrary().catch(() => {});
+          if (data.focus) {
+            setActiveSong(data.song);
+            if (data.preferStageMode) setViewMode('stage');
+            setPrimaryTrack('original');
+            setSecondaryTrack('none');
+            // Respect continuous playback: only cue into dock if nothing is currently playing!
+            if (!isPlayingRef.current) {
+              pendingAutoPlayRef.current = null;
+              setPlayingSong(data.song);
+              setDurationSec(data.song.durationSec || 0);
+              setCurrentSec(0);
+              bpmClockRef.current.sec = 0;
+              ytClockRef.current = { lastPollPerf: 0, lastYtTime: 0 };
+            }
+          }
+        }
+      } catch {
+        // ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('library_changed', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        refreshLibrary().catch(() => {});
+        api.listPlaylists().then((r) => setPlaylists(r.playlists || [])).catch(() => {});
+        if (data.songId) {
+          api.getSong(data.songId).then(({ song }) => applyUpdatedSong(song)).catch(() => {});
+        }
+        if (data.reason === 'lan_sync' && (data.added || data.updated || data.deleted)) {
+          showToast(
+            `Phone synced: +${data.added || 0} new, ~${data.updated || 0} updated${data.deleted ? `, -${data.deleted} removed` : ''}`,
+            'good',
+            3200
+          );
+        } else if (data.reason === 'cloud' && (data.added || data.updated || data.deleted)) {
+          showToast(
+            `Cloud synced: +${data.added || 0} new, ~${data.updated || 0} updated`,
+            'info',
+            2800
+          );
+        } else if (data.reason === 'device_paired') {
+          showToast(`Paired phone: ${data.deviceName || 'Android'}!`, 'good', 3600);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    return () => es.close();
+  }, [applyUpdatedSong, refreshLibrary, showToast]);
 
   // Sample cover-art colors when song cover changes
   useEffect(() => {
@@ -305,7 +474,12 @@ export default function App() {
     r.setProperty('--lyric-tracking', m.fonts.lyricTracking || '-0.015em');
   }, [effectiveMood]);
 
-  // Sync volume/mute/speed/pitch + Web Audio Studio DSP params
+  // Separate viewed song (activeSong) from active playback deck (deckSong = playingSong || activeSong)
+  const deckSong = playingSong || activeSong;
+  const isViewingPlaying = Boolean(activeSong && deckSong && activeSong.id === deckSong.id);
+  const isViewingOther = Boolean(activeSong && playingSong && activeSong.id !== playingSong.id);
+
+  // Sync volume/mute/speed/pitch + Web Audio Studio DSP params on the single playback deck
   useEffect(() => {
     const pitchRatio = Math.pow(2, pitchSemitones / 12);
     if (audioRef.current) {
@@ -316,7 +490,7 @@ export default function App() {
     ytRef.current?.setVolume?.(volume);
     ytRef.current?.setMuted?.(muted);
     ytRef.current?.setPlaybackRate?.(playbackRate);
-  }, [volume, muted, playbackRate, pitchSemitones, activeSong?.id]);
+  }, [volume, muted, playbackRate, pitchSemitones, deckSong?.id]);
 
   useEffect(() => {
     reactiveRef.current.setVocalRemoval(vocalRemoval);
@@ -330,21 +504,53 @@ export default function App() {
     reactiveRef.current.setReverbMix(reverbMix);
   }, [reverbMix]);
 
-  // Determine playback source type
-  const isYouTube = activeSong?.source === 'youtube' && Boolean(activeSong?.youtubeId);
-  const hasHtmlAudio = !isYouTube && Boolean(activeSong?.audioUrl);
-  const isBpmOnly = Boolean(activeSong) && !isYouTube && !hasHtmlAudio;
+  // Playback source flags (driven strictly by deckSong so browsing never interrupts audio/YouTube)
+  const isPlayingYouTube = deckSong?.source === 'youtube' && Boolean(deckSong?.youtubeId);
+  const hasPlayingHtmlAudio = !isPlayingYouTube && Boolean(deckSong?.audioUrl);
+  const isPlayingBpmOnly = Boolean(deckSong) && !isPlayingYouTube && !hasPlayingHtmlAudio;
 
-  // Compute lyric clock in ms (incorporating user's live sync offset!)
-  const nowMs = Math.max(0, currentSec * 1000 - (activeSong?.syncOffsetMs || 0));
+  // Viewed stage source flags (for KaraokeStage & drag-drop)
+  const isViewedYouTube = activeSong?.source === 'youtube' && Boolean(activeSong?.youtubeId);
+  const hasViewedHtmlAudio = !isViewedYouTube && Boolean(activeSong?.audioUrl);
 
-  const { activeIdx, nextIdx } = useMemo(
-    () => findActiveCueIndex(activeSong?.cues || [], nowMs),
-    [activeSong?.cues, nowMs]
+  // Fulfill explicit playSongById() auto-start once deckSong has committed to DOM
+  useEffect(() => {
+    const req = pendingAutoPlayRef.current;
+    if (!req || !deckSong || req.songId !== deckSong.id) return;
+
+    if (isPlayingYouTube) {
+      pendingAutoPlayRef.current = null;
+      if (req.startSec > 0) ytRef.current?.seekTo?.(req.startSec);
+      ytRef.current?.play?.();
+    } else if (hasPlayingHtmlAudio && audioRef.current) {
+      const el = audioRef.current;
+      if (el.readyState >= 2) {
+        pendingAutoPlayRef.current = null;
+        if (req.startSec > 0) el.currentTime = req.startSec;
+        reactiveRef.current.attach(el);
+        reactiveRef.current.resume();
+        el.play().catch((err) => showToast(err.message, 'error'));
+      }
+      // Otherwise handled inside <audio onCanPlay /> when the new src finishes loading
+    } else if (isPlayingBpmOnly) {
+      pendingAutoPlayRef.current = null;
+      bpmClockRef.current = { lastPerf: performance.now(), sec: req.startSec || 0 };
+      setCurrentSec(req.startSec || 0);
+      setIsPlaying(true);
+      showToast('Lyric timer only (no audio file attached) — attach or drop an MP3/WAV to hear sound.', 'info', 4200);
+    }
+  }, [deckSong?.id, isPlayingYouTube, hasPlayingHtmlAudio, isPlayingBpmOnly, showToast]);
+
+  // Compute lyric clock in ms for the playing deck (incorporating its live sync offset!)
+  const deckNowMs = Math.max(0, currentSec * 1000 - (deckSong?.syncOffsetMs || 0));
+
+  const { activeIdx: deckActiveIdx, nextIdx: deckNextIdx } = useMemo(
+    () => findActiveCueIndex(deckSong?.cues || [], deckNowMs),
+    [deckSong?.cues, deckNowMs]
   );
 
-  const activeCue = activeIdx >= 0 ? activeSong?.cues?.[activeIdx] : null;
-  const currentIntensity = activeCue?.intensity || 'normal';
+  const deckActiveCue = deckActiveIdx >= 0 ? deckSong?.cues?.[deckActiveIdx] : null;
+  const currentIntensity = deckActiveCue?.intensity || 'normal';
 
   // Master 60fps loop: advances time smoothly & feeds live FFT energy into Canvas stage + visualizer
   useEffect(() => {
@@ -352,14 +558,14 @@ export default function App() {
     const tick = (perfNow) => {
       let tSec = currentSec;
 
-      if (hasHtmlAudio && audioRef.current) {
+      if (hasPlayingHtmlAudio && audioRef.current) {
         tSec = audioRef.current.currentTime || 0;
         if (isPlaying && loopA !== null && loopB !== null && loopB > loopA + 0.3 && tSec >= loopB) {
           audioRef.current.currentTime = loopA;
           tSec = loopA;
         }
         if (isPlaying) setCurrentSec(tSec);
-      } else if (isYouTube && isPlaying && ytRef.current) {
+      } else if (isPlayingYouTube && isPlaying && ytRef.current) {
         const ytT = ytRef.current.getCurrentTime();
         if (Math.abs(ytT - ytClockRef.current.lastYtTime) > 0.015) {
           ytClockRef.current.lastYtTime = ytT;
@@ -377,12 +583,12 @@ export default function App() {
           tSec = loopA;
         }
         setCurrentSec(tSec);
-      } else if (isBpmOnly && isPlaying) {
+      } else if (isPlayingBpmOnly && isPlaying) {
         const dt = bpmClockRef.current.lastPerf
           ? Math.min(0.1, (perfNow - bpmClockRef.current.lastPerf) / 1000)
           : 0;
         bpmClockRef.current.lastPerf = perfNow;
-        const maxDur = Math.max(10, durationSec || activeSong?.durationSec || 120);
+        const maxDur = Math.max(10, durationSec || deckSong?.durationSec || 120);
         let nextT = bpmClockRef.current.sec + dt * playbackRate;
         if (loopA !== null && loopB !== null && loopB > loopA + 0.3 && nextT >= loopB) {
           nextT = loopA;
@@ -413,8 +619,8 @@ export default function App() {
 
       metricsRef.current = reactiveRef.current.sample({
         isPlaying,
-        hasLiveAudio: hasHtmlAudio,
-        bpm: activeSong?.bpm || 96,
+        hasLiveAudio: hasPlayingHtmlAudio,
+        bpm: deckSong?.bpm || 96,
         timeSec: tSec,
         sectionBoost: boost,
       });
@@ -423,9 +629,61 @@ export default function App() {
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
-  }, [hasHtmlAudio, isYouTube, isBpmOnly, isPlaying, playbackRate, durationSec, activeSong?.bpm, activeSong?.durationSec, currentIntensity, loopA, loopB]);
+  }, [hasPlayingHtmlAudio, isPlayingYouTube, isPlayingBpmOnly, isPlaying, playbackRate, durationSec, deckSong?.bpm, deckSong?.durationSec, currentIntensity, loopA, loopB]);
 
-  // Update floating Document Picture-in-Picture mini-lyrics window if open!
+  // Keep single persistent YouTube player aligned pixel-perfectly to .cinema-video-box
+  // (or parked off-screen when browsing another track so audio keeps playing without iframe reload!)
+  useEffect(() => {
+    if (!isPlayingYouTube) return;
+
+    const syncRect = () => {
+      const layer = ytLayerRef.current;
+      if (!layer) return;
+      const slot = isViewingPlaying ? videoSlotRef.current : null;
+      if (!slot) {
+        layer.classList.add('is-bg');
+        return;
+      }
+      const r = slot.getBoundingClientRect();
+      if (r.width < 20 || r.height < 20) {
+        layer.classList.add('is-bg');
+        return;
+      }
+      layer.classList.remove('is-bg');
+      layer.style.left = `${Math.round(r.left) + 1}px`;
+      layer.style.top = `${Math.round(r.top) + 1}px`;
+      layer.style.width = `${Math.max(0, Math.round(r.width) - 2)}px`;
+      layer.style.height = `${Math.max(0, Math.round(r.height) - 2)}px`;
+    };
+
+    syncRect();
+
+    let ro = null;
+    if (isViewingPlaying && videoSlotRef.current && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(syncRect);
+      ro.observe(videoSlotRef.current);
+    }
+    window.addEventListener('resize', syncRect);
+    document.addEventListener('scroll', syncRect, true);
+
+    // Track smoothly across CSS transitions (e.g. sidebar slide, mode toggle)
+    let rafId = 0;
+    const until = performance.now() + 420;
+    const glide = (now) => {
+      syncRect();
+      if (now < until) rafId = requestAnimationFrame(glide);
+    };
+    rafId = requestAnimationFrame(glide);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      ro?.disconnect();
+      window.removeEventListener('resize', syncRect);
+      document.removeEventListener('scroll', syncRect, true);
+    };
+  }, [isPlayingYouTube, isViewingPlaying, activeSong?.id, viewMode, sidebarOpen, focusMode, isFullscreen, studioOpen, queueOpen]);
+
+  // Update floating Document Picture-in-Picture mini-lyrics window if open (follows playing deck!)
   useEffect(() => {
     const win = pipWindowRef.current;
     if (!win || win.closed) return;
@@ -440,47 +698,36 @@ export default function App() {
     pEl.style.textShadow = `0 0 18px ${pal.glow}`;
 
     if (mEl) {
-      mEl.textContent = activeSong
-        ? `${activeSong.title}${activeCue?.section ? ` · ${activeCue.section}` : ''}`
+      mEl.textContent = deckSong
+        ? `${deckSong.title}${deckActiveCue?.section ? ` · ${deckActiveCue.section}` : ''}`
         : 'LyricStage';
     }
-    if (activeCue) {
-      pEl.textContent = resolveTrackText(activeSong, activeCue, primaryTrack);
+    if (deckActiveCue) {
+      pEl.textContent = resolveTrackText(deckSong, deckActiveCue, primaryTrack);
       const secTxt =
         secondaryTrack && secondaryTrack !== 'none' && secondaryTrack !== primaryTrack
-          ? resolveTrackText(activeSong, activeCue, secondaryTrack)
+          ? resolveTrackText(deckSong, deckActiveCue, secondaryTrack)
           : '';
       if (sEl) {
         sEl.textContent = secTxt && secTxt !== pEl.textContent ? secTxt : '';
       }
-    } else if (nextIdx >= 0 && activeSong?.cues?.[nextIdx]) {
+    } else if (deckNextIdx >= 0 && deckSong?.cues?.[deckNextIdx]) {
       pEl.textContent = '♪  ·  ·  ·';
-      if (sEl) sEl.textContent = `Next: ${resolveTrackText(activeSong, activeSong.cues[nextIdx], primaryTrack)}`;
+      if (sEl) sEl.textContent = `Next: ${resolveTrackText(deckSong, deckSong.cues[deckNextIdx], primaryTrack)}`;
     } else {
       pEl.textContent = '♪';
       if (sEl) sEl.textContent = '';
     }
-  }, [activeSong, activeCue, nextIdx, primaryTrack, secondaryTrack, effectiveMood]);
+  }, [deckSong, deckActiveCue, deckNextIdx, primaryTrack, secondaryTrack, effectiveMood]);
 
-  const triggerEmbedHint = useCallback(() => {
-    clearTimeout(pulseTimerRef.current);
-    setPulseEmbed(true);
-    pulseTimerRef.current = setTimeout(() => setPulseEmbed(false), 2200);
-    if (activeSong?.source === 'suno' && activeSong?.embedUrl) {
-      showToast(
-        'Lyric timer only (silent) — press ▶ in the Suno box for audio, or attach an MP3 for full sync.',
-        'info',
-        5200
-      );
-    } else {
-      showToast('Lyric timer only (no audio file attached) — drop an MP3/WAV to hear sound.', 'info', 4500);
-    }
-  }, [activeSong?.source, activeSong?.embedUrl, showToast]);
+  const triggerSilentHint = useCallback(() => {
+    showToast('Lyric timer only (no audio file attached) — attach or drop an MP3/WAV to hear sound.', 'info', 4500);
+  }, [showToast]);
 
-  // Transport controls
+  // Transport controls (single control deck bound strictly to deckSong)
   const togglePlay = useCallback(() => {
-    if (!activeSong) return;
-    if (hasHtmlAudio && audioRef.current) {
+    if (!deckSong) return;
+    if (hasPlayingHtmlAudio && audioRef.current) {
       reactiveRef.current.attach(audioRef.current);
       reactiveRef.current.resume();
       if (audioRef.current.paused) {
@@ -488,56 +735,68 @@ export default function App() {
       } else {
         audioRef.current.pause();
       }
-    } else if (isYouTube && ytRef.current) {
+    } else if (isPlayingYouTube && ytRef.current) {
       if (isPlaying) ytRef.current.pause();
       else ytRef.current.play();
-    } else if (isBpmOnly) {
+    } else if (isPlayingBpmOnly) {
       const starting = !isPlaying;
-      if (starting && currentSec >= (durationSec || activeSong.durationSec || 0) - 0.3) {
+      if (starting && currentSec >= (durationSec || deckSong.durationSec || 0) - 0.3) {
         bpmClockRef.current.sec = 0;
         setCurrentSec(0);
       }
       bpmClockRef.current.lastPerf = performance.now();
       setIsPlaying(starting);
-      if (starting) triggerEmbedHint();
+      if (starting) triggerSilentHint();
     }
-  }, [activeSong, hasHtmlAudio, isYouTube, isBpmOnly, isPlaying, currentSec, durationSec, showToast, triggerEmbedHint]);
+  }, [deckSong, hasPlayingHtmlAudio, isPlayingYouTube, isPlayingBpmOnly, isPlaying, currentSec, durationSec, showToast, triggerSilentHint]);
 
   const seekToSec = useCallback(
     (sec) => {
-      const clamped = Math.max(0, Math.min(durationSec || activeSong?.durationSec || 3600, sec));
+      const clamped = Math.max(0, Math.min(durationSec || deckSong?.durationSec || 3600, sec));
       setCurrentSec(clamped);
-      if (hasHtmlAudio && audioRef.current) {
+      if (hasPlayingHtmlAudio && audioRef.current) {
         audioRef.current.currentTime = clamped;
-      } else if (isYouTube && ytRef.current) {
+      } else if (isPlayingYouTube && ytRef.current) {
         ytClockRef.current = { lastPollPerf: performance.now(), lastYtTime: clamped };
         ytRef.current.seekTo(clamped);
-      } else if (isBpmOnly) {
+      } else if (isPlayingBpmOnly) {
         bpmClockRef.current.sec = clamped;
         bpmClockRef.current.lastPerf = performance.now();
       }
     },
-    [durationSec, activeSong?.durationSec, hasHtmlAudio, isYouTube, isBpmOnly]
+    [durationSec, deckSong?.durationSec, hasPlayingHtmlAudio, isPlayingYouTube, isPlayingBpmOnly]
   );
 
   const seekToCueMs = useCallback(
     (cueStartMs) => {
-      const targetSec = Math.max(0, (cueStartMs + (activeSong?.syncOffsetMs || 0)) / 1000);
+      const targetSec = Math.max(0, (cueStartMs + (deckSong?.syncOffsetMs || 0)) / 1000);
       seekToSec(targetSec);
       if (!isPlaying) {
-        if (hasHtmlAudio && audioRef.current) {
+        if (hasPlayingHtmlAudio && audioRef.current) {
           reactiveRef.current.attach(audioRef.current);
           reactiveRef.current.resume();
           audioRef.current.play().catch(() => {});
-        } else if (isYouTube && ytRef.current) {
+        } else if (isPlayingYouTube && ytRef.current) {
           ytRef.current.play();
-        } else if (isBpmOnly) {
+        } else if (isPlayingBpmOnly) {
           bpmClockRef.current.lastPerf = performance.now();
           setIsPlaying(true);
         }
       }
     },
-    [activeSong?.syncOffsetMs, seekToSec, isPlaying, hasHtmlAudio, isYouTube, isBpmOnly]
+    [deckSong?.syncOffsetMs, seekToSec, isPlaying, hasPlayingHtmlAudio, isPlayingYouTube, isPlayingBpmOnly]
+  );
+
+  const handleStageSeekMs = useCallback(
+    (cueStartMs) => {
+      if (isViewingPlaying) {
+        seekToCueMs(cueStartMs);
+      } else if (activeSong) {
+        const targetSec = Math.max(0, (cueStartMs + (activeSong.syncOffsetMs || 0)) / 1000);
+        playSongById(activeSong.id, { startSec: targetSec, resetTrack: false });
+      }
+    },
+    [isViewingPlaying, seekToCueMs, activeSong, playSongById]
   );
 
   const skipSec = useCallback(
@@ -545,14 +804,18 @@ export default function App() {
     [currentSec, seekToSec]
   );
 
-  const activeSongListIdx = songs.findIndex((s) => s.id === activeSong?.id);
+  const deckSongListIdx = songs.findIndex((s) => s.id === deckSong?.id);
   const handlePrevSong = useCallback(() => {
     if (currentSec > 4) {
       seekToSec(0);
       return;
     }
-    if (activeSongListIdx > 0) selectSongById(songs[activeSongListIdx - 1].id);
-  }, [activeSongListIdx, songs, selectSongById, currentSec, seekToSec]);
+    if (deckSongListIdx > 0) {
+      const prevId = songs[deckSongListIdx - 1].id;
+      if (isPlaying) playSongById(prevId);
+      else selectSongById(prevId);
+    }
+  }, [deckSongListIdx, songs, isPlaying, playSongById, selectSongById, currentSec, seekToSec]);
 
   const handleNextSong = useCallback(
     async (autoPlay = false) => {
@@ -561,55 +824,50 @@ export default function App() {
         nextId = queueIds[0];
         setQueueIds((prev) => prev.slice(1));
       } else if (shuffle && songs.length > 1) {
-        const pool = songs.filter((s) => s.id !== activeSong?.id);
+        const pool = songs.filter((s) => s.id !== deckSong?.id);
         nextId = pool[Math.floor(Math.random() * pool.length)]?.id || null;
-      } else if (activeSongListIdx >= 0 && activeSongListIdx < songs.length - 1) {
-        nextId = songs[activeSongListIdx + 1].id;
+      } else if (deckSongListIdx >= 0 && deckSongListIdx < songs.length - 1) {
+        nextId = songs[deckSongListIdx + 1].id;
       } else if (repeatMode === 'all' && songs.length > 0) {
         nextId = songs[0].id;
       }
       if (!nextId) return;
-      await selectSongById(nextId);
-      if (autoPlay) {
-        setTimeout(() => {
-          if (audioRef.current && audioRef.current.src) {
-            reactiveRef.current.attach(audioRef.current);
-            reactiveRef.current.resume();
-            audioRef.current.play().catch(() => {});
-          }
-        }, 120);
+      if (autoPlay || isPlaying) {
+        await playSongById(nextId);
+      } else {
+        await selectSongById(nextId);
       }
     },
-    [queueIds, shuffle, songs, activeSong?.id, activeSongListIdx, repeatMode, selectSongById]
+    [queueIds, shuffle, songs, deckSong?.id, deckSongListIdx, repeatMode, isPlaying, playSongById, selectSongById]
   );
 
   const handleTrackEnded = useCallback(() => {
     if (repeatMode === 'one') {
       seekToSec(0);
-      if (hasHtmlAudio && audioRef.current) {
+      if (hasPlayingHtmlAudio && audioRef.current) {
         audioRef.current.play().catch(() => {});
-      } else if (isYouTube && ytRef.current) {
+      } else if (isPlayingYouTube && ytRef.current) {
         ytRef.current.play();
       }
       return;
     }
-    if (queueIds.length > 0 || repeatMode === 'all' || shuffle || (activeSongListIdx >= 0 && activeSongListIdx < songs.length - 1)) {
+    if (queueIds.length > 0 || repeatMode === 'all' || shuffle || (deckSongListIdx >= 0 && deckSongListIdx < songs.length - 1)) {
       handleNextSong(true);
     } else {
       setIsPlaying(false);
     }
-  }, [repeatMode, seekToSec, hasHtmlAudio, isYouTube, queueIds.length, shuffle, activeSongListIdx, songs.length, handleNextSong]);
+  }, [repeatMode, seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, queueIds.length, shuffle, deckSongListIdx, songs.length, handleNextSong]);
 
-  // OS Media Session API (hardware media keys + Windows flyout album art!)
+  // OS Media Session API (hardware media keys + Windows flyout album art for playing deck!)
   useEffect(() => {
-    if (!('mediaSession' in navigator) || !activeSong) return;
+    if (!('mediaSession' in navigator) || !deckSong) return;
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: activeSong.title || 'LyricStage',
-        artist: activeSong.artist || 'LyricStage Karaoke',
-        album: effectiveMood?.label || 'LyricStage v2.0',
-        artwork: activeSong.coverUrl
-          ? [{ src: new URL(activeSong.coverUrl, window.location.origin).href, sizes: '512x512' }]
+        title: deckSong.title || 'LyricStage',
+        artist: deckSong.artist || 'LyricStage Karaoke',
+        album: deckSong.mood?.label || effectiveMood?.label || 'LyricStage',
+        artwork: deckSong.coverUrl
+          ? [{ src: new URL(deckSong.coverUrl, window.location.origin).href, sizes: '512x512' }]
           : [],
       });
       navigator.mediaSession.setActionHandler('play', togglePlay);
@@ -621,7 +879,7 @@ export default function App() {
     } catch {
       // ignore unsupported MediaSession handlers
     }
-  }, [activeSong, effectiveMood?.label, togglePlay, handlePrevSong, handleNextSong, skipSec]);
+  }, [deckSong, effectiveMood?.label, togglePlay, handlePrevSong, handleNextSong, skipSec]);
 
   useEffect(() => {
     if ('mediaSession' in navigator) {
@@ -631,15 +889,15 @@ export default function App() {
 
   // Record play count once per track start
   useEffect(() => {
-    if (isPlaying && activeSong?.id && playRecordedRef.current !== activeSong.id) {
-      playRecordedRef.current = activeSong.id;
-      api.recordPlay(activeSong.id).then((res) => {
+    if (isPlaying && deckSong?.id && playRecordedRef.current !== deckSong.id) {
+      playRecordedRef.current = deckSong.id;
+      api.recordPlay(deckSong.id).then((res) => {
         if (res?.song) {
           setSongs((prev) => prev.map((s) => (s.id === res.song.id ? { ...s, playCount: res.song.playCount } : s)));
         }
       }).catch(() => {});
     }
-  }, [isPlaying, activeSong?.id]);
+  }, [isPlaying, deckSong?.id]);
 
   // Playlists & Queue helpers
   const handleEnqueueSong = useCallback((s) => {
@@ -672,11 +930,11 @@ export default function App() {
     showToast(res.added ? 'Added to playlist' : 'Removed from playlist', 'info', 1600);
   };
 
-  const handleImportSubtitles = async (file) => {
-    if (!activeSong || !file) return;
+  const handleImportSubtitles = async (file, targetSong = activeSong) => {
+    if (!targetSong || !file) return;
     try {
-      const res = await api.importSongSubtitles(activeSong.id, { file });
-      setActiveSong(res.song);
+      const res = await api.importSongSubtitles(targetSong.id, { file });
+      applyUpdatedSong(res.song);
       await refreshLibrary();
       showToast(`Imported ${res.cueCount} synced lines from ${file.name}!`, 'good');
     } catch (err) {
@@ -692,19 +950,19 @@ export default function App() {
       stage: { ...(base.stage || {}), ...stagePatch },
     };
     const { song: updated } = await api.updateSong(activeSong.id, { mood: nextMood });
-    setActiveSong(updated);
+    applyUpdatedSong(updated);
     await refreshLibrary();
   };
 
   const handleJumpToLyric = async (hit) => {
     if (!hit) return;
-    if (activeSong?.id !== hit.songId) {
-      await selectSongById(hit.songId, false);
-    }
     if (hit.track && hit.track !== 'original') {
       setPrimaryTrack(hit.track);
     }
-    setTimeout(() => seekToCueMs(hit.startMs || 0), 120);
+    await playSongById(hit.songId, {
+      startSec: Math.max(0, (hit.startMs || 0) / 1000),
+      resetTrack: !(hit.track && hit.track !== 'original'),
+    });
   };
 
   const handlePaletteAction = (actionId) => {
@@ -727,33 +985,42 @@ export default function App() {
     setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'));
   }, []);
 
-  // AI Actions
+  // Subtitle-first (YouTube) & AI Vocal Sync
   const runAiSync = useCallback(
     async (targetSong = activeSong) => {
       if (!targetSong) return;
-      if (!settings?.hasApiKey) {
+      const isYtTrack = targetSong.source === 'youtube' && Boolean(targetSong.youtubeId) && !targetSong.audioFile;
+      if (!isYtTrack && !settings?.hasApiKey) {
         showToast('Add your Gemini API key in Settings to run AI vocal sync.', 'error');
         setSettingsOpen(true);
         return;
       }
       setBusyAction('sync');
-      showToast('Gemini is listening to the track for exact vocal timestamps…', 'info', 0);
+      showToast(
+        isYtTrack
+          ? 'Checking YouTube subtitles first (AI scans only if none exist)…'
+          : 'Gemini is listening to the track for exact vocal timestamps…',
+        'info',
+        0
+      );
       try {
         const { song: updated, meta } = await api.syncSong(targetSong.id);
-        setActiveSong((cur) => (cur?.id === updated.id ? updated : cur));
+        applyUpdatedSong(updated);
         await refreshLibrary();
-        const label =
-          meta?.timingSource === 'ai-word'
+        const label = meta?.fromYouTubeCaptions
+          ? `Loaded ${meta.cueCount || updated.cues?.length || 0} exact YouTube subtitle lines (no AI needed)!`
+          : meta?.timingSource === 'ai-word'
             ? `Word-synced (${Math.round((meta.confidence || 0) * 100)}% match via ${meta.modelUsed})!`
             : `Lyrics synced via ${meta?.modelUsed || 'Gemini'}!`;
         showToast(label, 'good', 4200);
       } catch (err) {
-        showToast(err.message || 'AI sync failed.', 'error', 5200);
+        if (err?.code === 'NO_KEY') setSettingsOpen(true);
+        showToast(err.message || 'Sync failed.', 'error', 5200);
       } finally {
         setBusyAction(null);
       }
     },
-    [activeSong, settings?.hasApiKey, refreshLibrary, showToast]
+    [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
   const ensureTrack = useCallback(
@@ -802,7 +1069,7 @@ export default function App() {
           targetLang,
           force,
         });
-        setActiveSong((cur) => (cur?.id === updated.id ? updated : cur));
+        applyUpdatedSong(updated);
         if (setAs === 'primary') setPrimaryTrack(trackKey);
         else setSecondaryTrack(trackKey);
         await refreshLibrary();
@@ -813,7 +1080,7 @@ export default function App() {
         setBusyAction(null);
       }
     },
-    [activeSong, settings?.hasApiKey, refreshLibrary, showToast]
+    [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
   const handleDesignAiMood = async () => {
@@ -827,7 +1094,7 @@ export default function App() {
     setBusyAction('mood');
     try {
       const { song: updated } = await api.designAiMood(activeSong.id);
-      setActiveSong(updated);
+      applyUpdatedSong(updated);
       await refreshLibrary();
       setMoodOpen(false);
       showToast(`Applied AI mood: ${updated.mood?.label}`, 'good');
@@ -841,20 +1108,29 @@ export default function App() {
   const handleSelectMoodPreset = async (presetId) => {
     if (!activeSong) return;
     const { song: updated } = await api.updateSong(activeSong.id, { moodPresetId: presetId });
-    setActiveSong(updated);
+    applyUpdatedSong(updated);
     await refreshLibrary();
   };
 
-  // After importing a new song
+  // After importing a new song (do NOT interrupt another currently playing song!)
   const handleSongImported = async (song, opts = {}) => {
     await refreshLibrary();
     setActiveSong(song);
-    setDurationSec(song.durationSec || 0);
-    setCurrentSec(0);
-    setIsPlaying(false);
+    if (!isPlayingRef.current) {
+      pendingAutoPlayRef.current = null;
+      setPlayingSong(song);
+      setDurationSec(song.durationSec || 0);
+      setCurrentSec(0);
+      bpmClockRef.current.sec = 0;
+      ytClockRef.current = { lastPollPerf: 0, lastYtTime: 0 };
+      setLoopA(null);
+      setLoopB(null);
+      playRecordedRef.current = null;
+    }
     setPrimaryTrack('original');
     setSecondaryTrack('none');
-    if (opts.preferSubtitleMode) setViewMode('subtitle');
+    if (opts.preferStageMode) setViewMode('stage');
+    else if (opts.preferSubtitleMode) setViewMode('subtitle');
     try {
       localStorage.setItem('lyricstage_last_song', song.id);
     } catch {
@@ -875,7 +1151,7 @@ export default function App() {
       try {
         const m = await api.designAiMood(latest.id);
         latest = m.song;
-        setActiveSong((c) => (c?.id === latest.id ? latest : c));
+        applyUpdatedSong(latest);
         await refreshLibrary();
       } catch {
         // ignore
@@ -899,30 +1175,42 @@ export default function App() {
 
   const adjustOffset = useCallback(
     (delta) => {
-      if (!activeSong) return;
-      const next = Math.max(-15000, Math.min(15000, (activeSong.syncOffsetMs || 0) + delta));
-      setActiveSong((cur) => (cur ? { ...cur, syncOffsetMs: next } : cur));
-      persistOffset(activeSong.id, next);
+      if (!deckSong) return;
+      const next = Math.max(-15000, Math.min(15000, (deckSong.syncOffsetMs || 0) + delta));
+      applyUpdatedSong({ ...deckSong, syncOffsetMs: next });
+      persistOffset(deckSong.id, next);
       showToast(`Sync offset: ${next > 0 ? '+' : ''}${next} ms`, 'info', 1400);
     },
-    [activeSong, persistOffset, showToast]
+    [deckSong, applyUpdatedSong, persistOffset, showToast]
   );
 
   const resetOffset = useCallback(() => {
-    if (!activeSong) return;
-    setActiveSong((cur) => (cur ? { ...cur, syncOffsetMs: 0 } : cur));
-    persistOffset(activeSong.id, 0);
+    if (!deckSong) return;
+    applyUpdatedSong({ ...deckSong, syncOffsetMs: 0 });
+    persistOffset(deckSong.id, 0);
     showToast('Sync offset reset to 0 ms', 'info', 1400);
-  }, [activeSong, persistOffset, showToast]);
+  }, [deckSong, applyUpdatedSong, persistOffset, showToast]);
 
   // Tap-to-Sync workflow
   const startTapSync = useCallback(() => {
-    if (!activeSong?.cues?.length) return;
+    const target = activeSong;
+    if (!target?.cues?.length) return;
     setViewMode('stage');
+    if (playingSongRef.current?.id !== target.id) {
+      if (audioRef.current) audioRef.current.pause();
+      ytRef.current?.pause?.();
+      setIsPlaying(false);
+      setPlayingSong(target);
+      setDurationSec(target.durationSec || 0);
+      setCurrentSec(0);
+      bpmClockRef.current.sec = 0;
+      ytClockRef.current = { lastPollPerf: 0, lastYtTime: 0 };
+    } else {
+      seekToSec(0);
+    }
     setTapSync({ active: true, nextIndex: 0, stamps: [] });
-    seekToSec(0);
     showToast('Tap-to-Sync started — press ↓ or Enter as each line begins!', 'info', 4000);
-  }, [activeSong?.cues?.length, seekToSec, showToast]);
+  }, [activeSong, seekToSec, showToast]);
 
   const stampTapLine = useCallback(() => {
     setTapSync((prev) => {
@@ -944,9 +1232,6 @@ export default function App() {
   const saveTapSync = useCallback(async () => {
     if (!activeSong || tapSync.stamps.length === 0) {
       setTapSync({ active: false, nextIndex: 0, stamps: [] });
-    setLoopA(null);
-    setLoopB(null);
-    playRecordedRef.current = null;
       return;
     }
     const maxMs = Math.round((durationSec || activeSong.durationSec || 240) * 1000);
@@ -975,14 +1260,11 @@ export default function App() {
       timingSource: 'manual',
       syncOffsetMs: 0,
     });
-    setActiveSong(saved);
+    applyUpdatedSong(saved);
     setTapSync({ active: false, nextIndex: 0, stamps: [] });
-    setLoopA(null);
-    setLoopB(null);
-    playRecordedRef.current = null;
     await refreshLibrary();
     showToast(`Saved timing for ${tapSync.stamps.length} lines!`, 'good');
-  }, [activeSong, tapSync.stamps, durationSec, refreshLibrary, showToast]);
+  }, [activeSong, tapSync.stamps, durationSec, applyUpdatedSong, refreshLibrary, showToast]);
 
   const quickAttachAudio = useCallback(
     async (file) => {
@@ -991,9 +1273,11 @@ export default function App() {
       showToast(`Attaching ${file.name}…`, 'info', 0);
       try {
         const { song: updated } = await api.uploadSongMedia(activeSong.id, { audioFile: file });
-        setActiveSong(updated);
-        setIsPlaying(false);
-        setCurrentSec(0);
+        applyUpdatedSong(updated);
+        if (playingSongRef.current?.id === updated.id) {
+          setIsPlaying(false);
+          setCurrentSec(0);
+        }
         await refreshLibrary();
         if (settings?.hasApiKey) {
           showToast('Audio attached! Syncing lyrics to vocals with Gemini AI…', 'good', 3000);
@@ -1007,22 +1291,44 @@ export default function App() {
         setBusyAction(null);
       }
     },
-    [activeSong, settings?.hasApiKey, refreshLibrary, runAiSync, showToast]
+    [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, runAiSync, showToast]
   );
 
   const openQuickAudioPicker = useCallback(() => {
     quickAudioInputRef.current?.click();
   }, []);
 
-  // Delete / Favorite
+  // Delete / Favorite (only stops playback if deleting the currently playing track!)
   const handleDeleteSong = async (id, title) => {
     if (!window.confirm(`Delete “${title}” from your LyricStage library?`)) return;
     await api.deleteSong(id);
+    setQueueIds((prev) => prev.filter((q) => q !== id));
     const nextList = await refreshLibrary();
-    if (activeSong?.id === id) {
+    const deletedPlaying = playingSongRef.current?.id === id;
+    const deletedActive = activeSong?.id === id;
+
+    if (deletedPlaying) {
       if (audioRef.current) audioRef.current.pause();
+      ytRef.current?.pause?.();
       setIsPlaying(false);
+      setCurrentSec(0);
+      setLoopA(null);
+      setLoopB(null);
+      playRecordedRef.current = null;
       if (nextList[0]) {
+        const { song } = await api.getSong(nextList[0].id);
+        setPlayingSong(song);
+        setDurationSec(song.durationSec || 0);
+        if (deletedActive) setActiveSong(song);
+      } else {
+        setPlayingSong(null);
+        setDurationSec(0);
+        if (deletedActive) setActiveSong(null);
+      }
+    } else if (deletedActive) {
+      if (playingSongRef.current) {
+        setActiveSong(playingSongRef.current);
+      } else if (nextList[0]) {
         await selectSongById(nextList[0].id);
       } else {
         setActiveSong(null);
@@ -1033,7 +1339,7 @@ export default function App() {
 
   const handleToggleFavorite = async (id, nextVal) => {
     const { song: updated } = await api.updateSong(id, { favorite: nextVal });
-    if (activeSong?.id === id) setActiveSong(updated);
+    applyUpdatedSong(updated);
     setSongs((prev) => prev.map((s) => (s.id === id ? { ...s, favorite: nextVal } : s)));
   };
 
@@ -1138,16 +1444,16 @@ export default function App() {
         setStudioOpen((v) => !v);
       } else if (lk === 'q') {
         setQueueOpen((v) => !v);
-      } else if (lk === 'v' && hasHtmlAudio) {
+      } else if (lk === 'v' && hasPlayingHtmlAudio) {
         setVocalRemoval((v) => {
           const next = v > 0.1 ? 0 : 1;
           showToast(next ? 'Vocal Remover: ON (100%)' : 'Vocal Remover: OFF', 'info', 1500);
           return next;
         });
-      } else if (lk === 'a' && activeSong) {
+      } else if (lk === 'a' && deckSong) {
         setLoopA(currentSec);
         showToast('Loop point A set', 'info', 1300);
-      } else if (lk === 'b' && activeSong) {
+      } else if (lk === 'b' && deckSong) {
         if (loopA !== null && currentSec > loopA + 0.3) {
           setLoopB(currentSec);
           showToast('A–B practice loop active!', 'good', 1600);
@@ -1188,8 +1494,8 @@ export default function App() {
     posterOpen,
     paletteOpen,
     tapSync.active,
-    hasHtmlAudio,
-    activeSong,
+    hasPlayingHtmlAudio,
+    deckSong,
     currentSec,
     loopA,
     stampTapLine,
@@ -1204,19 +1510,27 @@ export default function App() {
     showToast,
   ]);
 
-  // Persistent YouTube element so toggling Stage <-> Subtitle keeps video playing!
+  const trackEndedRef = useRef(handleTrackEnded);
+  trackEndedRef.current = handleTrackEnded;
+
+  // Single persistent non-reparented YouTube element tied strictly to deckSong
+  // so browsing other songs or toggling Stage <-> Subtitle NEVER reloads the iframe!
   const youtubeNode = useMemo(() => {
-    if (!isYouTube || !activeSong?.youtubeId) return null;
+    if (!isPlayingYouTube || !deckSong?.youtubeId) return null;
     return (
       <YouTubePlayer
         ref={ytRef}
-        videoId={activeSong.youtubeId}
+        videoId={deckSong.youtubeId}
+        coverUrl={deckSong.coverUrl || ''}
+        initialVolume={volume}
+        initialMuted={muted}
+        initialPlaybackRate={playbackRate}
         onPlayStateChange={(playing, ended) => {
           setIsPlaying(playing);
           if (playing) {
             ytClockRef.current.lastPollPerf = performance.now();
           }
-          if (ended) setIsPlaying(false);
+          if (ended) trackEndedRef.current?.();
         }}
         onDuration={(d) => {
           if (d > 0) setDurationSec(d);
@@ -1224,7 +1538,9 @@ export default function App() {
         onError={(msg) => showToast(msg, 'error', 6000)}
       />
     );
-  }, [isYouTube, activeSong?.youtubeId, showToast]);
+    // Keep mounted across volume/speed/viewMode changes (synced imperatively via ytRef)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isPlayingYouTube, deckSong?.youtubeId, deckSong?.coverUrl, showToast]);
 
   const customLangCode = settings?.customLang || 'ar';
   const customLangObj = settings?.languages?.find((l) => l.code === customLangCode) || {
@@ -1271,7 +1587,7 @@ export default function App() {
           return;
         }
         if (f.type.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|flac|webm)$/i.test(f.name)) {
-          if (activeSong && !hasHtmlAudio && !isYouTube && !addOpen) {
+          if (activeSong && !hasViewedHtmlAudio && !isViewedYouTube && !addOpen) {
             quickAttachAudio(f);
           } else {
             setDroppedFile(f);
@@ -1293,11 +1609,21 @@ export default function App() {
         }}
       />
 
-      {/* Hidden HTML5 Audio Engine */}
+      {/* Hidden HTML5 Audio Engine (bound strictly to deckSong so browsing never stops audio) */}
       <audio
         ref={audioRef}
-        src={hasHtmlAudio ? activeSong.audioUrl : undefined}
+        src={hasPlayingHtmlAudio ? deckSong.audioUrl : undefined}
         preload="auto"
+        onCanPlay={(e) => {
+          const req = pendingAutoPlayRef.current;
+          if (req && deckSong && req.songId === deckSong.id) {
+            pendingAutoPlayRef.current = null;
+            if (req.startSec > 0) e.currentTarget.currentTime = req.startSec;
+            reactiveRef.current.attach(e.currentTarget);
+            reactiveRef.current.resume();
+            e.currentTarget.play().catch((err) => showToast(err.message, 'error'));
+          }
+        }}
         onPlay={() => {
           reactiveRef.current.resume();
           setIsPlaying(true);
@@ -1308,13 +1634,13 @@ export default function App() {
           const d = e.currentTarget.duration;
           if (Number.isFinite(d) && d > 0) {
             setDurationSec(d);
-            if (activeSong && Math.abs((activeSong.durationSec || 0) - d) > 2) {
-              api.updateSong(activeSong.id, { durationSec: d }).catch(() => {});
+            if (deckSong && Math.abs((deckSong.durationSec || 0) - d) > 2) {
+              api.updateSong(deckSong.id, { durationSec: d }).catch(() => {});
             }
           }
         }}
         onError={() => {
-          if (hasHtmlAudio) showToast('Could not play audio file.', 'error');
+          if (hasPlayingHtmlAudio) showToast('Could not play audio file.', 'error');
         }}
       />
 
@@ -1583,9 +1909,11 @@ export default function App() {
           playlists={playlists}
           activePlaylistId={activePlaylistId}
           activeSongId={activeSong?.id}
+          playingSongId={deckSong?.id}
           isPlaying={isPlaying}
           onClose={() => setSidebarOpen(false)}
           onSelectSong={selectSongById}
+          onPlaySong={(id) => playSongById(id)}
           onDeleteSong={handleDeleteSong}
           onToggleFavorite={handleToggleFavorite}
           onEnqueueSong={handleEnqueueSong}
@@ -1615,17 +1943,19 @@ export default function App() {
               secondaryTrack={secondaryTrack}
               subtitleBackdrop={settings?.subtitleBackdrop || 'subtle'}
               fontScale={settings?.fontScale || 1.0}
-              nowMs={nowMs}
-              activeIdx={activeIdx}
-              nextIdx={nextIdx}
-              isPlaying={isPlaying}
-              hasAudio={hasHtmlAudio}
+              nowMs={isViewingPlaying ? deckNowMs : 0}
+              activeIdx={isViewingPlaying ? deckActiveIdx : -1}
+              nextIdx={isViewingPlaying ? deckNextIdx : -1}
+              isPlaying={isViewingPlaying ? isPlaying : false}
+              isViewingPlaying={isViewingPlaying}
+              hasAudio={hasViewedHtmlAudio}
               metricsRef={metricsRef}
-              mediaNode={youtubeNode}
+              videoSlotRef={videoSlotRef}
+              ytOverlayHost={isPlayingYouTube && isViewingPlaying ? ytOverlayHost : null}
               busyAction={busyAction}
-              pulseEmbed={pulseEmbed}
               tapSync={tapSync}
-              onSeekMs={seekToCueMs}
+              onPlayThisSong={() => playSongById(activeSong.id)}
+              onSeekMs={handleStageSeekMs}
               onRunAiSync={() => runAiSync(activeSong)}
               onAttachAudio={openQuickAudioPicker}
               onOpenEdit={() => setEditOpen(true)}
@@ -1673,13 +2003,22 @@ export default function App() {
             </div>
           )}
         </main>
+
+        {/* Single persistent non-reparented YouTube video surface (never reloads when browsing songs!) */}
+        {isPlayingYouTube && (
+          <div ref={ytLayerRef} className="yt-persist-frame is-bg">
+            {youtubeNode}
+            <div ref={setYtOverlayHost} className="yt-persist-overlay" />
+          </div>
+        )}
       </div>
 
-      {/* Bottom Floating Media Player Dock */}
+      {/* Bottom Floating Media Player Dock (THE single sound & transport control surface) */}
       <PlayerDock
-        song={activeSong}
+        song={deckSong}
         isPlaying={isPlaying}
-        isSilentTimer={isBpmOnly}
+        isViewingOther={isViewingOther}
+        isSilentTimer={isPlayingBpmOnly}
         currentSec={currentSec}
         durationSec={durationSec}
         volume={volume}
@@ -1691,8 +2030,8 @@ export default function App() {
         secondaryTrack={secondaryTrack}
         busyAction={busyAction}
         tapSyncActive={tapSync.active}
-        canPrev={activeSongListIdx > 0 || currentSec > 4}
-        canNext={queueIds.length > 0 || repeatMode === 'all' || (shuffle && songs.length > 1) || (activeSongListIdx >= 0 && activeSongListIdx < songs.length - 1)}
+        canPrev={deckSongListIdx > 0 || currentSec > 4}
+        canNext={queueIds.length > 0 || repeatMode === 'all' || (shuffle && songs.length > 1) || (deckSongListIdx >= 0 && deckSongListIdx < songs.length - 1)}
         shuffle={shuffle}
         repeatMode={repeatMode}
         loopA={loopA}
@@ -1713,19 +2052,28 @@ export default function App() {
         onToggleMute={() => setMuted((m) => !m)}
         onPlaybackRateChange={setPlaybackRate}
         onToggleFavorite={() =>
-          activeSong && handleToggleFavorite(activeSong.id, !activeSong.favorite)
+          deckSong && handleToggleFavorite(deckSong.id, !deckSong.favorite)
         }
         onAdjustOffset={adjustOffset}
         onResetOffset={resetOffset}
         onStartTapSync={startTapSync}
-        onRunAiSync={() => runAiSync(activeSong)}
-        onAttachAudio={openQuickAudioPicker}
-        onImportSubtitles={handleImportSubtitles}
-        onOpenEdit={() => setEditOpen(true)}
+        onRunAiSync={() => runAiSync(deckSong)}
+        onAttachAudio={() => {
+          if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
+          openQuickAudioPicker();
+        }}
+        onImportSubtitles={(f) => handleImportSubtitles(f, deckSong)}
+        onOpenEdit={() => {
+          if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
+          setEditOpen(true);
+        }}
         onOpenStudio={() => setStudioOpen((v) => !v)}
         onOpenQueue={() => setQueueOpen((v) => !v)}
         onToggleFocus={() => setFocusMode((f) => !f)}
         onToggleFullscreen={toggleFullscreen}
+        onFocusPlayingSong={() => {
+          if (playingSong) setActiveSong(playingSong);
+        }}
       />
 
       {/* Global Drag-Drop Audio Overlay */}
@@ -1734,12 +2082,12 @@ export default function App() {
           <div className="drop-overlay-box">
             <AudioLines size={38} />
             <strong>
-              {activeSong && !hasHtmlAudio && !isYouTube && !addOpen
+              {activeSong && !hasViewedHtmlAudio && !isViewedYouTube && !addOpen
                 ? `Drop audio to attach to “${activeSong.title}”`
                 : 'Drop audio file to add a karaoke track'}
             </strong>
             <span>
-              {activeSong && !hasHtmlAudio && !isYouTube && !addOpen
+              {activeSong && !hasViewedHtmlAudio && !isViewedYouTube && !addOpen
                 ? 'Automatically unlocks audio playback, live FFT visuals & AI word-sync'
                 : 'MP3, M4A, WAV, OGG, FLAC, WebM'}
             </span>
@@ -1786,7 +2134,7 @@ export default function App() {
         song={activeSong}
         onClose={() => setEditOpen(false)}
         onUpdated={async (updated) => {
-          setActiveSong(updated);
+          applyUpdatedSong(updated);
           await refreshLibrary();
           showToast('Track updated!', 'good');
         }}
@@ -1794,7 +2142,7 @@ export default function App() {
 
       <AudioStudioDrawer
         open={studioOpen}
-        hasHtmlAudio={hasHtmlAudio}
+        hasHtmlAudio={hasPlayingHtmlAudio}
         vocalRemoval={vocalRemoval}
         eqGains={eqGains}
         eqPreset={eqPreset}
@@ -1842,13 +2190,13 @@ export default function App() {
 
       <QueuePanel
         open={queueOpen}
-        activeSong={activeSong}
+        activeSong={deckSong}
         songs={songs}
         queueIds={queueIds}
         shuffle={shuffle}
         repeatMode={repeatMode}
         onClose={() => setQueueOpen(false)}
-        onSelectSong={selectSongById}
+        onSelectSong={(id) => playSongById(id)}
         onMoveQueue={(from, to) => {
           setQueueIds((prev) => {
             if (to < 0 || to >= prev.length) return prev;
@@ -1863,7 +2211,7 @@ export default function App() {
         onToggleShuffle={() => setShuffle((v) => !v)}
         onCycleRepeat={cycleRepeat}
         onFillQueueFromLibrary={() => {
-          const rest = songs.filter((s) => s.id !== activeSong?.id).map((s) => s.id);
+          const rest = songs.filter((s) => s.id !== deckSong?.id).map((s) => s.id);
           setQueueIds(rest);
           showToast(`Queued ${rest.length} tracks`, 'info', 1600);
         }}
@@ -1875,7 +2223,7 @@ export default function App() {
         hasApiKey={Boolean(settings?.hasApiKey)}
         onClose={() => setInsightsOpen(false)}
         onSongUpdated={(updated) => {
-          setActiveSong(updated);
+          applyUpdatedSong(updated);
           refreshLibrary();
         }}
         onOpenSettings={() => {
@@ -1888,7 +2236,7 @@ export default function App() {
         open={posterOpen}
         song={activeSong}
         mood={effectiveMood}
-        activeIdx={activeIdx}
+        activeIdx={isViewingPlaying ? deckActiveIdx : 0}
         primaryTrack={primaryTrack}
         secondaryTrack={secondaryTrack}
         onClose={() => setPosterOpen(false)}

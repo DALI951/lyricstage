@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Check,
   ExternalLink,
   Music2,
   Pencil,
+  Play,
   RotateCcw,
   Sparkles,
   Upload,
@@ -88,12 +90,14 @@ export default function KaraokeStage({
   activeIdx,
   nextIdx,
   isPlaying,
+  isViewingPlaying = true,
   hasAudio,
   metricsRef,
-  mediaNode, // optional <YouTubePlayer /> kept mounted across viewMode changes!
+  videoSlotRef = null,
+  ytOverlayHost = null,
   busyAction,
-  pulseEmbed = false,
   tapSync,
+  onPlayThisSong = null,
   onSeekMs,
   onRunAiSync,
   onAttachAudio,
@@ -182,9 +186,10 @@ export default function KaraokeStage({
   };
 
   const isYouTube = song?.source === 'youtube' && Boolean(song?.youtubeId);
-  const hasSunoEmbed = song?.source === 'suno' && !hasAudio && Boolean(song?.embedUrl);
   const isVinyl = mood?.stage?.vinylSheen && !isYouTube;
   const artShape = mood?.stage?.artShape || 'rounded';
+  const ytPosterSrc =
+    song?.coverUrl || (song?.youtubeId ? `https://i.ytimg.com/vi/${song.youtubeId}/hqdefault.jpg` : '');
 
   const sourceLabel =
     song?.source === 'suno'
@@ -208,6 +213,32 @@ export default function KaraokeStage({
       (cues.length === 0 && (hasAudio || isYouTube)));
 
   const isSubtitleMode = viewMode === 'subtitle';
+  const ytSubtitleOverlay =
+    isSubtitleMode && isYouTube ? (
+      <div className="subtitle-overlay-anchor" data-backdrop={subtitleBackdrop}>
+        {activeCue ? (
+          <div className="sub-cue-box">
+            <KaraokeLine
+              cue={activeCue}
+              text={primaryTextFor(activeCue)}
+              isOriginal={primaryTrack === 'original'}
+              langCode={primaryTrack.startsWith('lang:') ? primaryTrack.slice(5) : song.sourceLanguage}
+              status="active"
+              nowMs={nowMs}
+              lyricMotion={lyricMotion}
+              variant="subtitle"
+            />
+            {secondaryTextFor(activeCue) && (
+              <div className="sub-secondary-line">{secondaryTextFor(activeCue)}</div>
+            )}
+          </div>
+        ) : countdown ? (
+          <div className="sub-countdown-wrap">
+            <CountdownDots waitMs={countdown.waitMs} totalGapMs={countdown.totalGapMs} />
+          </div>
+        ) : null}
+      </div>
+    ) : null;
 
   return (
     <div
@@ -215,38 +246,18 @@ export default function KaraokeStage({
       style={{ '--lyric-scale': fontScale }}
     >
       {/* LEFT / CINEMA MEDIA COLUMN */}
-      <section className={`stage-media-col ${isYouTube ? 'is-youtube' : 'is-audio'} ${hasSunoEmbed ? 'has-suno-embed' : ''}`}>
+      <section className={`stage-media-col ${isYouTube ? 'is-youtube' : 'is-audio'}`}>
         <div className="media-stage-card">
           {isYouTube ? (
-            <div className="cinema-video-box">
-              {mediaNode}
-              {isSubtitleMode && (
-                <div className="subtitle-overlay-anchor" data-backdrop={subtitleBackdrop}>
-                  {activeCue ? (
-                    <div className="sub-cue-box">
-                      <KaraokeLine
-                        cue={activeCue}
-                        text={primaryTextFor(activeCue)}
-                        isOriginal={primaryTrack === 'original'}
-                        langCode={primaryTrack.startsWith('lang:') ? primaryTrack.slice(5) : song.sourceLanguage}
-                        status="active"
-                        nowMs={nowMs}
-                        lyricMotion={lyricMotion}
-                        variant="subtitle"
-                      />
-                      {secondaryTextFor(activeCue) && (
-                        <div className="sub-secondary-line">
-                          {secondaryTextFor(activeCue)}
-                        </div>
-                      )}
-                    </div>
-                  ) : countdown ? (
-                    <div className="sub-countdown-wrap">
-                      <CountdownDots waitMs={countdown.waitMs} totalGapMs={countdown.totalGapMs} />
-                    </div>
-                  ) : null}
-                </div>
+            <div ref={videoSlotRef} className="cinema-video-box">
+              {/* When viewing a different YouTube track while another song is playing, show its clean borderless poster */}
+              {!isViewingPlaying && ytPosterSrc && (
+                <img src={ytPosterSrc} alt="" className="yt-preview-poster" draggable={false} />
               )}
+              {ytSubtitleOverlay &&
+                (isViewingPlaying && ytOverlayHost
+                  ? createPortal(ytSubtitleOverlay, ytOverlayHost)
+                  : ytSubtitleOverlay)}
             </div>
           ) : (
             <div className={`artwork-stage ${isVinyl ? 'has-vinyl' : ''} ${isPlaying ? 'is-playing' : ''}`}>
@@ -330,49 +341,39 @@ export default function KaraokeStage({
             <VisualizerCanvas
               mood={mood}
               metricsRef={metricsRef}
-              height={isSubtitleMode ? 44 : hasSunoEmbed ? 28 : 40}
+              height={isSubtitleMode ? 44 : 40}
               className="track-visualizer"
             />
 
-            {/* Official Suno embeddable player when track uses Suno's protected CDN stream (until user drops an MP3/WAV) */}
-            {hasSunoEmbed && (
-              <div className={`suno-embed-box ${pulseEmbed ? 'is-pulsing' : ''}`}>
-                <iframe
-                  src={song.embedUrl}
-                  title={`${song.title} — Suno player`}
-                  width="100%"
-                  height="140"
-                  frameBorder="0"
-                  scrolling="no"
-                  allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"
-                  loading="lazy"
-                  className="suno-embed-iframe"
-                />
-                {!isSubtitleMode && (
-                  <div className="suno-embed-note">
-                    {song.isPublic === false
-                      ? 'Suno protects unlisted CDN audio. Press ▶ above (or set Public on Suno), or drop a downloaded MP3/WAV for full sound & AI word-sync.'
-                      : 'Press ▶ inside the Suno card for audio, or attach a downloaded MP3/WAV for full dock playback & AI word-sync.'}
-                  </div>
-                )}
-              </div>
-            )}
-
             {!isSubtitleMode && (
               <div className="media-action-row">
-                {showSyncPrompt && (
+                {!isViewingPlaying && onPlayThisSong && (
                   <button
                     type="button"
                     className="btn-accent btn-sm"
+                    onClick={onPlayThisSong}
+                  >
+                    <Play size={13} fill="currentColor" />
+                    Play This Track
+                  </button>
+                )}
+                {showSyncPrompt && (
+                  <button
+                    type="button"
+                    className={!isViewingPlaying && onPlayThisSong ? 'btn-ghost btn-sm' : 'btn-accent btn-sm'}
                     onClick={onRunAiSync}
                     disabled={Boolean(busyAction)}
                   >
                     <Wand2 size={14} />
                     {busyAction === 'sync'
-                      ? 'Listening & syncing…'
-                      : cues.length === 0
-                        ? 'Transcribe Vocals (AI)'
-                        : 'Sync Lyrics to Audio (AI)'}
+                      ? isYouTube
+                        ? 'Fetching captions…'
+                        : 'Listening & syncing…'
+                      : isYouTube
+                        ? 'Fetch Subtitles / AI'
+                        : cues.length === 0
+                          ? 'Transcribe Vocals (AI)'
+                          : 'Sync Lyrics to Audio (AI)'}
                   </button>
                 )}
                 {!hasAudio && !isYouTube && (
@@ -467,17 +468,27 @@ export default function KaraokeStage({
                 aria-label="Subtitle font size"
               />
             </div>
-            {showSyncPrompt && (
-              <button
-                type="button"
-                className="btn-accent btn-xs"
-                onClick={onRunAiSync}
-                disabled={Boolean(busyAction)}
-              >
-                <Wand2 size={12} />
-                {busyAction === 'sync' ? 'Syncing…' : 'AI Sync'}
-              </button>
-            )}
+                {!isViewingPlaying && onPlayThisSong && (
+                  <button
+                    type="button"
+                    className="btn-accent btn-xs"
+                    onClick={onPlayThisSong}
+                  >
+                    <Play size={12} fill="currentColor" />
+                    Play This Track
+                  </button>
+                )}
+                {showSyncPrompt && (
+                  <button
+                    type="button"
+                    className="btn-accent btn-xs"
+                    onClick={onRunAiSync}
+                    disabled={Boolean(busyAction)}
+                  >
+                    <Wand2 size={12} />
+                    {busyAction === 'sync' ? 'Syncing…' : isYouTube ? 'Subtitles / AI' : 'AI Sync'}
+                  </button>
+                )}
           </div>
         )}
       </section>
@@ -567,7 +578,7 @@ export default function KaraokeStage({
                 <h3>No timed lyrics yet</h3>
                 <p>
                   {isYouTube
-                    ? 'This YouTube video had no caption tracks. Let Gemini listen directly to the vocals to build synced English & phonetic lyrics.'
+                    ? 'Fetch this video’s YouTube subtitles first — Gemini audio scan only runs if no subtitles exist.'
                     : hasAudio
                       ? 'Let Gemini transcribe this track with word-level timestamps, or paste your own lyric block.'
                       : 'Paste a lyric block or attach an audio file to start singing.'}
@@ -581,7 +592,13 @@ export default function KaraokeStage({
                       disabled={Boolean(busyAction)}
                     >
                       <Wand2 size={16} />
-                      {busyAction === 'sync' ? 'Listening to vocals…' : 'Generate Lyrics with AI'}
+                      {busyAction === 'sync'
+                        ? isYouTube
+                          ? 'Fetching subtitles…'
+                          : 'Listening to vocals…'
+                        : isYouTube
+                          ? 'Load Subtitles (AI if none)'
+                          : 'Generate Lyrics with AI'}
                     </button>
                   )}
                   <button type="button" className="btn-ghost" onClick={onOpenEdit}>

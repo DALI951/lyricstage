@@ -19,15 +19,41 @@ function atomicWriteJson(filePath, data) {
   fs.renameSync(tmpPath, filePath);
 }
 
+const TOMBSTONE_TTL_MS = 180 * 24 * 60 * 60 * 1000;
+
+export function toEpochMs(v) {
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  if (typeof v === 'string' && v.trim()) {
+    const n = Number(v);
+    if (Number.isFinite(n)) return n;
+    const p = Date.parse(v);
+    if (Number.isFinite(p)) return p;
+  }
+  return 0;
+}
+
+function pruneTombstones(map) {
+  const out = {};
+  if (!map || typeof map !== 'object') return out;
+  const cutoff = Date.now() - TOMBSTONE_TTL_MS;
+  for (const [k, v] of Object.entries(map)) {
+    const ts = toEpochMs(v);
+    if (k && ts > cutoff) out[k] = ts;
+  }
+  return out;
+}
+
 function readDb() {
   ensureDataDirs();
   if (!fs.existsSync(LIBRARY_PATH)) {
-    return { version: 2, songs: [], playlists: [] };
+    return { version: 2, songs: [], playlists: [], deletedSongs: {}, deletedPlaylists: {} };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(LIBRARY_PATH, 'utf8'));
     if (parsed && Array.isArray(parsed.songs)) {
       if (!Array.isArray(parsed.playlists)) parsed.playlists = [];
+      if (!parsed.deletedSongs || typeof parsed.deletedSongs !== 'object') parsed.deletedSongs = {};
+      if (!parsed.deletedPlaylists || typeof parsed.deletedPlaylists !== 'object') parsed.deletedPlaylists = {};
       return parsed;
     }
   } catch {
@@ -37,11 +63,21 @@ function readDb() {
       // ignore
     }
   }
-  return { version: 2, songs: [], playlists: [] };
+  return { version: 2, songs: [], playlists: [], deletedSongs: {}, deletedPlaylists: {} };
 }
 
 function writeDb(db) {
-  atomicWriteJson(LIBRARY_PATH, { version: 2, songs: db.songs || [], playlists: db.playlists || [] });
+  atomicWriteJson(LIBRARY_PATH, {
+    version: 2,
+    songs: db.songs || [],
+    playlists: db.playlists || [],
+    deletedSongs: pruneTombstones(db.deletedSongs),
+    deletedPlaylists: pruneTombstones(db.deletedPlaylists),
+  });
+}
+
+export function getRawDb() {
+  return readDb();
 }
 
 export function createSongId(prefix = 'song') {
@@ -144,6 +180,9 @@ export function upsertSong(song) {
   } else {
     db.songs.unshift(record);
   }
+  if (db.deletedSongs && record.id in db.deletedSongs) {
+    delete db.deletedSongs[record.id];
+  }
   writeDb(db);
   return record;
 }
@@ -186,6 +225,7 @@ export function deleteSong(songId) {
   const idx = db.songs.findIndex((s) => s.id === songId);
   if (idx === -1) return false;
   db.songs.splice(idx, 1);
+  db.deletedSongs = { ...(db.deletedSongs || {}), [songId]: Date.now() };
   // Remove references from playlists
   db.playlists = (db.playlists || []).map((pl) => ({
     ...pl,
@@ -275,6 +315,7 @@ export function deletePlaylist(playlistId) {
   const prevLen = (db.playlists || []).length;
   db.playlists = (db.playlists || []).filter((p) => p.id !== playlistId);
   if (db.playlists.length === prevLen) return false;
+  db.deletedPlaylists = { ...(db.deletedPlaylists || {}), [playlistId]: Date.now() };
   writeDb(db);
   return true;
 }
@@ -385,8 +426,268 @@ export function importLibraryBackup(payload) {
   writeDb({
     songs: Array.from(existingById.values()),
     playlists: Array.from(plById.values()),
+    deletedSongs: db.deletedSongs || {},
+    deletedPlaylists: db.deletedPlaylists || {},
   });
   return { added, updated, total: existingById.size, playlists: plById.size };
+}
+
+// ---------------------------------------------------------------------------
+// Bidirectional LWW + Tombstone Sync Merge (PC <-> Phone <-> Private GitHub Cloud)
+// Preserves local disk audio/cover files AND prefers treated/synced lyric cues!
+// ---------------------------------------------------------------------------
+
+const TIMING_QUALITY_RANK = {
+  'ai-word': 6,
+  manual: 5,
+  'yt-karaoke': 5,
+  'yt-cc': 4,
+  'ai-line': 3,
+  'yt-asr': 3,
+  'ai-youtube': 2,
+  bpm: 1,
+  none: 0,
+};
+
+function mergeTrackMaps(baseTracks = {}, otherTracks = {}) {
+  const merged = { ...(otherTracks || {}), ...(baseTracks || {}) };
+  for (const [k, v] of Object.entries(otherTracks || {})) {
+    if (v && typeof v === 'object' && Object.keys(v).length > 0) {
+      const baseMap = baseTracks?.[k];
+      if (!baseMap || Object.keys(baseMap).length < Object.keys(v).length) {
+        merged[k] = v;
+      }
+    }
+  }
+  return merged;
+}
+
+function mergeTwoSongs(local, incoming) {
+  const localTs = toEpochMs(local.updatedAt || local.createdAt);
+  const remoteTs = toEpochMs(incoming.updatedAt || incoming.createdAt);
+  const remoteWins = remoteTs > localTs;
+  const winner = remoteWins ? incoming : local;
+  const loser = remoteWins ? local : incoming;
+
+  // Never downgrade already-treated karaoke cues (e.g. ai-word or yt-cc) back to bpm/none
+  // merely because favorite/playCount/offset was bumped on the other device!
+  const wRank = TIMING_QUALITY_RANK[winner.timingSource] ?? 0;
+  const lRank = TIMING_QUALITY_RANK[loser.timingSource] ?? 0;
+  const keepLoserCues =
+    lRank > wRank &&
+    Array.isArray(loser.cues) &&
+    loser.cues.length > 0 &&
+    (wRank <= 1 || (Array.isArray(winner.cues) ? winner.cues.length : 0) === 0);
+
+  const hasLocalAudioOnDisk = Boolean(
+    local.audioFile && (() => {
+      const p = getMediaFilePath(local.id, local.audioFile);
+      return p && fs.existsSync(p);
+    })()
+  );
+  const hasLocalCoverOnDisk = Boolean(
+    local.coverFile && (() => {
+      const p = getMediaFilePath(local.id, local.coverFile);
+      return p && fs.existsSync(p);
+    })()
+  );
+
+  const mergedCues = keepLoserCues ? loser.cues : winner.cues || loser.cues || [];
+  const mergedTracks = mergeTrackMaps(
+    keepLoserCues ? loser.tracks : winner.tracks,
+    keepLoserCues ? winner.tracks : loser.tracks
+  );
+
+  return {
+    ...loser,
+    ...winner,
+    id: local.id, // preserve canonical local ID on externalId dedupe
+    createdAt: Math.min(toEpochMs(local.createdAt) || Date.now(), toEpochMs(incoming.createdAt) || Date.now()),
+    updatedAt: Math.max(localTs, remoteTs),
+    playCount: Math.max(Number(local.playCount) || 0, Number(incoming.playCount) || 0),
+    lastPlayedAt: Math.max(toEpochMs(local.lastPlayedAt), toEpochMs(incoming.lastPlayedAt)) || null,
+    cues: mergedCues,
+    rawLyrics: keepLoserCues ? loser.rawLyrics || winner.rawLyrics || '' : winner.rawLyrics || loser.rawLyrics || '',
+    timingSource: keepLoserCues ? loser.timingSource : winner.timingSource || loser.timingSource || 'none',
+    syncConfidence: keepLoserCues ? loser.syncConfidence : winner.syncConfidence ?? loser.syncConfidence ?? null,
+    syncModel: keepLoserCues ? loser.syncModel || '' : winner.syncModel || loser.syncModel || '',
+    tracks: mergedTracks,
+    insights: winner.insights?.summary ? winner.insights : loser.insights || undefined,
+    remoteAudioUrl: winner.remoteAudioUrl || loser.remoteAudioUrl || '',
+    remoteCoverUrl: winner.remoteCoverUrl || loser.remoteCoverUrl || '',
+    // Keep strictly local disk file bindings intact
+    audioFile: hasLocalAudioOnDisk ? local.audioFile : '',
+    audioMime: hasLocalAudioOnDisk ? local.audioMime : incoming.audioMime || local.audioMime || '',
+    audioUrl: hasLocalAudioOnDisk ? local.audioUrl : '',
+    coverFile: hasLocalCoverOnDisk ? local.coverFile : '',
+    coverUrl: hasLocalCoverOnDisk
+      ? local.coverUrl
+      : winner.remoteCoverUrl ||
+        loser.remoteCoverUrl ||
+        (winner.youtubeId ? `https://i.ytimg.com/vi/${winner.youtubeId}/hqdefault.jpg` : ''),
+    avatarFile: local.avatarFile || '',
+    avatarUrl: local.avatarUrl || '',
+  };
+}
+
+export function mergeSyncState(remoteState = {}) {
+  const db = readDb();
+  const remoteSongs = Array.isArray(remoteState.songs) ? remoteState.songs : [];
+  const remotePlaylists = Array.isArray(remoteState.playlists) ? remoteState.playlists : [];
+  const remoteDeletedSongs = remoteState.deletedSongs && typeof remoteState.deletedSongs === 'object'
+    ? remoteState.deletedSongs
+    : {};
+  const remoteDeletedPlaylists = remoteState.deletedPlaylists && typeof remoteState.deletedPlaylists === 'object'
+    ? remoteState.deletedPlaylists
+    : {};
+
+  // Merge deletion tombstones (max timestamp wins)
+  const deletedSongs = pruneTombstones(db.deletedSongs);
+  for (const [id, rawTs] of Object.entries(remoteDeletedSongs)) {
+    const ts = toEpochMs(rawTs);
+    if (ts > (deletedSongs[id] || 0)) deletedSongs[id] = ts;
+  }
+  const deletedPlaylists = pruneTombstones(db.deletedPlaylists);
+  for (const [id, rawTs] of Object.entries(remoteDeletedPlaylists)) {
+    const ts = toEpochMs(rawTs);
+    if (ts > (deletedPlaylists[id] || 0)) deletedPlaylists[id] = ts;
+  }
+
+  let added = 0;
+  let updated = 0;
+  let deleted = 0;
+  let changed = false;
+
+  const songMap = new Map();
+  const extKeyToId = new Map();
+  const extKeyOf = (s) =>
+    s && (s.source === 'youtube' || s.source === 'suno') && (s.externalId || s.youtubeId)
+      ? `${s.source}:${String(s.externalId || s.youtubeId).toLowerCase()}`
+      : '';
+
+  // Seed with local songs, applying any newer remote tombstone deletion
+  for (const s of db.songs) {
+    const delTs = deletedSongs[s.id] || 0;
+    const sTs = toEpochMs(s.updatedAt || s.createdAt);
+    if (delTs > sTs) {
+      deleted++;
+      changed = true;
+      const safeId = sanitizeId(s.id);
+      if (safeId) {
+        try {
+          fs.rmSync(path.join(MEDIA_DIR, safeId), { recursive: true, force: true });
+        } catch {
+          // ignore
+        }
+      }
+      continue;
+    }
+    songMap.set(s.id, s);
+    const ek = extKeyOf(s);
+    if (ek) extKeyToId.set(ek, s.id);
+  }
+
+  // Merge incoming remote songs
+  const idRemap = new Map();
+  for (const inc of remoteSongs) {
+    if (!inc || typeof inc !== 'object' || !inc.id || !inc.title) continue;
+    const incTs = toEpochMs(inc.updatedAt || inc.createdAt);
+    const delTs = deletedSongs[inc.id] || 0;
+    if (delTs > incTs) continue; // deleted locally (or remotely) more recently
+
+    const ek = extKeyOf(inc);
+    const existingId = songMap.has(inc.id) ? inc.id : ek && extKeyToId.has(ek) ? extKeyToId.get(ek) : null;
+
+    if (existingId) {
+      if (existingId !== inc.id) idRemap.set(inc.id, existingId);
+      const prev = songMap.get(existingId);
+      const merged = mergeTwoSongs(prev, inc);
+      if (JSON.stringify(prev) !== JSON.stringify(merged)) {
+        songMap.set(existingId, merged);
+        updated++;
+        changed = true;
+      }
+    } else {
+      const cleanNew = {
+        ...inc,
+        id: sanitizeId(inc.id) || createSongId(inc.source || 'song'),
+        audioFile: '',
+        audioUrl: '',
+        coverFile: '',
+        coverUrl:
+          inc.remoteCoverUrl ||
+          (inc.youtubeId ? `https://i.ytimg.com/vi/${inc.youtubeId}/hqdefault.jpg` : ''),
+        avatarFile: '',
+        avatarUrl: '',
+        createdAt: toEpochMs(inc.createdAt) || Date.now(),
+        updatedAt: incTs || Date.now(),
+      };
+      songMap.set(cleanNew.id, cleanNew);
+      if (ek) extKeyToId.set(ek, cleanNew.id);
+      added++;
+      changed = true;
+    }
+  }
+
+  // Merge playlists with LWW + tombstones + ID remap
+  const validSongIds = new Set(songMap.keys());
+  const plMap = new Map();
+  for (const pl of db.playlists || []) {
+    const delTs = deletedPlaylists[pl.id] || 0;
+    const plTs = toEpochMs(pl.updatedAt || pl.createdAt);
+    if (delTs > plTs) {
+      changed = true;
+      continue;
+    }
+    plMap.set(pl.id, pl);
+  }
+  for (const incPl of remotePlaylists) {
+    if (!incPl || !incPl.id || !incPl.name) continue;
+    const incTs = toEpochMs(incPl.updatedAt || incPl.createdAt);
+    if ((deletedPlaylists[incPl.id] || 0) > incTs) continue;
+    const mappedIds = Array.from(
+      new Set((incPl.songIds || []).map((sid) => idRemap.get(sid) || sid).filter((sid) => validSongIds.has(sid)))
+    );
+    const prev = plMap.get(incPl.id);
+    if (!prev || incTs > toEpochMs(prev.updatedAt || prev.createdAt)) {
+      plMap.set(incPl.id, { ...incPl, songIds: mappedIds, updatedAt: incTs || Date.now() });
+      changed = true;
+    }
+  }
+
+  const nextSongs = Array.from(songMap.values()).sort(
+    (a, b) => toEpochMs(b.updatedAt) - toEpochMs(a.updatedAt)
+  );
+  const nextPlaylists = Array.from(plMap.values()).map((pl) => ({
+    ...pl,
+    songIds: (pl.songIds || []).filter((sid) => validSongIds.has(sid)),
+  }));
+
+  if (
+    changed ||
+    Object.keys(deletedSongs).length !== Object.keys(db.deletedSongs || {}).length ||
+    Object.keys(deletedPlaylists).length !== Object.keys(db.deletedPlaylists || {}).length
+  ) {
+    writeDb({
+      songs: nextSongs,
+      playlists: nextPlaylists,
+      deletedSongs,
+      deletedPlaylists,
+    });
+  }
+
+  return {
+    changed,
+    added,
+    updated,
+    deleted,
+    totalSongs: nextSongs.length,
+    totalPlaylists: nextPlaylists.length,
+    songs: nextSongs,
+    playlists: nextPlaylists,
+    deletedSongs,
+    deletedPlaylists,
+  };
 }
 
 // ---------------------------------------------------------------------------

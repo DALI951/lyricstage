@@ -1,0 +1,459 @@
+import 'dart:async';
+import 'dart:math';
+import 'package:audio_session/audio_session.dart';
+import 'package:flutter/foundation.dart';
+import 'package:just_audio/just_audio.dart';
+import 'package:just_audio_background/just_audio_background.dart';
+import '../models/song.dart';
+import 'library_repo.dart';
+import 'media_importer.dart';
+
+enum RepeatModeKind { off, all, one }
+
+/// Imperative hook attached by the single persistent chrome-free YouTube WebView.
+class YouTubeBridge {
+  Future<void> Function()? play;
+  Future<void> Function()? pause;
+  Future<void> Function(double sec)? seekTo;
+  Future<void> Function(double v01)? setVolume;
+  Future<void> Function(bool muted)? setMuted;
+  Future<void> Function(double rate)? setPlaybackRate;
+}
+
+/// Single global music player & karaoke clock engine.
+/// Splits `viewedSong` from `playingSong` so browsing other tracks NEVER stops
+/// the currently playing song — playback only stops when paused or another song starts!
+class PlayerController extends ChangeNotifier {
+  final LibraryRepository repo;
+  final AudioPlayer _audio = AudioPlayer();
+  final YouTubeBridge ytBridge = YouTubeBridge();
+
+  Timer? _clockTimer;
+  DateTime _lastTick = DateTime.now();
+
+  String? _viewedSongId;
+  String? _playingSongId;
+  String? _playRecordedForId;
+
+  bool isPlaying = false;
+  bool loadingAudio = false;
+  String? statusNotice;
+  double currentSec = 0;
+  double durationSec = 0;
+  double volume = 0.9;
+  bool muted = false;
+  double playbackRate = 1.0;
+  bool shuffle = false;
+  RepeatModeKind repeatMode = RepeatModeKind.off;
+
+  String primaryTrack = 'original'; // original | english | phonetic
+  String secondaryTrack = 'none';
+
+  bool _isBpmTimer = false;
+  double _ytLastSec = 0;
+  DateTime _ytLastPoll = DateTime.now();
+
+  PlayerController(this.repo) {
+    _initAudio();
+  }
+
+  SongRecord? get viewedSong =>
+      _viewedSongId != null ? repo.getById(_viewedSongId!) : repo.songs.firstOrNull;
+  SongRecord? get playingSong =>
+      _playingSongId != null ? repo.getById(_playingSongId!) : viewedSong;
+  bool get isViewingPlaying =>
+      viewedSong != null && playingSong != null && viewedSong!.id == playingSong!.id;
+  bool get isViewingOther =>
+      viewedSong != null && playingSong != null && viewedSong!.id != playingSong!.id;
+  /// True only when streaming YouTube via WebView (no local downloaded audio file).
+  /// Downloaded YouTube tracks play via `just_audio_background` so they keep playing
+  /// with the phone screen turned off!
+  bool get isPlayingYouTube =>
+      playingSong?.isYouTube == true && !repo.hasLocalAudio(playingSong!);
+
+  int get deckNowMs =>
+      max(0, (currentSec * 1000).round() - (playingSong?.syncOffsetMs ?? 0));
+
+  Future<void> _initAudio() async {
+    try {
+      final session = await AudioSession.instance;
+      await session.configure(const AudioSessionConfiguration.music());
+    } catch (_) {}
+
+    _audio.playerStateStream.listen((st) {
+      if (isPlayingYouTube || _isBpmTimer) return;
+      if (st.processingState == ProcessingState.completed) {
+        unawaited(_handleTrackEnded());
+        return;
+      }
+      if (isPlaying != st.playing) {
+        isPlaying = st.playing;
+        _maybeRecordPlay();
+        notifyListeners();
+      }
+    });
+
+    _audio.durationStream.listen((d) {
+      if (d != null && d.inMilliseconds > 0 && !isPlayingYouTube) {
+        durationSec = d.inMilliseconds / 1000.0;
+        notifyListeners();
+      }
+    });
+
+    _clockTimer = Timer.periodic(const Duration(milliseconds: 55), (_) {
+      final now = DateTime.now();
+      final dt = min(0.25, now.difference(_lastTick).inMicroseconds / 1e6);
+      _lastTick = now;
+
+      final deck = playingSong;
+      if (deck == null || !isPlaying) return;
+
+      if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+        final elapsed =
+            min(0.4, now.difference(_ytLastPoll).inMicroseconds / 1e6);
+        currentSec = _ytLastSec + elapsed * playbackRate;
+        notifyListeners();
+      } else if (_isBpmTimer) {
+        final maxD = max(10.0, durationSec > 0 ? durationSec : (deck.durationSec > 0 ? deck.durationSec : 180.0));
+        final next = currentSec + dt * playbackRate;
+        if (next >= maxD) {
+          currentSec = maxD;
+          isPlaying = false;
+          unawaited(_handleTrackEnded());
+        } else {
+          currentSec = next;
+        }
+        notifyListeners();
+      } else {
+        currentSec = _audio.position.inMilliseconds / 1000.0;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _maybeRecordPlay() {
+    final deck = playingSong;
+    if (isPlaying && deck != null && _playRecordedForId != deck.id) {
+      _playRecordedForId = deck.id;
+      unawaited(repo.recordPlay(deck.id));
+    }
+  }
+
+  void onYouTubeState({required bool playing, bool ended = false, double? timeSec, double? durSec}) {
+    if (!isPlayingYouTube) return;
+    if (durSec != null && durSec > 0) durationSec = durSec;
+    if (timeSec != null && timeSec >= 0) {
+      _ytLastSec = timeSec;
+      _ytLastPoll = DateTime.now();
+      currentSec = timeSec;
+    }
+    if (ended) {
+      isPlaying = false;
+      unawaited(_handleTrackEnded());
+      notifyListeners();
+      return;
+    }
+    if (isPlaying != playing) {
+      isPlaying = playing;
+      _maybeRecordPlay();
+    }
+    notifyListeners();
+  }
+
+  /// Single-tap browsing: shows the song on Stage WITHOUT stopping what's playing!
+  void viewSong(String id) {
+    final s = repo.getById(id);
+    if (s == null) return;
+    _viewedSongId = s.id;
+    primaryTrack = 'original';
+    secondaryTrack = 'none';
+    if (!isPlaying && _playingSongId != s.id) {
+      _playingSongId = s.id;
+      currentSec = 0;
+      durationSec = s.durationSec;
+      _isBpmTimer = false;
+      _playRecordedForId = null;
+      unawaited(_audio.stop());
+    }
+    notifyListeners();
+  }
+
+  void focusPlayingSong() {
+    if (_playingSongId != null) {
+      _viewedSongId = _playingSongId;
+      notifyListeners();
+    }
+  }
+
+  /// Explicitly stops the old track and starts playing `id` (optionally from `startSec`).
+  Future<void> playSong(String id, {double startSec = 0}) async {
+    final song = repo.getById(id);
+    if (song == null) return;
+    statusNotice = null;
+    final clampedStart = max(0.0, startSec);
+
+    final useYtWebView = song.isYouTube && !repo.hasLocalAudio(song);
+
+    if (_playingSongId == song.id && (isPlaying || _audio.duration != null || useYtWebView)) {
+      _viewedSongId = song.id;
+      if (clampedStart > 0) await seekTo(clampedStart);
+      if (!isPlaying) await togglePlay();
+      notifyListeners();
+      return;
+    }
+
+    // Stop previous engine cleanly
+    await ytBridge.pause?.call();
+    await _audio.stop();
+    isPlaying = false;
+    _isBpmTimer = false;
+    _viewedSongId = song.id;
+    _playingSongId = song.id;
+    _playRecordedForId = null;
+    currentSec = clampedStart;
+    durationSec = song.durationSec;
+    _ytLastSec = clampedStart;
+    _ytLastPoll = DateTime.now();
+    notifyListeners();
+
+    if (useYtWebView) {
+      await ytBridge.setVolume?.call(volume);
+      await ytBridge.setMuted?.call(muted);
+      await ytBridge.setPlaybackRate?.call(playbackRate);
+      if (clampedStart > 0) await ytBridge.seekTo?.call(clampedStart);
+      await ytBridge.play?.call();
+      isPlaying = true;
+      _maybeRecordPlay();
+      notifyListeners();
+      return;
+    }
+
+    // Local, Suno, or downloaded YouTube audio -> plays via Android Foreground Service
+    // (just_audio_background) so music keeps playing when the phone screen is locked!
+    var file = repo.getAudioFile(song);
+    if (file == null && song.isSuno) {
+      loadingAudio = true;
+      statusNotice = 'Caching Suno MP3 for playback…';
+      notifyListeners();
+      file = await MediaImporter.ensureSunoAudioCached(song, repo);
+      loadingAudio = false;
+      statusNotice = null;
+    }
+
+    if (file != null) {
+      try {
+        final localCov = repo.getCoverFile(song);
+        final artUri = localCov != null
+            ? Uri.file(localCov.path)
+            : (song.bestRemoteCover.startsWith('https://')
+                ? Uri.tryParse(song.bestRemoteCover)
+                : null);
+        final source = AudioSource.file(
+          file.path,
+          tag: MediaItem(
+            id: song.id,
+            title: song.title,
+            artist: song.artist.isNotEmpty ? song.artist : song.source.toUpperCase(),
+            album: song.palette.label,
+            duration: song.durationSec > 0
+                ? Duration(milliseconds: (song.durationSec * 1000).round())
+                : null,
+            artUri: artUri,
+          ),
+        );
+        await _audio.setAudioSource(source);
+        await _audio.setVolume(muted ? 0 : volume);
+        await _audio.setSpeed(playbackRate);
+        if (clampedStart > 0) {
+          await _audio.seek(Duration(milliseconds: (clampedStart * 1000).round()));
+        }
+        await _audio.play();
+        isPlaying = true;
+        _maybeRecordPlay();
+      } catch (e) {
+        statusNotice = 'Could not play audio: $e';
+      }
+      notifyListeners();
+      return;
+    }
+
+    // No MP3 cached yet (e.g. local PC-only MP3 before first Wi-Fi sync) -> silent lyric timer
+    _isBpmTimer = true;
+    _lastTick = DateTime.now();
+    isPlaying = true;
+    statusNotice = song.needsLanAudioTransfer
+        ? 'Lyric timer only — sync on PC Wi-Fi once to pull this MP3.'
+        : 'Lyric timer only (no MP3 audio attached).';
+    notifyListeners();
+  }
+
+  Future<void> togglePlay() async {
+    final deck = playingSong;
+    if (deck == null) return;
+    if (_playingSongId != deck.id) {
+      await playSong(deck.id, startSec: currentSec);
+      return;
+    }
+    if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+      if (isPlaying) {
+        await ytBridge.pause?.call();
+        isPlaying = false;
+      } else {
+        await ytBridge.play?.call();
+        isPlaying = true;
+        _ytLastPoll = DateTime.now();
+      }
+      notifyListeners();
+      return;
+    }
+    if (_isBpmTimer) {
+      isPlaying = !isPlaying;
+      _lastTick = DateTime.now();
+      notifyListeners();
+      return;
+    }
+    if (_audio.processingState == ProcessingState.idle) {
+      await playSong(deck.id, startSec: currentSec);
+      return;
+    }
+    if (_audio.playing) {
+      await _audio.pause();
+      isPlaying = false;
+    } else {
+      await _audio.play();
+      isPlaying = true;
+    }
+    notifyListeners();
+  }
+
+  Future<void> seekTo(double sec) async {
+    final deck = playingSong;
+    if (deck == null) return;
+    final maxD = durationSec > 0 ? durationSec : (deck.durationSec > 0 ? deck.durationSec : 3600.0);
+    final clamped = sec.clamp(0.0, maxD);
+    currentSec = clamped;
+    if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+      _ytLastSec = clamped;
+      _ytLastPoll = DateTime.now();
+      await ytBridge.seekTo?.call(clamped);
+    } else if (!_isBpmTimer && _audio.processingState != ProcessingState.idle) {
+      await _audio.seek(Duration(milliseconds: (clamped * 1000).round()));
+    }
+    notifyListeners();
+  }
+
+  Future<void> skip(double deltaSec) => seekTo(currentSec + deltaSec);
+
+  Future<void> setVolume(double v) async {
+    volume = v.clamp(0.0, 1.0);
+    if (volume > 0 && muted) muted = false;
+    await _audio.setVolume(muted ? 0 : volume);
+    await ytBridge.setVolume?.call(volume);
+    await ytBridge.setMuted?.call(muted);
+    notifyListeners();
+  }
+
+  Future<void> toggleMute() async {
+    muted = !muted;
+    await _audio.setVolume(muted ? 0 : volume);
+    await ytBridge.setMuted?.call(muted);
+    notifyListeners();
+  }
+
+  Future<void> cycleSpeed() async {
+    const speeds = [0.75, 0.85, 1.0, 1.1, 1.25];
+    final idx = speeds.indexOf(playbackRate);
+    playbackRate = speeds[(idx + 1) % speeds.length];
+    await _audio.setSpeed(playbackRate);
+    await ytBridge.setPlaybackRate?.call(playbackRate);
+    notifyListeners();
+  }
+
+  void toggleShuffle() {
+    shuffle = !shuffle;
+    notifyListeners();
+  }
+
+  void cycleRepeat() {
+    repeatMode = switch (repeatMode) {
+      RepeatModeKind.off => RepeatModeKind.all,
+      RepeatModeKind.all => RepeatModeKind.one,
+      RepeatModeKind.one => RepeatModeKind.off,
+    };
+    notifyListeners();
+  }
+
+  void setTracks({String? primary, String? secondary}) {
+    if (primary != null) primaryTrack = primary;
+    if (secondary != null) secondaryTrack = secondary;
+    notifyListeners();
+  }
+
+  Future<void> playPrevious() async {
+    if (currentSec > 4) {
+      await seekTo(0);
+      return;
+    }
+    final list = repo.songs;
+    if (list.isEmpty) return;
+    final idx = list.indexWhere((s) => s.id == playingSong?.id);
+    if (idx > 0) {
+      await playSong(list[idx - 1].id);
+    }
+  }
+
+  Future<void> playNext() async {
+    final list = repo.songs;
+    if (list.isEmpty) return;
+    final curId = playingSong?.id;
+    if (shuffle && list.length > 1) {
+      final pool = list.where((s) => s.id != curId).toList();
+      final pick = pool[Random().nextInt(pool.length)];
+      await playSong(pick.id);
+      return;
+    }
+    final idx = list.indexWhere((s) => s.id == curId);
+    if (idx >= 0 && idx < list.length - 1) {
+      await playSong(list[idx + 1].id);
+    } else if (repeatMode == RepeatModeKind.all) {
+      await playSong(list.first.id);
+    }
+  }
+
+  Future<void> _handleTrackEnded() async {
+    if (repeatMode == RepeatModeKind.one && playingSong != null) {
+      await seekTo(0);
+      await playSong(playingSong!.id, startSec: 0);
+      return;
+    }
+    final list = repo.songs;
+    final idx = list.indexWhere((s) => s.id == playingSong?.id);
+    if (shuffle || repeatMode == RepeatModeKind.all || (idx >= 0 && idx < list.length - 1)) {
+      await playNext();
+    } else {
+      isPlaying = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> stopIfDeleted(String songId) async {
+    if (_playingSongId == songId) {
+      await ytBridge.pause?.call();
+      await _audio.stop();
+      isPlaying = false;
+      _playingSongId = repo.songs.firstOrNull?.id;
+      currentSec = 0;
+    }
+    if (_viewedSongId == songId) {
+      _viewedSongId = _playingSongId ?? repo.songs.firstOrNull?.id;
+    }
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _clockTimer?.cancel();
+    _audio.dispose();
+    super.dispose();
+  }
+}
