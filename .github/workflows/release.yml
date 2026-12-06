@@ -92,13 +92,11 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          echo "$ANDROID_KEYSTORE_B64" | base64 --decode > app/lyricstage-release.jks
-          cat > key.properties <<EOF
-          storeFile=lyricstage-release.jks
-          storePassword=$ANDROID_STORE_PASSWORD
-          keyAlias=$ANDROID_KEY_ALIAS
-          keyPassword=$ANDROID_KEY_PASSWORD
-          EOF
+          printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > app/lyricstage-release.jks
+          CLEAN_SP=$(printf '%s' "$ANDROID_STORE_PASSWORD" | tr -d '\r\n')
+          CLEAN_AL=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')
+          CLEAN_KP=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')
+          printf 'storeFile=lyricstage-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$CLEAN_SP" "$CLEAN_AL" "$CLEAN_KP" > key.properties
 
       - name: Build Android release APK
         working-directory: mobile
