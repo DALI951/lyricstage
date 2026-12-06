@@ -37,7 +37,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [syncInfo, setSyncInfo] = useState(null);
   const [pairing, setPairing] = useState(null);
   const [pairBusy, setPairBusy] = useState(false);
-  const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || '');
+  const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || 'DALI951/lyricstage-sync');
   const [cloudToken, setCloudToken] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
   const [vaultPass, setVaultPass] = useState('');
@@ -54,7 +54,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setFontScale(settings.fontScale || 1.0);
       setUseCoverPalette(settings.useCoverPalette !== false);
       setReducedMotion(Boolean(settings.reducedMotion));
-      setCloudRepo(settings.cloudSyncRepo || '');
+      setCloudRepo(settings.cloudSyncRepo || 'DALI951/lyricstage-sync');
       setCloudToken('');
       setStatus(null);
       api.networkInfo().then(setNetInfo).catch(() => {});

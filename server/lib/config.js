@@ -93,7 +93,7 @@ export const DEFAULT_SETTINGS = {
   syncDeviceId: '',
   syncDeviceName: '',
   cloudSyncEnabled: false,
-  cloudSyncRepo: '', // e.g. DALI951/lyricstage-sync (STRICTLY PRIVATE!)
+  cloudSyncRepo: 'DALI951/lyricstage-sync', // STRICTLY PRIVATE!
   cloudSyncToken: '', // GitHub PAT with repo scope (stored strictly locally)
   cloudSyncBranch: 'main',
   cloudSyncIntervalMin: 5,
