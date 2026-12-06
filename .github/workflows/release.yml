@@ -1,0 +1,63 @@
+name: Build & Release LyricStage
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-test:
+    name: Test & Build LyricStage
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+
+      - name: Package portable Windows release ZIP
+        shell: pwsh
+        run: |
+          $stage = "release-stage\LyricStage"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "server" "$stage\server" -Recurse
+          Copy-Item "scripts" "$stage\scripts" -Recurse
+          New-Item -ItemType Directory -Force -Path "$stage\client" | Out-Null
+          Copy-Item "client\dist" "$stage\client\dist" -Recurse
+          Copy-Item "package.json", "package-lock.json", "README.md", "Launch LyricStage.bat", "Launch LyricStage (Phone LAN).bat" "$stage\"
+          Push-Location $stage
+          npm ci --omit=dev
+          Pop-Location
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $tag = $env:GITHUB_REF_NAME
+          Compress-Archive -Path "release-stage\LyricStage\*" -DestinationPath "dist\lyricstage-windows-portable.zip" -Force
+          if ($tag -like "v*") {
+            Copy-Item "dist\lyricstage-windows-portable.zip" "dist\lyricstage-windows-$tag.zip" -Force
+          }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: lyricstage-windows
+          path: dist/*
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "LyricStage ${{ github.ref_name }} — Karaoke & Lyric Studio"
+          files: dist/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
