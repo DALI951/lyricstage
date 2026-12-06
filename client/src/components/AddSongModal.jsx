@@ -615,7 +615,7 @@ export default function AddSongModal({
                     Importing YouTube…
                   </>
                 ) : (
-                  'Import YouTube Video'
+                  'Download Audio & Cover'
                 )}
               </button>
             </div>

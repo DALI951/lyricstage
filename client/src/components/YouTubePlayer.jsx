@@ -16,7 +16,10 @@ function loadYouTubeApi() {
     const tag = document.createElement('script');
     tag.src = 'https://www.youtube.com/iframe_api';
     tag.async = true;
-    tag.onerror = () => reject(new Error('Could not load YouTube IFrame API.'));
+    tag.onerror = () => {
+      ytApiPromise = null;
+      reject(new Error('Could not load YouTube IFrame API.'));
+    };
     document.head.appendChild(tag);
   });
   return ytApiPromise;
@@ -71,6 +74,7 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
 ) {
   const hostRef = useRef(null);
   const playerRef = useRef(null);
+  const mountedRef = useRef(true);
   const readyRef = useRef(false);
   const loadedIdRef = useRef('');
   const videoIdRef = useRef(videoId);
@@ -220,7 +224,7 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
           },
           events: {
             onReady: (e) => {
-              if (cancelled) return;
+              if (!mountedRef.current) return;
               readyRef.current = true;
               const target = e.target;
               lockIframeNonInteractive(target);
@@ -248,12 +252,12 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
               }
             },
             onApiChange: (e) => {
-              if (cancelled) return;
+              if (!mountedRef.current) return;
               stripNativeYouTubeCaptions(e.target);
               lockIframeNonInteractive(e.target);
             },
             onStateChange: (e) => {
-              if (cancelled) return;
+              if (!mountedRef.current) return;
               const st = e.data;
               stripNativeYouTubeCaptions(e.target);
 
@@ -267,7 +271,7 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
                   setVideoRevealed(true);
                 } else {
                   revealTimerRef.current = setTimeout(() => {
-                    if (!cancelled) {
+                    if (mountedRef.current) {
                       wasPlayingRef.current = true;
                       setVideoRevealed(true);
                     }
@@ -291,7 +295,7 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
               // Note: st === 3 (BUFFERING while scrubbing) keeps current reveal state smoothly
             },
             onError: (e) => {
-              if (cancelled) return;
+              if (!mountedRef.current) return;
               clearTimeout(revealTimerRef.current);
               setVideoRevealed(false);
               const code = e.data;
@@ -316,7 +320,9 @@ const YouTubePlayer = forwardRef(function YouTubePlayer(
   }, [videoId]);
 
   useEffect(() => {
+    mountedRef.current = true;
     return () => {
+      mountedRef.current = false;
       clearTimeout(revealTimerRef.current);
       readyRef.current = false;
       try {

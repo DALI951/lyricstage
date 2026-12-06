@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:just_audio_background/just_audio_background.dart';
 import 'screens/home_screen.dart';
@@ -25,7 +26,8 @@ class LyricStageApp extends StatefulWidget {
   State<LyricStageApp> createState() => _LyricStageAppState();
 }
 
-class _LyricStageAppState extends State<LyricStageApp> {
+class _LyricStageAppState extends State<LyricStageApp>
+    with WidgetsBindingObserver {
   final LibraryRepository _repo = LibraryRepository();
   late final SyncManager _sync = SyncManager(_repo);
   late final PlayerController _player = PlayerController(_repo);
@@ -34,7 +36,17 @@ class _LyricStageAppState extends State<LyricStageApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _boot();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.detached) {
+      unawaited(_sync.flushPendingSync());
+    }
   }
 
   Future<void> _boot() async {
@@ -46,6 +58,7 @@ class _LyricStageAppState extends State<LyricStageApp> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _player.dispose();
     _sync.dispose();
     _repo.dispose();

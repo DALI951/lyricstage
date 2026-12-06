@@ -203,6 +203,25 @@ export function resolveTrackText(song, cue, trackKey) {
   return cue.text;
 }
 
+const MEANINGFUL_CUE_RE = /[\p{L}\p{N}]/u;
+
+export function isTrackCached(song, trackKey) {
+  if (!song || !trackKey || trackKey === 'original' || trackKey === 'none') return true;
+  const cues = song.cues;
+  const map = song.tracks?.[trackKey];
+  if (!Array.isArray(cues) || cues.length === 0 || !map || typeof map !== 'object') return false;
+  const meaningful = cues.filter((c) => MEANINGFUL_CUE_RE.test(String(c?.text || '').trim()));
+  if (meaningful.length === 0) {
+    return Object.values(map).some((v) => typeof v === 'string' && v.trim().length > 0);
+  }
+  let filled = 0;
+  for (const c of meaningful) {
+    const val = map[c.id] ?? map[String(c.id)];
+    if (typeof val === 'string' && val.trim().length > 0) filled++;
+  }
+  return filled >= Math.max(1, Math.ceil(meaningful.length * 0.7));
+}
+
 export function formatTime(sec) {
   if (!Number.isFinite(sec) || sec < 0) return '0:00';
   const total = Math.floor(sec);

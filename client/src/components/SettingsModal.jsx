@@ -37,6 +37,11 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [syncInfo, setSyncInfo] = useState(null);
   const [pairing, setPairing] = useState(null);
   const [pairBusy, setPairBusy] = useState(false);
+  const [selectedLanUrl, setSelectedLanUrl] = useState('');
+  const [setupPin, setSetupPin] = useState('');
+  const [setupResult, setSetupResult] = useState(null);
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [hydrateBusy, setHydrateBusy] = useState(false);
   const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || 'DALI951/lyricstage-sync');
   const [cloudToken, setCloudToken] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -57,10 +62,14 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setCloudRepo(settings.cloudSyncRepo || 'DALI951/lyricstage-sync');
       setCloudToken('');
       setStatus(null);
-      api.networkInfo().then(setNetInfo).catch(() => {});
+      api.networkInfo().then((ni) => {
+        setNetInfo(ni);
+        if (ni?.lanUrls?.[0]) setSelectedLanUrl((prev) => (prev && ni.lanUrls.includes(prev) ? prev : ni.lanUrls[0]));
+      }).catch(() => {});
       api.getSyncStatus().then((info) => {
         setSyncInfo(info);
         if (info?.pairing?.code) setPairing((prev) => prev || info.pairing);
+        if (info?.lanUrls?.[0]) setSelectedLanUrl((prev) => (prev && info.lanUrls.includes(prev) ? prev : info.lanUrls[0]));
       }).catch(() => {});
     }
   }, [open, settings]);
@@ -173,22 +182,62 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     }
   };
 
-  const handleStartPairing = async () => {
+  const handleStartPairing = async (overrideUrl = '') => {
     setPairBusy(true);
     setStatus(null);
     try {
-      const res = await api.startPhonePairing();
+      const targetUrl = typeof overrideUrl === 'string' && overrideUrl ? overrideUrl : selectedLanUrl;
+      const res = await api.startPhonePairing(targetUrl);
       setPairing(res);
+      if (res.lanUrl) setSelectedLanUrl(res.lanUrl);
       setStatus({
         ok: true,
         message: res.lanEnabled
-          ? `Pairing code ${res.code} active for 10 min — enter it in the LyricStage Android app.`
-          : `Pairing code ${res.code} generated! Launch via "Launch LyricStage (Phone LAN).bat" so your phone can reach this PC on Wi-Fi.`,
+          ? `Pairing code ${res.code} active for 10 min on ${res.lanUrl || 'Wi-Fi'} (includes all ${res.lanUrls?.length || 1} PC IP(s) + UDP auto-discovery).`
+          : `Pairing code ${res.code} generated, but LAN mode is disabled (LYRICSTAGE_LAN=0). Restart normally so your phone can connect.`,
       });
     } catch (err) {
       setStatus({ ok: false, message: err?.message || 'Could not start pairing.' });
     } finally {
       setPairBusy(false);
+    }
+  };
+
+  const handleCreateSetupCode = async () => {
+    setSetupBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.createSetupCode(setupPin.trim());
+      setSetupResult(res);
+      setSetupPin(res.pin || '');
+      setStatus({
+        ok: true,
+        message: `Encrypted setup code ready! Copy it into the Android app with PIN ${res.pin} — works even behind strict Wi-Fi firewalls.`,
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not create setup code.' });
+    } finally {
+      setSetupBusy(false);
+    }
+  };
+
+  const handleHydrateMedia = async () => {
+    setHydrateBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.hydrateMedia();
+      if (typeof onLibraryRestored === 'function') onLibraryRestored();
+      setStatus({
+        ok: true,
+        message:
+          res.hydrated > 0
+            ? `Downloaded audio/covers for ${res.hydrated} track(s)!`
+            : 'All available YouTube audio tracks & cover photos are already cached locally.',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Media hydration failed.' });
+    } finally {
+      setHydrateBusy(false);
     }
   };
 
@@ -268,12 +317,19 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     }
   };
 
+  const lanState = netInfo || syncInfo;
+  const lanLoaded = Boolean(lanState);
+  const lanActive = Boolean(lanState?.lanEnabled);
+  const ifaceList = syncInfo?.lanInterfaces || netInfo?.lanInterfaces || [];
+  const activePort = netInfo?.port || 4785;
+  const discPort = netInfo?.discoveryPort || syncInfo?.discoveryPort || 4786;
+
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div>
-            <h2>Settings · LyricStage v2.1</h2>
+            <h2>Settings · LyricStage v2.2</h2>
             <p className="modal-sub">BYOK Gemini engine, phone &amp; private cloud sync, extension &amp; updates</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -429,6 +485,16 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 >
                   <Upload size={13} /> Restore JSON
                 </button>
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  disabled={hydrateBusy}
+                  onClick={handleHydrateMedia}
+                  title="Download audio-only & cover photos for any YouTube tracks not cached yet"
+                >
+                  {hydrateBusy ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
+                  {hydrateBusy ? 'Downloading…' : 'Cache YT Audio'}
+                </button>
                 <input
                   ref={restoreInputRef}
                   type="file"
@@ -469,27 +535,46 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
           <div className="settings-mini-box">
             <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <Smartphone size={12} />
-              Android APK Pairing &amp; Direct MP3 Sync ({netInfo?.lanEnabled ? 'Wi-Fi Ready' : 'Localhost only'})
+              Android APK Pairing &amp; Direct Audio Sync ({!lanLoaded ? 'Checking Wi-Fi…' : lanActive ? 'Wi-Fi LAN Active' : 'Localhost only'})
             </div>
             <p className="studio-hint" style={{ margin: '0 0 8px' }}>
-              Pair the LyricStage Android app once over the same Wi-Fi to securely transfer your Gemini API key, private cloud sync settings, library, and local MP3s in both directions (PC ↔ Phone).
-              {!netInfo?.lanEnabled && (
-                <> Start PC with <code>Launch LyricStage (Phone LAN).bat</code> so your phone can connect.</>
-              )}
+              Pair the Android APK on the same Wi-Fi to transfer your Gemini API key, cloud sync settings, library, Suno MP3s &amp; YouTube audio bidirectionally. Active Wi-Fi IP is selected first; in the phone app you can also tap <strong>Find PC on Wi-Fi</strong> (UDP :{discPort}).
+              {lanLoaded && lanActive
+                ? <> If your phone times out on a Public Wi-Fi network, run <code>Allow Windows Firewall (LAN Sync).bat</code> once (allows TCP {activePort} &amp; UDP {discPort}).</>
+                : lanLoaded
+                  ? <> LAN mode is disabled (<code>LYRICSTAGE_LAN=0</code>). Restart without it so your phone can connect.</>
+                  : null}
             </p>
+            {ifaceList.length > 0 && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {ifaceList.map((iface) => {
+                  const active = (selectedLanUrl || lanState?.lanUrls?.[0]) === iface.url;
+                  return (
+                    <button
+                      key={iface.url}
+                      type="button"
+                      className={active ? 'btn-accent btn-xs' : 'btn-ghost btn-xs'}
+                      onClick={() => setSelectedLanUrl(iface.url)}
+                      title={`Use ${iface.name} (${iface.url}) as primary pairing address`}
+                    >
+                      <Wifi size={11} />
+                      <span>{iface.name}:</span>
+                      <code style={{ fontSize: 11 }}>{iface.address}:{activePort}</code>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 8 }}>
               <button
                 type="button"
                 className="btn-accent btn-xs"
                 disabled={pairBusy}
-                onClick={handleStartPairing}
+                onClick={() => handleStartPairing()}
               >
                 {pairBusy ? <Loader2 size={12} className="spin" /> : <Wifi size={12} />}
                 {pairing?.code ? 'New Pairing Code' : 'Start Phone Pairing'}
               </button>
-              {netInfo?.lanUrls?.[0] && (
-                <code style={{ fontSize: 11.5 }}>{netInfo.lanUrls[0]}</code>
-              )}
               {pairing?.code && (
                 <span
                   style={{
@@ -512,12 +597,53 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                   className="btn-ghost btn-xs"
                   onClick={() => {
                     navigator.clipboard?.writeText(pairing.deepLink).catch(() => {});
-                    setStatus({ ok: true, message: 'Copied pairing link — paste it directly inside the Android app!' });
+                    setStatus({ ok: true, message: 'Copied multi-IP pairing link — paste it inside the Android app!' });
                   }}
                 >
                   <Copy size={12} /> Copy Pair Link
                 </button>
               )}
+            </div>
+            <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
+              <div className="studio-hint" style={{ margin: '0 0 6px' }}>
+                <Lock size={11} style={{ marginRight: 5, verticalAlign: '-1px' }} />
+                <strong>Wi-Fi blocked / different network?</strong> Generate a PIN-encrypted setup code (AES-256-GCM) to pair Private GitHub Cloud &amp; Gemini key in one paste without direct LAN access:
+              </div>
+              <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+                <input
+                  type="text"
+                  value={setupPin}
+                  onChange={(e) => setSetupPin(e.target.value)}
+                  placeholder="PIN (optional, auto 6 digits)"
+                  style={{ maxWidth: 190, fontSize: 12, padding: '4px 8px' }}
+                />
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  disabled={setupBusy}
+                  onClick={handleCreateSetupCode}
+                >
+                  {setupBusy ? <Loader2 size={12} className="spin" /> : <Lock size={12} />}
+                  Generate Cloud Setup Code
+                </button>
+                {setupResult?.setupCode && (
+                  <>
+                    <span className="meta-pill meta-pill-good" style={{ fontFamily: 'var(--font-mono)' }}>
+                      PIN: {setupResult.pin}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn-accent btn-xs"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(setupResult.setupCode).catch(() => {});
+                        setStatus({ ok: true, message: `Copied encrypted setup code! Paste in Android with PIN ${setupResult.pin}.` });
+                      }}
+                    >
+                      <Copy size={12} /> Copy Setup Code
+                    </button>
+                  </>
+                )}
+              </div>
             </div>
             {syncInfo?.pairedDevices?.length > 0 && (
               <div style={{ marginTop: 8, display: 'flex', flexWrap: 'wrap', gap: 6 }}>
@@ -546,7 +672,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 Always-On Cloud Sync (Private GitHub Repo · No PC Needed)
               </span>
               {settings?.cloudSyncEnabled && (
-                <span className="key-badge">Auto every {settings.cloudSyncIntervalMin || 5}m</span>
+                <span className="key-badge">Instant on every change</span>
               )}
             </div>
             <p className="studio-hint" style={{ margin: '0 0 8px' }}>

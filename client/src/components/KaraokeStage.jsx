@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Check,
+  Download,
   ExternalLink,
   Music2,
   Pencil,
@@ -100,6 +101,7 @@ export default function KaraokeStage({
   onPlayThisSong = null,
   onSeekMs,
   onRunAiSync,
+  onDownloadYtAudio = null,
   onAttachAudio,
   onOpenEdit,
   onOpenMood,
@@ -185,17 +187,22 @@ export default function KaraokeStage({
     userScrollLockUntil.current = performance.now() + 4200;
   };
 
-  const isYouTube = song?.source === 'youtube' && Boolean(song?.youtubeId);
-  const isVinyl = mood?.stage?.vinylSheen && !isYouTube;
+  const isYouTubeSource = song?.source === 'youtube' && Boolean(song?.youtubeId);
+  // YouTube tracks now run in pure audio-only + cover-photo mode (no embedded video iframe)
+  const isYouTube = false;
+  const isVinyl = Boolean(mood?.stage?.vinylSheen);
   const artShape = mood?.stage?.artShape || 'rounded';
-  const ytPosterSrc =
+  const coverSrc =
     song?.coverUrl || (song?.youtubeId ? `https://i.ytimg.com/vi/${song.youtubeId}/hqdefault.jpg` : '');
+  const ytPosterSrc = coverSrc;
 
   const sourceLabel =
     song?.source === 'suno'
       ? `Suno AI${song.modelVersion ? ` · ${song.modelVersion.toUpperCase()}` : ''}`
       : song?.source === 'youtube'
-        ? 'YouTube'
+        ? hasAudio
+          ? 'YouTube · Audio'
+          : 'YouTube'
         : song?.source === 'local'
           ? 'Local Audio'
           : 'Lyric Sheet (BPM)';
@@ -209,8 +216,8 @@ export default function KaraokeStage({
 
   const showSyncPrompt =
     song &&
-    ((song.timingSource === 'bpm' && hasAudio && !isYouTube) ||
-      (cues.length === 0 && (hasAudio || isYouTube)));
+    ((song.timingSource === 'bpm' && hasAudio) ||
+      (cues.length === 0 && (hasAudio || isYouTubeSource)));
 
   const isSubtitleMode = viewMode === 'subtitle';
   const ytSubtitleOverlay =
@@ -263,8 +270,8 @@ export default function KaraokeStage({
             <div className={`artwork-stage ${isVinyl ? 'has-vinyl' : ''} ${isPlaying ? 'is-playing' : ''}`}>
               {isVinyl && <div className="vinyl-disc" aria-hidden="true"><div className="vinyl-label" /></div>}
               <div className={`artwork-frame art-${artShape}`}>
-                {song?.coverUrl ? (
-                  <img src={song.coverUrl} alt={song.title} className="artwork-img" draggable={false} />
+                {coverSrc ? (
+                  <img src={coverSrc} alt={song.title} className="artwork-img" draggable={false} />
                 ) : (
                   <GenerativeCover title={song?.title} artist={song?.artist} mood={mood} />
                 )}
@@ -366,17 +373,30 @@ export default function KaraokeStage({
                   >
                     <Wand2 size={14} />
                     {busyAction === 'sync'
-                      ? isYouTube
+                      ? isYouTubeSource
                         ? 'Fetching captions…'
                         : 'Listening & syncing…'
-                      : isYouTube
+                      : isYouTubeSource
                         ? 'Fetch Subtitles / AI'
                         : cues.length === 0
                           ? 'Transcribe Vocals (AI)'
                           : 'Sync Lyrics to Audio (AI)'}
                   </button>
                 )}
-                {!hasAudio && !isYouTube && (
+                {!hasAudio && isYouTubeSource && onDownloadYtAudio && (
+                  <button
+                    type="button"
+                    className="btn-accent btn-sm"
+                    onClick={onDownloadYtAudio}
+                    disabled={busyAction === 'yt-download'}
+                  >
+                    <Download size={13} />
+                    {busyAction === 'yt-download'
+                      ? 'Downloading audio…'
+                      : 'Download Audio & Cover'}
+                  </button>
+                )}
+                {!hasAudio && !isYouTubeSource && (
                   <button
                     type="button"
                     className={song?.source === 'suno' ? 'btn-accent btn-sm' : 'btn-ghost btn-sm'}

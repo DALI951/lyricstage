@@ -1,5 +1,6 @@
 import express from 'express';
 import multer from 'multer';
+import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -31,9 +32,11 @@ import {
   getMediaFilePath,
   getSong,
   importLibraryBackup,
+  isTrackCached,
   listPlaylists,
   listSongs,
   mergeSyncState,
+  normalizeTrackMapForCache,
   recordSongPlay,
   searchLibraryLyrics,
   toggleSongInPlaylist,
@@ -45,8 +48,10 @@ import {
   buildAudioInventory,
   buildCloudSnapshot,
   buildDeviceSyncConfig,
+  createEncryptedSetupCode,
   createPairingSession,
   ensurePrivateGitHubRepo,
+  flushPendingCloudSync,
   getActivePairingSession,
   hydrateMissingRemoteMedia,
   listPairedDevices,
@@ -63,7 +68,13 @@ import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
 import { downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
-import { downloadYouTubeThumbnail, inspectYouTubeVideo, isYouTubeUrl } from './lib/youtube-extractor.js';
+import {
+  downloadYouTubeAudio,
+  downloadYouTubeThumbnail,
+  findFfmpegBinary,
+  inspectYouTubeVideo,
+  isYouTubeUrl,
+} from './lib/youtube-extractor.js';
 import {
   analyzeSongInsights,
   designMoodTheme,
@@ -73,11 +84,117 @@ import {
   transformLyrics,
 } from './lib/gemini-service.js';
 
-const APP_VERSION = '2.1.0';
+const APP_VERSION = '2.2.0';
 const GITHUB_REPO = 'DALI951/lyricstage';
+const DISCOVERY_PORT = 4786;
+const DISCOVERY_MAGIC = 'LYRICSTAGE_DISCOVER_V1';
 let _updateCache = { at: 0, data: null };
 const _sseClients = new Set();
 let _latestRemoteState = null;
+let _lanListening = false;
+let _udpDiscoverySocket = null;
+
+function isLanModeEnabled() {
+  return process.env.LYRICSTAGE_LAN !== '0';
+}
+
+function isPrivateIpv4(addr) {
+  return (
+    /^10\./.test(addr) ||
+    /^192\.168\./.test(addr) ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr)
+  );
+}
+
+const VIRTUAL_IFACE_RE = /(?:vethernet|wsl|hyper-v|docker|vmware|virtualbox|vbox|npcap|bluetooth|loopback|isatap|teredo)/i;
+const WIFI_IFACE_RE = /(?:wi-?fi|wlan|wireless|airport)/i;
+const ETHERNET_IFACE_RE = /(?:ethernet|eth\d|en\d|lan|local area)/i;
+
+export function rankLanInterfaces(ifacesMap, port = DEFAULT_PORT) {
+  const items = [];
+  for (const [name, list] of Object.entries(ifacesMap || {})) {
+    for (const info of list || []) {
+      if (!info || (info.family !== 'IPv4' && info.family !== 4) || info.internal) continue;
+      const addr = String(info.address || '').trim();
+      if (!addr || addr.startsWith('127.') || addr.startsWith('169.254.')) continue;
+      const isVirtual = VIRTUAL_IFACE_RE.test(name);
+      const isWifi = !isVirtual && WIFI_IFACE_RE.test(name);
+      const isEth = !isVirtual && ETHERNET_IFACE_RE.test(name);
+      const priv = isPrivateIpv4(addr);
+      let rank = 40;
+      let kind = 'other';
+      if (isVirtual) {
+        rank = 85;
+        kind = 'virtual';
+      } else if (isWifi && priv) {
+        rank = 0;
+        kind = 'wifi';
+      } else if (isWifi) {
+        rank = 5;
+        kind = 'wifi';
+      } else if (isEth && priv) {
+        rank = 12;
+        kind = 'ethernet';
+      } else if (priv) {
+        rank = 20;
+        kind = 'private';
+      }
+      items.push({ name, address: addr, url: `http://${addr}:${port}`, kind, rank });
+    }
+  }
+  items.sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
+  const nonVirtual = items.filter((i) => i.kind !== 'virtual');
+  const chosen = nonVirtual.length > 0 ? nonVirtual : items;
+  return chosen.map(({ name, address, url, kind }) => ({ name, address, url, kind }));
+}
+
+function getLanInterfaces(port) {
+  return rankLanInterfaces(os.networkInterfaces(), port);
+}
+
+function getLanAddresses(port) {
+  return getLanInterfaces(port).map((i) => i.url);
+}
+
+function startUdpDiscoveryResponder(port) {
+  if (_udpDiscoverySocket) return _udpDiscoverySocket;
+  try {
+    const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+    sock.on('error', () => {
+      // Non-fatal if another instance holds UDP 4786
+    });
+    sock.on('message', (msg, rinfo) => {
+      const text = msg.toString('utf8').trim();
+      if (!text.startsWith(DISCOVERY_MAGIC)) return;
+      const st = readSettings();
+      const interfaces = getLanInterfaces(port);
+      const reply = Buffer.from(
+        JSON.stringify({
+          app: 'LyricStage',
+          version: APP_VERSION,
+          deviceName: st.syncDeviceName || os.hostname() || 'LyricStage PC',
+          port,
+          lanUrls: interfaces.map((i) => i.url),
+          lanInterfaces: interfaces,
+          pairingActive: Boolean(getActivePairingSession()),
+        }),
+        'utf8'
+      );
+      sock.send(reply, rinfo.port, rinfo.address, () => {});
+    });
+    sock.bind(DISCOVERY_PORT, '0.0.0.0', () => {
+      try {
+        sock.setBroadcast(true);
+      } catch {
+        // ignore
+      }
+    });
+    _udpDiscoverySocket = sock;
+    return sock;
+  } catch {
+    return null;
+  }
+}
 
 function compareSemver(a, b) {
   const parse = (s) =>
@@ -93,19 +210,6 @@ function compareSemver(a, b) {
     if (d !== 0) return d;
   }
   return 0;
-}
-
-function getLanAddresses(port) {
-  const urls = [];
-  const ifaces = os.networkInterfaces();
-  for (const list of Object.values(ifaces)) {
-    for (const info of list || []) {
-      if (info && info.family === 'IPv4' && !info.internal) {
-        urls.push(`http://${info.address}:${port}`);
-      }
-    }
-  }
-  return urls;
 }
 
 function broadcastSse(event, payload) {
@@ -172,19 +276,28 @@ function notifyLibrarySynced(info = {}) {
   broadcastSse('library_changed', { reason: info.type || 'sync', ts: Date.now(), ...info });
 }
 
-// Automatically schedule debounced private GitHub cloud sync after library mutations
+// Automatically schedule private GitHub cloud sync after every library mutation.
+// Expensive AI generations, imports, and deletes push nearly immediately (300ms);
+// lightweight edits (play counts, favorites, offset tweaks) coalesce over 1.5s.
 app.use((req, res, next) => {
   res.on('finish', () => {
+    if (res.locals?.skipAutoSync) return;
     if (
       res.statusCode >= 200 &&
       res.statusCode < 300 &&
       ['POST', 'PATCH', 'PUT', 'DELETE'].includes(req.method) &&
+      !req.path.endsWith('/preview') &&
       (req.path.startsWith('/api/songs') ||
         req.path.startsWith('/api/playlists') ||
         req.path === '/api/library/restore' ||
         req.path === '/api/extension/send')
     ) {
-      scheduleAutoCloudSync(notifyLibrarySynced);
+      const isUrgent =
+        req.method === 'DELETE' ||
+        /\/(?:transform|sync|insights|mood\/ai|import|import-subtitles|restore|send|download-audio)(?:\/|$)/i.test(
+          req.path
+        );
+      scheduleAutoCloudSync(notifyLibrarySynced, isUrgent ? 300 : 1500);
     }
   });
   next();
@@ -280,15 +393,19 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
-app.get('/api/network-info', (req, res) => {
+app.get('/api/network-info', (_req, res) => {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
-  const hostMode = process.env.LYRICSTAGE_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
+  const lanEnabled = _lanListening || isLanModeEnabled();
+  const interfaces = getLanInterfaces(port);
   res.json({
     port,
-    hostMode,
-    lanEnabled: hostMode === '0.0.0.0',
+    discoveryPort: DISCOVERY_PORT,
+    hostMode: lanEnabled ? '0.0.0.0' : '127.0.0.1',
+    lanEnabled,
     localUrl: `http://127.0.0.1:${port}`,
-    lanUrls: getLanAddresses(port),
+    lanUrls: interfaces.map((i) => i.url),
+    lanInterfaces: interfaces,
+    hasFfmpeg: Boolean(findFfmpegBinary()),
   });
 });
 
@@ -388,19 +505,19 @@ app.get('/api/settings', (_req, res) => {
   res.json(sanitizeSettingsForClient(readSettings()));
 });
 
-app.put('/api/settings', (req, res) => {
+app.put('/api/settings', requireLocalOnly, (req, res) => {
   const updated = writeSettings(req.body || {});
   res.json(sanitizeSettingsForClient(updated));
 });
 
-app.post('/api/settings/test-key', async (req, res) => {
+app.post('/api/settings/test-key', requireLocalOnly, async (req, res) => {
   const key = resolveApiKey(req.body?.apiKey);
   const model = req.body?.model || readSettings().model;
   const result = await testApiKey(key, model);
   res.json(result);
 });
 
-app.post('/api/settings/import-extension-key', (_req, res) => {
+app.post('/api/settings/import-extension-key', requireLocalOnly, (_req, res) => {
   const result = importKeyFromExtension();
   if (!result.ok) {
     return res.status(404).json(result);
@@ -714,7 +831,7 @@ app.get('/api/library/backup', (_req, res) => {
   res.send(JSON.stringify(backup, null, 2));
 });
 
-app.post('/api/library/restore', (req, res) => {
+app.post('/api/library/restore', requireLocalOnly, (req, res) => {
   try {
     const summary = importLibraryBackup(req.body);
     res.json({ ok: true, ...summary, songs: listSongs(), playlists: listPlaylists() });
@@ -1053,6 +1170,25 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
       const mediaDir = ensureSongMediaDir(songId);
       const thumb = await downloadYouTubeThumbnail(info.youtubeId, info.thumbnailUrl, mediaDir);
 
+      const existingAudioPath = existing?.audioFile ? getMediaFilePath(songId, existing.audioFile) : null;
+      const hasExistingAudio = Boolean(existingAudioPath && fs.existsSync(existingAudioPath) && fs.statSync(existingAudioPath).size > 4096);
+      let dlAudio = null;
+      let audioError = '';
+      if (!hasExistingAudio) {
+        broadcastSse('import_progress', {
+          source: 'extension',
+          kind: 'youtube',
+          stage: 'downloading',
+          message: `Downloading audio-only & cover photo for “${info.title}”…`,
+          ts: Date.now(),
+        });
+        try {
+          dlAudio = await downloadYouTubeAudio(info.youtubeId, mediaDir, { preferMp3: true });
+        } catch (dlErr) {
+          audioError = dlErr?.message || 'Could not download YouTube audio.';
+        }
+      }
+
       const cues = skipCaptions ? [] : info.cues;
       const rawLyrics = cues.map((c) => c.text).join('\n');
       const timingSource =
@@ -1072,13 +1208,17 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         mood.palette.accentSoft = hexToRgba(info.nativePalette.litColor, 0.24);
       }
 
-      const tracks = {};
+      const tracks = { ...(existing?.tracks || {}) };
       if (!skipCaptions) {
-        if (info.englishTrackMap) tracks.english = info.englishTrackMap;
-        else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && cues.length > 0) {
+        if (info.englishTrackMap && !tracks.english) tracks.english = info.englishTrackMap;
+        else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && cues.length > 0 && !tracks.english) {
           tracks.english = Object.fromEntries(cues.map((c) => [c.id, c.text]));
         }
       }
+
+      const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
+      const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
+      const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
 
       let song = upsertSong({
         id: songId,
@@ -1093,7 +1233,11 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         coverFile: thumb?.fileName || existing?.coverFile || '',
         coverUrl: thumb ? mediaUrl(songId, thumb.fileName) : info.thumbnailUrl,
         avatarUrl: '',
-        audioUrl: '',
+        audioFile: finalAudioFile,
+        audioMime: finalAudioMime,
+        audioUrl: finalAudioFile ? mediaUrl(songId, finalAudioFile) : '',
+        audioSource: finalAudioSource,
+        audioProtected: false,
         durationSec: info.durationSec,
         bpm: null,
         styleTags: info.styleTags,
@@ -1121,10 +1265,12 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         kind: 'youtube',
         stage: needsAiFallback ? 'syncing' : 'ready',
         message: needsAiFallback
-          ? `Imported “${song.title}” — no YouTube captions found, scanning vocals with AI…`
-          : cues.length > 0
-            ? `Imported “${song.title}” with ${cues.length} real YouTube subtitle lines (video stays clean)!`
-            : `Imported “${song.title}” (pure video, no captions found).`,
+          ? `Saved audio & cover for “${song.title}” — scanning vocals with AI…`
+          : finalAudioFile
+            ? cues.length > 0
+              ? `Saved audio (${path.extname(finalAudioFile).slice(1).toUpperCase()}) & cover for “${song.title}” (${cues.length} subtitle lines)!`
+              : `Saved audio & cover for “${song.title}” (no captions found).`
+            : `Imported “${song.title}” (cover saved; audio download pending${audioError ? `: ${audioError}` : ''}).`,
         songId: song.id,
         song,
         focus: true,
@@ -1248,6 +1394,20 @@ app.post('/api/songs/import/youtube', async (req, res) => {
     const mediaDir = ensureSongMediaDir(songId);
 
     const thumb = await downloadYouTubeThumbnail(info.youtubeId, info.thumbnailUrl, mediaDir);
+    const shouldDownloadAudio = req.body?.downloadAudio !== false;
+    const existingAudioPath = existing?.audioFile ? getMediaFilePath(songId, existing.audioFile) : null;
+    const hasExistingAudio = Boolean(
+      existingAudioPath && fs.existsSync(existingAudioPath) && fs.statSync(existingAudioPath).size > 4096
+    );
+    let dlAudio = null;
+    let audioError = '';
+    if (shouldDownloadAudio && !hasExistingAudio) {
+      try {
+        dlAudio = await downloadYouTubeAudio(info.youtubeId, mediaDir, { preferMp3: true });
+      } catch (dlErr) {
+        audioError = dlErr?.message || 'Could not download YouTube audio.';
+      }
+    }
 
     let cues = skipCaptions ? [] : info.cues;
     let sections = [];
@@ -1293,16 +1453,20 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       mood.palette.accentSoft = hexToRgba(info.nativePalette.litColor, 0.24);
     }
 
-    const tracks = {};
+    const tracks = { ...(existing?.tracks || {}) };
     if (!skipCaptions) {
-      if (info.englishTrackMap && !overrideLyrics) {
+      if (info.englishTrackMap && !overrideLyrics && !tracks.english) {
         tracks.english = info.englishTrackMap;
-      } else if (info.sourceLanguage.toLowerCase().startsWith('en') && cues.length > 0) {
+      } else if (info.sourceLanguage.toLowerCase().startsWith('en') && cues.length > 0 && !tracks.english) {
         const enSelf = {};
         for (const c of cues) enSelf[c.id] = c.text;
         tracks.english = enSelf;
       }
     }
+
+    const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
+    const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
+    const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
 
     const song = upsertSong({
       id: songId,
@@ -1317,7 +1481,11 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       coverFile: thumb?.fileName || existing?.coverFile || '',
       coverUrl: thumb ? mediaUrl(songId, thumb.fileName) : info.thumbnailUrl,
       avatarUrl: '',
-      audioUrl: '',
+      audioFile: finalAudioFile,
+      audioMime: finalAudioMime,
+      audioUrl: finalAudioFile ? mediaUrl(songId, finalAudioFile) : '',
+      audioSource: finalAudioSource,
+      audioProtected: false,
       durationSec: info.durationSec,
       bpm,
       styleTags,
@@ -1332,17 +1500,100 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       availableCaptions: info.availableCaptions,
       timingSource,
       syncConfidence: !overrideLyrics && cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
-      syncOffsetMs: 0,
+      syncOffsetMs: existing?.syncOffsetMs || 0,
       mood,
       favorite: existing?.favorite || false,
     });
 
-    res.json({ song, reused: Boolean(existing) });
+    res.json({
+      song,
+      reused: Boolean(existing),
+      audioDownloaded: Boolean(finalAudioFile),
+      audioFormat: finalAudioFile ? path.extname(finalAudioFile).slice(1).toLowerCase() : '',
+      audioError: audioError || undefined,
+    });
   } catch (err) {
     res.status(err?.code === 'YOUTUBE_PRIVATE' ? 403 : 400).json({
       error: err?.message || 'Failed to import YouTube video.',
       code: err?.code || 'YOUTUBE_ERROR',
     });
+  }
+});
+
+// Download audio-only + cover photo for an existing YouTube track
+app.post('/api/songs/:id/download-audio', async (req, res) => {
+  try {
+    const song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+    if (song.source !== 'youtube' || !song.youtubeId) {
+      return res.status(400).json({ error: 'Audio download is only supported for YouTube tracks.' });
+    }
+    const mediaDir = ensureSongMediaDir(song.id);
+    const patch = {};
+
+    const hasCover =
+      song.coverFile &&
+      (() => {
+        const cp = getMediaFilePath(song.id, song.coverFile);
+        return cp && fs.existsSync(cp) && fs.statSync(cp).size > 512;
+      })();
+    if (!hasCover) {
+      const thumb = await downloadYouTubeThumbnail(song.youtubeId, song.remoteCoverUrl || '', mediaDir);
+      if (thumb) {
+        patch.coverFile = thumb.fileName;
+        patch.coverUrl = mediaUrl(song.id, thumb.fileName);
+      }
+    }
+
+    const force = Boolean(req.body?.force);
+    const existingPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+    if (!force && existingPath && fs.existsSync(existingPath) && fs.statSync(existingPath).size > 4096) {
+      res.locals.skipAutoSync = Object.keys(patch).length === 0;
+      const outSong = Object.keys(patch).length > 0 ? updateSong(song.id, patch) : song;
+      return res.json({
+        ok: true,
+        fromCache: true,
+        song: outSong,
+        audioFormat: path.extname(song.audioFile).slice(1).toLowerCase(),
+      });
+    }
+
+    const audio = await downloadYouTubeAudio(song.youtubeId, mediaDir, { preferMp3: true });
+    patch.audioFile = audio.fileName;
+    patch.audioMime = audio.mimeType;
+    patch.audioUrl = mediaUrl(song.id, audio.fileName);
+    patch.audioSource = 'yt-download';
+    patch.audioProtected = false;
+
+    const updated = updateSong(song.id, patch);
+    broadcastSse('library_changed', { reason: 'yt_audio_downloaded', songId: song.id, ts: Date.now() });
+    return res.json({
+      ok: true,
+      fromCache: false,
+      song: updated,
+      audioFormat: audio.ext.slice(1),
+      convertedToMp3: audio.convertedToMp3,
+      sizeBytes: audio.sizeBytes,
+    });
+  } catch (err) {
+    return res.status(400).json({
+      error: err?.message || 'Could not download YouTube audio.',
+      code: err?.code || 'YOUTUBE_AUDIO_ERROR',
+    });
+  }
+});
+
+// Hydrate missing YouTube audio-only files + thumbnails & Suno cover images across the library
+app.post('/api/songs/hydrate-media', requireLocalOnly, async (_req, res) => {
+  try {
+    const count = await hydrateMissingRemoteMedia(
+      (upd) => broadcastSse('library_changed', { reason: 'hydrated', songId: upd?.id, ts: Date.now() }),
+      { hydrateYouTubeAudio: true, preferMp3: true }
+    );
+    res.locals.skipAutoSync = count === 0;
+    return res.json({ ok: true, hydrated: count, songs: listSongs() });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Media hydration failed.' });
   }
 });
 
@@ -1445,9 +1696,9 @@ app.post('/api/songs/:id/sync', async (req, res) => {
     const apiKey = resolveApiKey(req.body?.apiKey);
     const model = req.body?.model || settings.model;
 
-    // YouTube track without local audio -> ALWAYS pull native YouTube subtitles first
-    // (manual -> auto-ASR), and ONLY scan audio with Gemini when no subtitles exist (or forceAi=true).
-    if (song.source === 'youtube' && song.youtubeId && !song.audioFile) {
+    // YouTube track -> ALWAYS pull native YouTube subtitles first (manual -> auto-ASR)
+    // unless forceAi=true, even when audio-only file is already downloaded locally!
+    if (song.source === 'youtube' && song.youtubeId) {
       const forceAi = Boolean(req.body?.forceAi);
       const captionLang = String(req.body?.captionLang || 'auto');
 
@@ -1460,10 +1711,14 @@ app.post('/api/songs/:id/sync', async (req, res) => {
               : info.captionTier === 'asr'
                 ? 'yt-asr'
                 : 'yt-cc';
-            const nextTracks = {};
-            if (info.englishTrackMap) {
+            const sameTexts =
+              Array.isArray(song.cues) &&
+              song.cues.length === info.cues.length &&
+              song.cues.every((c, i) => String(c.text || '').trim() === String(info.cues[i]?.text || '').trim());
+            const nextTracks = sameTexts ? { ...(song.tracks || {}) } : {};
+            if (info.englishTrackMap && !nextTracks.english) {
               nextTracks.english = info.englishTrackMap;
-            } else if ((info.sourceLanguage || '').toLowerCase().startsWith('en')) {
+            } else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && !nextTracks.english) {
               const enSelf = {};
               for (const c of info.cues) enSelf[c.id] = c.text;
               nextTracks.english = enSelf;
@@ -1505,31 +1760,36 @@ app.post('/api/songs/:id/sync', async (req, res) => {
         });
       }
 
-      const result = await transcribeYouTubeAudio({
-        apiKey,
-        model,
-        videoId: song.youtubeId,
-        videoTitle: song.title,
-        durationSec: song.durationSec,
-      });
+      // If audio-only file isn't downloaded yet, fall back to direct YT audio chunk transcription;
+      // otherwise continue into local audio word-level Gemini sync below!
+      const localYtAudio = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+      if (!localYtAudio || !fs.existsSync(localYtAudio)) {
+        const result = await transcribeYouTubeAudio({
+          apiKey,
+          model,
+          videoId: song.youtubeId,
+          videoTitle: song.title,
+          durationSec: song.durationSec,
+        });
 
-      const nextTracks = { ...(song.tracks || {}) };
-      if (Object.keys(result.englishMap).length > 0) nextTracks.english = result.englishMap;
-      if (Object.keys(result.phoneticMap).length > 0) nextTracks.phonetic = result.phoneticMap;
+        const nextTracks = { ...(song.tracks || {}) };
+        if (Object.keys(result.englishMap).length > 0) nextTracks.english = result.englishMap;
+        if (Object.keys(result.phoneticMap).length > 0) nextTracks.phonetic = result.phoneticMap;
 
-      const updated = updateSong(song.id, {
-        cues: result.cues,
-        rawLyrics: result.cues.map((c) => c.text).join('\n'),
-        tracks: nextTracks,
-        sourceLanguage: result.sourceLanguage,
-        timingSource: 'ai-youtube',
-        syncConfidence: 0.82,
-        syncModel: result.modelUsed,
-      });
-      return res.json({
-        song: updated,
-        meta: { modelUsed: result.modelUsed, timingSource: 'ai-youtube', fromYouTubeCaptions: false },
-      });
+        const updated = updateSong(song.id, {
+          cues: result.cues,
+          rawLyrics: result.cues.map((c) => c.text).join('\n'),
+          tracks: nextTracks,
+          sourceLanguage: result.sourceLanguage,
+          timingSource: 'ai-youtube',
+          syncConfidence: 0.82,
+          syncModel: result.modelUsed,
+        });
+        return res.json({
+          song: updated,
+          meta: { modelUsed: result.modelUsed, timingSource: 'ai-youtube', fromYouTubeCaptions: false },
+        });
+      }
     }
 
     if (!apiKey) {
@@ -1605,7 +1865,8 @@ app.post('/api/songs/:id/transform', async (req, res) => {
       mode === 'phonetic' ? 'phonetic' : mode === 'english' ? 'english' : `lang:${targetLangCode}`;
 
     const existingTrack = song.tracks?.[trackKey];
-    if (!force && existingTrack && Object.keys(existingTrack).length >= song.cues.length) {
+    if (!force && isTrackCached(song.cues, existingTrack)) {
+      res.locals.skipAutoSync = true;
       return res.json({ song, trackKey, fromCache: true });
     }
 
@@ -1631,9 +1892,10 @@ app.post('/api/songs/:id/transform', async (req, res) => {
       styleTags: song.styleTags,
     });
 
+    const normalizedMap = normalizeTrackMapForCache(song.cues, result.map);
     const nextTracks = {
       ...(song.tracks || {}),
-      [trackKey]: result.map,
+      [trackKey]: normalizedMap,
     };
 
     const patch = { tracks: nextTracks };
@@ -1704,6 +1966,7 @@ app.post('/api/songs/:id/insights', async (req, res) => {
     if (!song) return res.status(404).json({ error: 'Song not found.' });
     const force = Boolean(req.body?.force);
     if (!force && song.insights?.summary) {
+      res.locals.skipAutoSync = true;
       return res.json({ song, insights: song.insights, fromCache: true });
     }
     const lyrics =
@@ -1746,12 +2009,15 @@ app.post('/api/songs/:id/insights', async (req, res) => {
 app.get('/api/sync/status', (_req, res) => {
   const st = readSettings();
   const port = Number(process.env.PORT) || DEFAULT_PORT;
+  const interfaces = getLanInterfaces(port);
   res.json({
     ok: true,
     deviceId: st.syncDeviceId,
     deviceName: st.syncDeviceName,
-    lanEnabled: process.env.LYRICSTAGE_LAN === '1',
-    lanUrls: getLanAddresses(port),
+    lanEnabled: _lanListening || isLanModeEnabled(),
+    discoveryPort: DISCOVERY_PORT,
+    lanUrls: interfaces.map((i) => i.url),
+    lanInterfaces: interfaces,
     pairing: getActivePairingSession(),
     pairedDevices: listPairedDevices(),
     cloudSync: {
@@ -1766,17 +2032,36 @@ app.get('/api/sync/status', (_req, res) => {
   });
 });
 
-app.post('/api/sync/pair/start', requireLocalOnly, (_req, res) => {
+app.post('/api/sync/pair/start', requireLocalOnly, (req, res) => {
   const port = Number(process.env.PORT) || DEFAULT_PORT;
-  const lans = getLanAddresses(port);
-  const primaryLan = lans[0] || `http://127.0.0.1:${port}`;
-  const session = createPairingSession(primaryLan);
+  const interfaces = getLanInterfaces(port);
+  const lans = interfaces.map((i) => i.url);
+  const requestedUrl = typeof req.body?.preferredUrl === 'string' ? req.body.preferredUrl.trim() : '';
+  const primaryLan = (requestedUrl && lans.includes(requestedUrl))
+    ? requestedUrl
+    : (lans[0] || `http://127.0.0.1:${port}`);
+  const orderedLans = [primaryLan, ...lans.filter((u) => u !== primaryLan)];
+  const session = createPairingSession({ lanUrl: primaryLan, lanUrls: orderedLans });
   res.json({
     ok: true,
     ...session,
-    lanUrls: lans,
-    lanEnabled: process.env.LYRICSTAGE_LAN === '1',
+    lanUrls: orderedLans,
+    lanInterfaces: interfaces,
+    lanEnabled: _lanListening || isLanModeEnabled(),
+    discoveryPort: DISCOVERY_PORT,
   });
+});
+
+app.post('/api/sync/setup-code', requireLocalOnly, (req, res) => {
+  try {
+    const port = Number(process.env.PORT) || DEFAULT_PORT;
+    const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
+    const lanUrls = getLanAddresses(port);
+    const result = createEncryptedSetupCode({ pin, lanUrls });
+    res.json({ ok: true, ...result });
+  } catch (err) {
+    res.status(400).json({ error: err?.message || 'Could not generate encrypted setup code.' });
+  }
 });
 
 app.post('/api/sync/pair/redeem', (req, res) => {
@@ -1992,15 +2277,57 @@ app.use((err, _req, res, _next) => {
 });
 
 export function startServer(port = DEFAULT_PORT) {
-  const host = process.env.LYRICSTAGE_LAN === '1' ? '0.0.0.0' : '127.0.0.1';
+  const lanEnabled = isLanModeEnabled();
+  const host = lanEnabled ? '0.0.0.0' : '127.0.0.1';
+  _lanListening = lanEnabled;
   startCloudSyncLoop(notifyLibrarySynced);
-  return app.listen(port, host, () => {
+  // Kick off gentle background media hydration on boot (missing YT audio/covers & Suno covers)
+  setTimeout(() => {
+    hydrateMissingRemoteMedia(
+      (upd) => notifyLibrarySynced({ type: 'hydrated', songId: upd?.id }),
+      { hydrateYouTubeAudio: true, preferMp3: true }
+    ).catch(() => {});
+  }, 5000);
+
+  if (lanEnabled) {
+    startUdpDiscoveryResponder(port);
+  }
+
+  const srv = app.listen(port, host, () => {
     console.log(`LyricStage v${APP_VERSION} listening at http://127.0.0.1:${port}`);
     if (host === '0.0.0.0') {
-      const lans = getLanAddresses(port);
-      if (lans.length) console.log(`Phone / LAN Sync enabled: ${lans.join(', ')}`);
+      const ifaces = getLanInterfaces(port);
+      if (ifaces.length) {
+        console.log(
+          `Phone / LAN Sync enabled (UDP discovery :${DISCOVERY_PORT}): ${ifaces
+            .map((i) => `${i.name} -> ${i.url}`)
+            .join(' | ')}`
+        );
+      }
     }
   });
+
+  const gracefulShutdown = async () => {
+    try {
+      await Promise.race([
+        flushPendingCloudSync(notifyLibrarySynced),
+        new Promise((r) => setTimeout(r, 4000)),
+      ]);
+    } catch {
+      // ignore
+    }
+    try {
+      _udpDiscoverySocket?.close?.();
+    } catch {
+      // ignore
+    }
+    srv.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+  };
+
+  process.once('SIGINT', gracefulShutdown);
+  process.once('SIGTERM', gracefulShutdown);
+  return srv;
 }
 
 const isDirectRun =

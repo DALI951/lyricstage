@@ -43,7 +43,69 @@ class LibraryRepository extends ChangeNotifier {
   Map<String, int> _deletedSongs = {};
   Map<String, int> _deletedPlaylists = {};
 
-  VoidCallback? onLocalMutation;
+  void Function({bool urgent})? onLocalMutation;
+
+  static final RegExp _meaningfulCueRe = RegExp(r'[\p{L}\p{N}]', unicode: true);
+
+  /// Maps audio file extensions to accurate MIME types for `just_audio` & MediaStore.
+  static String mimeTypeForExt(String ext) {
+    final clean = ext.trim().toLowerCase().replaceFirst(RegExp(r'^\.+'), '');
+    switch (clean) {
+      case 'm4a':
+      case 'mp4':
+        return 'audio/mp4';
+      case 'webm':
+        return 'audio/webm';
+      case 'wav':
+        return 'audio/wav';
+      case 'ogg':
+      case 'opus':
+        return 'audio/ogg';
+      case 'flac':
+        return 'audio/flac';
+      case 'aac':
+        return 'audio/aac';
+      default:
+        return 'audio/mpeg';
+    }
+  }
+
+  /// Mirrors PC `isTrackCached`: tolerates skipped symbol/instrumental cues (e.g. "♪")
+  /// so generated translations/phonetics stay permanently cached without regenerating.
+  static bool isTrackCached(List<LyricCue> cues, Map<String, String>? trackMap) {
+    if (cues.isEmpty || trackMap == null || trackMap.isEmpty) return false;
+    final meaningful =
+        cues.where((c) => _meaningfulCueRe.hasMatch(c.text.trim())).toList();
+    if (meaningful.isEmpty) {
+      return trackMap.values.any((v) => v.trim().isNotEmpty);
+    }
+    var filled = 0;
+    for (final c in meaningful) {
+      final v = trackMap['${c.id}'];
+      if (v != null && v.trim().isNotEmpty) filled++;
+    }
+    final threshold = max(1, (meaningful.length * 0.7).ceil());
+    return filled >= threshold;
+  }
+
+  static Map<String, String> normalizeTrackMapForCache(
+    List<LyricCue> cues,
+    Map<String, String> trackMap,
+  ) {
+    final out = <String, String>{};
+    trackMap.forEach((k, v) {
+      final t = v.trim();
+      if (t.isNotEmpty) out[k] = t;
+    });
+    for (final c in cues) {
+      final k = '${c.id}';
+      final raw = c.text.trim();
+      if (!out.containsKey(k) && raw.isNotEmpty && !_meaningfulCueRe.hasMatch(raw)) {
+        out[k] = raw;
+      }
+    }
+    return out;
+  }
 
   List<SongRecord> get songs => List.unmodifiable(_songs);
   List<PlaylistRecord> get playlists => List.unmodifiable(_playlists);
@@ -175,7 +237,11 @@ class LibraryRepository extends ChangeNotifier {
     await tmp.rename(_dbFile.path);
   }
 
-  Future<SongRecord> upsertSong(SongRecord song, {bool triggerSync = true}) async {
+  Future<SongRecord> upsertSong(
+    SongRecord song, {
+    bool triggerSync = true,
+    bool urgentSync = false,
+  }) async {
     final now = DateTime.now().millisecondsSinceEpoch;
     final idx = _songs.indexWhere((s) => s.id == song.id);
     final next = song.copyWith(updatedAt: now);
@@ -188,7 +254,7 @@ class LibraryRepository extends ChangeNotifier {
     _sortSongs();
     await _save();
     notifyListeners();
-    if (triggerSync) onLocalMutation?.call();
+    if (triggerSync) onLocalMutation?.call(urgent: urgentSync);
     return next;
   }
 
@@ -262,7 +328,7 @@ class LibraryRepository extends ChangeNotifier {
     }
     await _save();
     notifyListeners();
-    onLocalMutation?.call();
+    onLocalMutation?.call(urgent: true);
   }
 
   Future<void> toggleFavorite(String songId) async {
@@ -319,7 +385,7 @@ class LibraryRepository extends ChangeNotifier {
     );
     await _save();
     notifyListeners();
-    onLocalMutation?.call();
+    onLocalMutation?.call(urgent: true);
   }
 
   Future<void> deletePlaylist(String playlistId) async {
@@ -327,7 +393,7 @@ class LibraryRepository extends ChangeNotifier {
     _deletedPlaylists[playlistId] = DateTime.now().millisecondsSinceEpoch;
     await _save();
     notifyListeners();
-    onLocalMutation?.call();
+    onLocalMutation?.call(urgent: true);
   }
 
   Map<String, Map<String, dynamic>> buildAudioInventory() {
@@ -366,14 +432,26 @@ class LibraryRepository extends ChangeNotifier {
     Map<String, Map<String, String>> primary,
     Map<String, Map<String, String>> secondary,
   ) {
-    final out = <String, Map<String, String>>{
-      for (final e in secondary.entries) e.key: Map<String, String>.from(e.value),
-      for (final e in primary.entries) e.key: Map<String, String>.from(e.value),
-    };
-    for (final e in secondary.entries) {
-      final cur = out[e.key];
-      if (cur == null || cur.length < e.value.length) {
-        out[e.key] = Map<String, String>.from(e.value);
+    final keys = {...secondary.keys, ...primary.keys};
+    final out = <String, Map<String, String>>{};
+    for (final k in keys) {
+      final a = primary[k];
+      final b = secondary[k];
+      final hasA = a != null && a.isNotEmpty;
+      final hasB = b != null && b.isNotEmpty;
+      if (hasA && hasB) {
+        final combined = <String, String>{};
+        b.forEach((cid, txt) {
+          if (txt.trim().isNotEmpty) combined[cid] = txt;
+        });
+        a.forEach((cid, txt) {
+          if (txt.trim().isNotEmpty) combined[cid] = txt;
+        });
+        out[k] = combined;
+      } else if (hasA) {
+        out[k] = Map<String, String>.from(a);
+      } else if (hasB) {
+        out[k] = Map<String, String>.from(b);
       }
     }
     return out;

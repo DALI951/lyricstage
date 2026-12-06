@@ -197,9 +197,9 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 contentPadding: EdgeInsets.zero,
                 value: _ytDownloadMusic,
                 onChanged: (v) => setState(() => _ytDownloadMusic = v),
-                title: const Text('Download audio to Music/LyricStage/'),
+                title: const Text('Save audio-only + cover photo'),
                 subtitle: const Text(
-                  'Plays offline & with phone screen locked. Not uploaded to Git.',
+                  'Installs M4A audio to Music/LyricStage/ for offline & screen-off playback (zero video, never pushed to Git).',
                   style: TextStyle(fontSize: 11.5),
                 ),
               ),

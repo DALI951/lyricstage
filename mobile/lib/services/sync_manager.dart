@@ -9,21 +9,44 @@ import 'crypto_vault.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
 
+class DiscoveredPc {
+  final String deviceName;
+  final String primaryUrl;
+  final List<String> lanUrls;
+  final bool pairingActive;
+  final String version;
+
+  const DiscoveredPc({
+    required this.deviceName,
+    required this.primaryUrl,
+    required this.lanUrls,
+    required this.pairingActive,
+    this.version = '',
+  });
+}
+
 /// Dual-Channel Bidirectional Sync Manager:
 /// 1) Direct PC LAN Sync (first-run 6-digit pairing -> syncs Gemini API key,
-///    cloud config, library JSON, AND missing local MP3s in BOTH directions!).
+///    cloud config, library JSON, AND missing local/Suno/YouTube audio in BOTH directions!).
 /// 2) Private GitHub Repo Cloud Sync (works anytime with NO PC around — JSON only,
 ///    ZERO MP3s ever pushed to Git; hard-refuses any public repository!).
+/// 3) Firewall-Proof Encrypted Setup Code (`ls-setup-v1:...`, AES-256-GCM + PIN).
 class SyncManager extends ChangeNotifier {
   static const _syncFile = 'lyricstage-sync.json';
   static const _vaultFile = 'vault.enc.json';
+  static const setupCodePrefix = 'ls-setup-v1:';
+  static const int discoveryPort = 4786;
+  static const String discoveryMagic = 'LYRICSTAGE_DISCOVER_V1';
   static const _secure = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
   );
 
   final LibraryRepository repo;
   Timer? _debounce;
+  int _debounceDueAt = 0;
   Timer? _periodic;
+  bool _pendingResync = false;
+  bool _hydrating = false;
 
   bool initialized = false;
   bool onboardingDone = false;
@@ -106,11 +129,54 @@ class SyncManager extends ChangeNotifier {
     });
   }
 
-  void scheduleAutoSync() {
+  void scheduleAutoSync({bool urgent = false}) {
     if (!isPcPaired && !isCloudConfigured) return;
+    if (busy) {
+      // Never drop changes made while another sync is in flight!
+      _pendingResync = true;
+      return;
+    }
+    final delayMs = urgent ? 300 : 1500;
+    final targetDue = DateTime.now().millisecondsSinceEpoch + delayMs;
+    // Keep an already-sooner scheduled sync instead of delaying it
+    if (_debounce != null && _debounce!.isActive && _debounceDueAt > 0 && _debounceDueAt <= targetDue) {
+      return;
+    }
     _debounce?.cancel();
-    _debounce = Timer(const Duration(seconds: 6), () {
-      if (!busy) unawaited(syncAll(quiet: true));
+    _debounceDueAt = targetDue;
+    _debounce = Timer(Duration(milliseconds: delayMs), () {
+      _debounce = null;
+      _debounceDueAt = 0;
+      if (busy) {
+        _pendingResync = true;
+        return;
+      }
+      unawaited(syncAll(quiet: true));
+    });
+  }
+
+  /// Flushes any queued local change immediately (e.g. when the app moves to background).
+  Future<void> flushPendingSync() async {
+    if (!isPcPaired && !isCloudConfigured) return;
+    if (_debounce != null && _debounce!.isActive) {
+      _debounce!.cancel();
+      _debounce = null;
+      _debounceDueAt = 0;
+      if (busy) {
+        _pendingResync = true;
+        return;
+      }
+      await syncAll(quiet: true).catchError((_) => '');
+    }
+  }
+
+  void _drainPendingResync() {
+    if (!_pendingResync) return;
+    _pendingResync = false;
+    Timer(const Duration(milliseconds: 150), () {
+      if (!busy && (isPcPaired || isCloudConfigured)) {
+        unawaited(syncAll(quiet: true));
+      }
     });
   }
 
@@ -160,48 +226,228 @@ class SyncManager extends ChangeNotifier {
     return s;
   }
 
-  /// Parses `lyricstage://pair?url=http%3A%2F%2F192.168.1.50%3A4785&code=123456`
-  static ({String url, String code})? parsePairLink(String raw) {
+  /// Parses `lyricstage://pair?url=http%3A%2F%2F10.0.0.5%3A4785&urls=...&code=123456`
+  static ({String url, List<String> urls, String code})? parsePairLink(String raw) {
     final uri = Uri.tryParse(raw.trim());
     if (uri == null || uri.scheme != 'lyricstage') return null;
-    final url = uri.queryParameters['url'] ?? '';
-    final code = uri.queryParameters['code'] ?? '';
+    final primary = (uri.queryParameters['url'] ?? '').trim();
+    final extraRaw = (uri.queryParameters['urls'] ?? '').trim();
+    final code = (uri.queryParameters['code'] ?? '').trim();
     if (code.isEmpty) return null;
-    return (url: url, code: code);
+    final all = <String>[];
+    if (primary.isNotEmpty) all.add(primary);
+    if (extraRaw.isNotEmpty) {
+      for (final part in extraRaw.split(',')) {
+        final p = part.trim();
+        if (p.isNotEmpty && !all.contains(p)) all.add(p);
+      }
+    }
+    return (url: all.isNotEmpty ? all.first : '', urls: all, code: code);
   }
 
-  /// First-use PC pairing handshake: exchanges 6-digit code for permanent syncToken,
-  /// Gemini API key, private GitHub cloud config, and immediately runs full LAN sync!
+  /// Broadcasts a lightweight UDP discovery packet on port 4786 so the phone
+  /// finds LyricStage PC automatically without typing an IP address.
+  static Future<List<DiscoveredPc>> discoverPcOnLan({
+    Duration timeout = const Duration(milliseconds: 2400),
+  }) async {
+    final found = <String, DiscoveredPc>{};
+    RawDatagramSocket? sock;
+    try {
+      sock = await RawDatagramSocket.bind(InternetAddress.anyIPv4, 0);
+      sock.broadcastEnabled = true;
+
+      final payload = utf8.encode(discoveryMagic);
+      final targets = <InternetAddress>{InternetAddress('255.255.255.255')};
+      try {
+        final ifaces = await NetworkInterface.list(
+          type: InternetAddressType.IPv4,
+          includeLoopback: false,
+        );
+        for (final iface in ifaces) {
+          for (final addr in iface.addresses) {
+            final parts = addr.address.split('.');
+            if (parts.length == 4) {
+              targets.add(InternetAddress('${parts[0]}.${parts[1]}.${parts[2]}.255'));
+            }
+          }
+        }
+      } catch (_) {}
+
+      final sub = sock.listen((event) {
+        if (event != RawSocketEvent.read) return;
+        final dg = sock?.receive();
+        if (dg == null) return;
+        try {
+          final j = jsonDecode(utf8.decode(dg.data)) as Map<String, dynamic>;
+          if (j['app'] != 'LyricStage') return;
+          final port = (j['port'] is num) ? (j['port'] as num).toInt() : 4785;
+          final senderUrl = 'http://${dg.address.address}:$port';
+          final rawUrls = ((j['lanUrls'] as List?) ?? const [])
+              .map((e) => e.toString().trim())
+              .where((e) => e.isNotEmpty)
+              .toList();
+          final urls = <String>[
+            senderUrl,
+            ...rawUrls.where((u) => u != senderUrl),
+          ];
+          found[senderUrl] = DiscoveredPc(
+            deviceName: (j['deviceName'] ?? 'LyricStage PC').toString(),
+            primaryUrl: senderUrl,
+            lanUrls: urls,
+            pairingActive: j['pairingActive'] == true,
+            version: (j['version'] ?? '').toString(),
+          );
+        } catch (_) {}
+      });
+
+      // Send two discovery pulses 450ms apart for reliability on Wi-Fi
+      for (final t in targets) {
+        try {
+          sock.send(payload, t, discoveryPort);
+        } catch (_) {}
+      }
+      await Future.delayed(const Duration(milliseconds: 450));
+      for (final t in targets) {
+        try {
+          sock.send(payload, t, discoveryPort);
+        } catch (_) {}
+      }
+      await Future.delayed(timeout);
+      await sub.cancel();
+    } catch (_) {
+      // Ignore if device blocks UDP broadcast
+    } finally {
+      sock?.close();
+    }
+    return found.values.toList();
+  }
+
+  /// Decodes a PC-generated PIN-encrypted `ls-setup-v1:...` cloud setup code.
+  static Future<Map<String, dynamic>> decodeEncryptedSetupCode(
+    String rawCode,
+    String pin,
+  ) async {
+    final s = rawCode.trim();
+    if (!s.startsWith(setupCodePrefix)) {
+      throw Exception('Invalid setup code (must start with "$setupCodePrefix").');
+    }
+    final cleanB64 =
+        base64Url.normalize(s.substring(setupCodePrefix.length).replaceAll(RegExp(r'\s+'), ''));
+    Map<String, dynamic> env;
+    try {
+      env = Map<String, dynamic>.from(
+        jsonDecode(utf8.decode(base64Url.decode(cleanB64))) as Map,
+      );
+    } catch (_) {
+      throw Exception('Corrupted setup code — make sure you copied the full text.');
+    }
+    return CryptoVault.decryptEnvelope(env, pin.trim());
+  }
+
+  /// Configures Private GitHub Cloud Sync + Gemini API key in one step using an
+  /// encrypted PC setup code — works even when Wi-Fi blocks direct LAN pairing!
+  Future<String> applyEncryptedSetupCode({
+    required String setupCode,
+    required String pin,
+  }) async {
+    final cleanPin = pin.trim();
+    if (cleanPin.length < 4) {
+      throw Exception('Enter the PIN shown on your PC (at least 4 characters).');
+    }
+    busy = true;
+    await _setStatus('Unlocking encrypted setup code…');
+    try {
+      final cfg = await decodeEncryptedSetupCode(setupCode, cleanPin);
+      await _applyPcConfig(cfg);
+      await markOnboardingComplete();
+      busy = false;
+      if (isCloudConfigured) {
+        final res = await syncWithGitHubCloud();
+        return 'Setup complete! $res';
+      }
+      const msg = 'API key & settings imported from PC setup code!';
+      await _setStatus(msg, markTime: true);
+      return msg;
+    } catch (e) {
+      busy = false;
+      await _setStatus('Setup code failed: $e');
+      rethrow;
+    }
+  }
+
+  /// First-use PC pairing handshake: tries all candidate PC LAN URLs, exchanges 6-digit code
+  /// for permanent syncToken, Gemini API key, private GitHub cloud config, and runs full LAN sync!
   Future<String> pairWithPc({
     required String rawUrl,
+    List<String> extraUrls = const [],
     required String code,
   }) async {
-    final base = normalizeBaseUrl(rawUrl);
-    if (base.isEmpty) throw Exception('Enter your PC LAN address (e.g. 192.168.1.10:4785).');
+    final candidates = <String>[];
+    for (final u in [rawUrl, ...extraUrls]) {
+      final norm = normalizeBaseUrl(u);
+      if (norm.isNotEmpty && !candidates.contains(norm)) candidates.add(norm);
+    }
+    if (candidates.isEmpty) {
+      throw Exception('Enter your PC Wi-Fi address or tap "Find PC on Wi-Fi".');
+    }
     final cleanCode = code.replaceAll(RegExp(r'\D'), '');
-    if (cleanCode.length != 6) throw Exception('Enter the 6-digit pairing code shown on your PC.');
+    if (cleanCode.length != 6) {
+      throw Exception('Enter the 6-digit pairing code shown on your PC.');
+    }
 
     busy = true;
     await _setStatus('Pairing with PC…');
     try {
-      final res = await http
-          .post(
-            Uri.parse('$base/api/sync/pair/redeem'),
-            headers: {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'code': cleanCode,
-              'deviceId': deviceId,
-              'deviceName': deviceName,
-            }),
-          )
-          .timeout(const Duration(seconds: 12));
-      final body = jsonDecode(res.body) as Map<String, dynamic>;
-      if (res.statusCode != 200 || body['ok'] != true) {
-        throw Exception(body['error'] ?? 'Pairing failed (HTTP ${res.statusCode}).');
+      String? connectedBase;
+      Map<String, dynamic>? body;
+      String? lastNetErr;
+
+      for (var i = 0; i < candidates.length; i++) {
+        final base = candidates[i];
+        if (candidates.length > 1) {
+          await _setStatus('Trying PC (${i + 1}/${candidates.length}): $base…');
+        }
+        try {
+          final res = await http
+              .post(
+                Uri.parse('$base/api/sync/pair/redeem'),
+                headers: {'Content-Type': 'application/json'},
+                body: jsonEncode({
+                  'code': cleanCode,
+                  'deviceId': deviceId,
+                  'deviceName': deviceName,
+                }),
+              )
+              .timeout(Duration(seconds: candidates.length > 1 ? 6 : 10));
+          final parsed = jsonDecode(res.body) as Map<String, dynamic>;
+          if (res.statusCode == 401 || parsed['code'] == 'PAIR_INVALID' || parsed['code'] == 'PAIR_EXPIRED') {
+            throw Exception(parsed['error'] ?? 'Invalid or expired 6-digit pairing code.');
+          }
+          if (res.statusCode != 200 || parsed['ok'] != true) {
+            throw Exception(parsed['error'] ?? 'Pairing failed (HTTP ${res.statusCode}).');
+          }
+          connectedBase = base;
+          body = parsed;
+          break;
+        } catch (e) {
+          final msg = e.toString().replaceFirst('Exception: ', '');
+          if (msg.toLowerCase().contains('invalid') || msg.toLowerCase().contains('expired')) {
+            rethrow;
+          }
+          lastNetErr = '$base → $msg';
+        }
+      }
+
+      if (connectedBase == null || body == null) {
+        throw Exception(
+          'Could not reach PC on Wi-Fi (${lastNetErr ?? candidates.join(', ')}). '
+          'Check: (1) phone & PC on the same Wi-Fi/hotspot, (2) run "Allow Windows Firewall (LAN Sync).bat" on PC, '
+          'or use the encrypted Cloud Setup Code tab instead.',
+        );
       }
 
       _pcSyncToken = (body['syncToken'] ?? '').toString();
-      pcLanUrl = base;
+      pcLanUrl = connectedBase;
       await _secure.write(key: 'ls_pc_sync_token', value: _pcSyncToken);
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString('ls_pc_lan_url', pcLanUrl);
@@ -213,7 +459,7 @@ class SyncManager extends ChangeNotifier {
       await markOnboardingComplete();
       busy = false;
       final syncSummary = await syncWithPcLan();
-      return 'Paired & synced! $syncSummary';
+      return 'Paired ($connectedBase) & synced! $syncSummary';
     } catch (e) {
       busy = false;
       await _setStatus('Pairing failed: $e');
@@ -315,32 +561,33 @@ class SyncManager extends ChangeNotifier {
         Map<String, dynamic>.from(data['snapshot'] as Map),
       );
 
-      // 3) Download missing MP3s/audio from PC -> Phone
+      // 3) Download missing MP3/M4A audio from PC -> Phone (Suno, local & YouTube audio!)
       var dlAudio = 0;
       final avail = (data['availableAudioOnServer'] as List?) ?? const [];
       for (final item in avail) {
         if (item is! Map) continue;
         final sid = item['id'].toString();
         final ext = (item['ext'] ?? '.mp3').toString();
+        final mime = LibraryRepository.mimeTypeForExt(ext);
         await _setStatus('Importing audio from PC (${dlAudio + 1}/${avail.length})…');
         try {
           final ar = await http
               .get(Uri.parse('$pcLanUrl/api/sync/songs/$sid/audio'), headers: headers)
               .timeout(const Duration(seconds: 60));
           if (ar.statusCode == 200 && ar.bodyBytes.isNotEmpty) {
-            await repo.saveLocalAudioBytes(sid, ar.bodyBytes, ext: ext);
+            await repo.saveLocalAudioBytes(sid, ar.bodyBytes, ext: ext, mime: mime);
             dlAudio++;
           }
         } catch (_) {}
       }
 
-      // 4) Upload phone-only local/Suno MP3s from Phone -> PC (skip YouTube offline copies since PC streams YT cleanly)
+      // 4) Upload phone-only audio (local, Suno, AND downloaded YouTube audio) from Phone -> PC
       var ulAudio = 0;
       final missingOnSrv = (data['missingAudioOnServer'] as List?) ?? const [];
       for (final rawId in missingOnSrv) {
         final sid = rawId.toString();
         final song = repo.getById(sid);
-        if (song == null || song.isYouTube) continue;
+        if (song == null) continue;
         final file = repo.getAudioFile(song);
         if (file == null) continue;
         await _setStatus('Sending audio to PC (${ulAudio + 1}/${missingOnSrv.length})…');
@@ -379,6 +626,7 @@ class SyncManager extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+      _drainPendingResync();
     }
   }
 
@@ -598,14 +846,32 @@ class SyncManager extends ChangeNotifier {
     } finally {
       busy = false;
       notifyListeners();
+      _drainPendingResync();
     }
   }
 
   Future<void> _hydrateSunoTracksInBackground() async {
-    for (final s in repo.songs) {
-      if (s.source == 'suno' && !repo.hasLocalAudio(s)) {
-        await MediaImporter.ensureSunoAudioCached(s, repo);
+    if (_hydrating) return;
+    _hydrating = true;
+    try {
+      for (final s in List.of(repo.songs)) {
+        // Always cache cover art / thumbnail photos locally (even when Suno CDN returns 403)
+        if (repo.getCoverFile(s) == null) {
+          await MediaImporter.ensureCoverCached(s, repo).catchError((_) => null);
+        }
+        if (s.source == 'suno' && !repo.hasLocalAudio(s)) {
+          await MediaImporter.ensureSunoAudioCached(s, repo).catchError((_) => null);
+        } else if (s.isYouTube && !repo.hasLocalAudio(s)) {
+          // Auto-download YouTube audio-only + cover so offline / screen-off playback works!
+          await MediaImporter.downloadAudioForExistingYouTubeSong(
+            song: s,
+            repo: repo,
+            autoTreatIfNoLyrics: false,
+          ).catchError((_) => (song: s, musicPath: ''));
+        }
       }
+    } finally {
+      _hydrating = false;
     }
   }
 
@@ -650,7 +916,10 @@ class SyncManager extends ChangeNotifier {
   /// Tries direct PC LAN sync first (for MP3s & API key) if paired & reachable,
   /// then syncs Private GitHub Cloud so phone & cloud stay in lockstep anywhere!
   Future<String> syncAll({bool quiet = false}) async {
-    if (busy) return statusMessage;
+    if (busy) {
+      _pendingResync = true;
+      return statusMessage;
+    }
     final parts = <String>[];
     if (isPcPaired) {
       try {

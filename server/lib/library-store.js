@@ -449,14 +449,74 @@ const TIMING_QUALITY_RANK = {
   none: 0,
 };
 
-function mergeTrackMaps(baseTracks = {}, otherTracks = {}) {
-  const merged = { ...(otherTracks || {}), ...(baseTracks || {}) };
-  for (const [k, v] of Object.entries(otherTracks || {})) {
-    if (v && typeof v === 'object' && Object.keys(v).length > 0) {
-      const baseMap = baseTracks?.[k];
-      if (!baseMap || Object.keys(baseMap).length < Object.keys(v).length) {
-        merged[k] = v;
+const MEANINGFUL_CUE_RE = /[\p{L}\p{N}]/u;
+
+/**
+ * Returns true if a song's translation / phonetic track map is already populated
+ * enough to serve from cache without burning Gemini tokens again.
+ * Tolerates Gemini skipping pure symbol / musical-note lines (e.g. "♪", "...").
+ */
+export function isTrackCached(cues = [], trackMap = null) {
+  if (!Array.isArray(cues) || cues.length === 0) return false;
+  if (!trackMap || typeof trackMap !== 'object') return false;
+  const meaningful = cues.filter((c) => MEANINGFUL_CUE_RE.test(String(c?.text || '').trim()));
+  if (meaningful.length === 0) {
+    return Object.values(trackMap).some((v) => typeof v === 'string' && v.trim().length > 0);
+  }
+  let filled = 0;
+  for (const c of meaningful) {
+    const val = trackMap[c.id] ?? trackMap[String(c.id)];
+    if (typeof val === 'string' && val.trim().length > 0) filled++;
+  }
+  const threshold = Math.max(1, Math.ceil(meaningful.length * 0.7));
+  return filled >= threshold;
+}
+
+/**
+ * Fills any symbol-only / instrumental cues left empty by Gemini so the saved
+ * track map stays complete and consistent across PC and Android.
+ */
+export function normalizeTrackMapForCache(cues = [], trackMap = {}) {
+  const out = {};
+  if (trackMap && typeof trackMap === 'object') {
+    for (const [k, v] of Object.entries(trackMap)) {
+      if (typeof v === 'string' && v.trim().length > 0) out[k] = v.trim();
+    }
+  }
+  if (Array.isArray(cues)) {
+    for (const c of cues) {
+      const key = String(c.id);
+      const raw = String(c?.text || '').trim();
+      if (!out[key] && raw && !MEANINGFUL_CUE_RE.test(raw)) {
+        out[key] = raw;
       }
+    }
+  }
+  return out;
+}
+
+function mergeTrackMaps(baseTracks = {}, otherTracks = {}) {
+  const keys = new Set([...Object.keys(otherTracks || {}), ...Object.keys(baseTracks || {})]);
+  const merged = {};
+  for (const k of keys) {
+    const a = baseTracks?.[k];
+    const b = otherTracks?.[k];
+    const hasA = a && typeof a === 'object' && Object.keys(a).length > 0;
+    const hasB = b && typeof b === 'object' && Object.keys(b).length > 0;
+    if (hasA && hasB) {
+      // Combine non-empty cue entries from both devices; winner (`baseTracks`) wins per line.
+      const combined = {};
+      for (const [cid, txt] of Object.entries(b)) {
+        if (typeof txt === 'string' && txt.trim()) combined[cid] = txt;
+      }
+      for (const [cid, txt] of Object.entries(a)) {
+        if (typeof txt === 'string' && txt.trim()) combined[cid] = txt;
+      }
+      merged[k] = combined;
+    } else if (hasA) {
+      merged[k] = { ...a };
+    } else if (hasB) {
+      merged[k] = { ...b };
     }
   }
   return merged;

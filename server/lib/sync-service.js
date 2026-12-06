@@ -18,18 +18,23 @@ import {
   updateSong,
 } from './library-store.js';
 import { downloadRemoteAudioUrl, downloadRemoteImageUrl } from './suno-extractor.js';
-import { downloadYouTubeThumbnail } from './youtube-extractor.js';
+import { downloadYouTubeAudio, downloadYouTubeThumbnail } from './youtube-extractor.js';
 
 const SYNC_FILE_PATH = 'lyricstage-sync.json';
 const VAULT_FILE_PATH = 'vault.enc.json';
+const SETUP_CODE_PREFIX = 'ls-setup-v1:';
 const PBKDF2_ITERS = 120000;
 const REPO_NAME_RE = /^[a-zA-Z0-9_.-]+\/[a-zA-Z0-9_.-]+$/;
 
 // Short-lived in-memory 6-digit pairing session (PC -> Phone first-use handshake)
 let _activePairing = null;
 let _syncInFlight = null;
+let _pendingResync = false;
+let _pendingOnChanged = null;
 let _debounceTimer = null;
+let _debounceDueAt = 0;
 let _intervalTimer = null;
+let _hydratingMediaPromise = null;
 
 // ---------------------------------------------------------------------------
 // AES-256-GCM + PBKDF2-SHA256 encrypted key envelope (matches Android CryptoVault!)
@@ -125,14 +130,31 @@ export function revokePairedDevice(deviceId) {
   return true;
 }
 
-export function createPairingSession(lanUrl = '', ttlMs = 10 * 60 * 1000) {
+export function createPairingSession(lanInput = '', ttlMs = 10 * 60 * 1000) {
   const code = String(crypto.randomInt(100000, 1000000));
   const expiresAt = Date.now() + ttlMs;
-  _activePairing = { code, expiresAt, used: false };
-  const deepLink = lanUrl
-    ? `lyricstage://pair?url=${encodeURIComponent(lanUrl)}&code=${code}`
-    : `lyricstage://pair?code=${code}`;
-  return { code, expiresAt, ttlSec: Math.round(ttlMs / 1000), deepLink, lanUrl };
+  const isObj = lanInput && typeof lanInput === 'object' && !Array.isArray(lanInput);
+  const rawList = isObj
+    ? Array.isArray(lanInput.lanUrls)
+      ? lanInput.lanUrls
+      : []
+    : Array.isArray(lanInput)
+      ? lanInput
+      : lanInput
+        ? [String(lanInput)]
+        : [];
+  const lanUrls = [...new Set(rawList.map((u) => String(u || '').trim()).filter(Boolean))];
+  const lanUrl = (isObj && lanInput.lanUrl) ? String(lanInput.lanUrl).trim() : (lanUrls[0] || '');
+  if (lanUrl && !lanUrls.includes(lanUrl)) lanUrls.unshift(lanUrl);
+
+  const params = new URLSearchParams();
+  if (lanUrl) params.set('url', lanUrl);
+  if (lanUrls.length > 1) params.set('urls', lanUrls.join(','));
+  params.set('code', code);
+  const deepLink = `lyricstage://pair?${params.toString()}`;
+
+  _activePairing = { code, expiresAt, used: false, lanUrl, lanUrls, deepLink };
+  return { code, expiresAt, ttlSec: Math.round(ttlMs / 1000), deepLink, lanUrl, lanUrls };
 }
 
 export function getActivePairingSession() {
@@ -144,7 +166,62 @@ export function getActivePairingSession() {
     code: _activePairing.code,
     expiresAt: _activePairing.expiresAt,
     remainingSec: Math.max(0, Math.round((_activePairing.expiresAt - Date.now()) / 1000)),
+    lanUrl: _activePairing.lanUrl || '',
+    lanUrls: _activePairing.lanUrls || [],
+    deepLink: _activePairing.deepLink || '',
   };
+}
+
+/**
+ * Generates a firewall-proof, PIN-encrypted setup code (`ls-setup-v1:...`) reusing
+ * the exact AES-256-GCM `ls-vault-v1` format supported by Android's `CryptoVault`.
+ * Lets the phone configure Private GitHub Cloud Sync + Gemini API key in one paste
+ * even when Windows Firewall or Wi-Fi AP isolation blocks direct LAN pairing.
+ */
+export function createEncryptedSetupCode({ pin = '', lanUrls = [] } = {}) {
+  const cleanPin = String(pin || '').trim() || String(crypto.randomInt(100000, 1000000));
+  if (cleanPin.length < 4) {
+    throw new Error('Setup PIN must be at least 4 characters.');
+  }
+  const cfg = buildDeviceSyncConfig();
+  if (!cfg.apiKey && !cfg.cloudSync?.token) {
+    throw new Error('Configure your Gemini API key or Private GitHub Cloud Sync first before creating a setup code.');
+  }
+  const payload = {
+    v: 1,
+    createdAt: Date.now(),
+    pcDeviceId: cfg.pcDeviceId,
+    pcDeviceName: cfg.pcDeviceName,
+    apiKey: cfg.apiKey || '',
+    model: cfg.model || '',
+    customLang: cfg.customLang || 'ar',
+    cloudSync: cfg.cloudSync,
+    lanUrls: Array.isArray(lanUrls) ? lanUrls.filter(Boolean).slice(0, 6) : [],
+  };
+  const env = encryptSecretEnvelope(payload, cleanPin);
+  const encoded = Buffer.from(JSON.stringify(env), 'utf8').toString('base64url');
+  return {
+    setupCode: `${SETUP_CODE_PREFIX}${encoded}`,
+    pin: cleanPin,
+    includesApiKey: Boolean(cfg.apiKey),
+    includesCloudSync: Boolean(cfg.cloudSync?.enabled && cfg.cloudSync?.token),
+    repo: cfg.cloudSync?.repo || '',
+  };
+}
+
+export function decodeEncryptedSetupCode(rawCode, pin) {
+  const s = String(rawCode || '').trim();
+  if (!s.startsWith(SETUP_CODE_PREFIX)) {
+    throw new Error('Invalid setup code format (expected ls-setup-v1:...).');
+  }
+  const b64 = s.slice(SETUP_CODE_PREFIX.length).replace(/\s+/g, '');
+  let env;
+  try {
+    env = JSON.parse(Buffer.from(b64, 'base64url').toString('utf8'));
+  } catch {
+    throw new Error('Corrupted setup code payload.');
+  }
+  return decryptSecretEnvelope(env, pin);
 }
 
 export function redeemPairingCode(code, { deviceId = '', deviceName = 'Android Phone' } = {}) {
@@ -283,7 +360,7 @@ export function stripSongForPortableSync(song) {
       song.remoteCoverUrl ||
       (song.youtubeId ? `https://i.ytimg.com/vi/${song.youtubeId}/hqdefault.jpg` : ''),
     needsLanAudioTransfer: Boolean(
-      (song.source === 'local' || song.source === 'paste' || (song.source === 'suno' && song.audioSource === 'upload')) &&
+      (song.source === 'local' || song.source === 'paste' || song.source === 'suno') &&
         (song.audioFile || song.needsLanAudioTransfer)
     ),
     updatedAt: toEpochMs(song.updatedAt || song.createdAt),
@@ -322,77 +399,128 @@ function stableDigest(snapshot) {
 // Background Media Hydration (auto-downloads Suno MP3s / YT thumbs from CDN!)
 // ---------------------------------------------------------------------------
 
-export async function hydrateMissingRemoteMedia(onSongUpdated = null) {
-  const db = getRawDb();
-  let hydrated = 0;
+export async function hydrateMissingRemoteMedia(
+  onSongUpdated = null,
+  { hydrateYouTubeAudio = true, preferMp3 = true } = {}
+) {
+  if (_hydratingMediaPromise) return _hydratingMediaPromise;
 
-  for (const s of db.songs) {
-    const hasAudio =
-      s.audioFile &&
-      (() => {
-        const p = getMediaFilePath(s.id, s.audioFile);
-        return p && fs.existsSync(p);
-      })();
-    const hasCover =
-      s.coverFile &&
-      (() => {
-        const p = getMediaFilePath(s.id, s.coverFile);
-        return p && fs.existsSync(p);
-      })();
+  _hydratingMediaPromise = (async () => {
+    const db = getRawDb();
+    let hydrated = 0;
 
-    if (s.source === 'suno' && !hasAudio) {
-      const candidates = [];
-      if (s.remoteAudioUrl) candidates.push(s.remoteAudioUrl);
-      if (s.externalId) {
-        const id = String(s.externalId).toLowerCase();
-        candidates.push(`https://cdn1.suno.ai/${id}.mp3`, `https://cdn2.suno.ai/${id}.mp3`);
-      }
-      const mediaDir = ensureSongMediaDir(s.id);
-      for (const u of [...new Set(candidates)]) {
-        try {
-          const downloaded = await downloadRemoteAudioUrl(u, mediaDir);
-          if (downloaded) {
-            const patch = {
-              audioFile: downloaded.fileName,
-              audioMime: downloaded.mimeType,
-              audioUrl: `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(downloaded.fileName)}`,
-              audioSource: 'suno-cdn',
-              audioProtected: false,
-              remoteAudioUrl: u,
-            };
-            if (!hasCover && s.remoteCoverUrl) {
-              const cov = await downloadRemoteImageUrl(s.remoteCoverUrl, mediaDir, 'cover').catch(() => null);
-              if (cov) {
-                patch.coverFile = cov.fileName;
-                patch.coverUrl = `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(cov.fileName)}`;
-              }
-            }
-            const upd = updateSong(s.id, patch);
-            hydrated++;
-            onSongUpdated?.(upd);
-            break;
-          }
-        } catch {
-          // try next mirror
-        }
-      }
-    } else if (s.source === 'youtube' && s.youtubeId && !hasCover) {
-      try {
+    for (const s of db.songs) {
+      const hasAudio =
+        s.audioFile &&
+        (() => {
+          const p = getMediaFilePath(s.id, s.audioFile);
+          return p && fs.existsSync(p) && fs.statSync(p).size > 0;
+        })();
+      const hasCover =
+        s.coverFile &&
+        (() => {
+          const p = getMediaFilePath(s.id, s.coverFile);
+          return p && fs.existsSync(p) && fs.statSync(p).size > 0;
+        })();
+
+      if (s.source === 'suno') {
         const mediaDir = ensureSongMediaDir(s.id);
-        const thumb = await downloadYouTubeThumbnail(s.youtubeId, s.remoteCoverUrl || '', mediaDir);
-        if (thumb) {
-          const upd = updateSong(s.id, {
-            coverFile: thumb.fileName,
-            coverUrl: `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(thumb.fileName)}`,
-          });
+        const patch = {};
+        const extUuid = s.externalId ? String(s.externalId).toLowerCase() : '';
+
+        if (!hasAudio) {
+          const candidates = [];
+          if (s.remoteAudioUrl) candidates.push(s.remoteAudioUrl);
+          if (extUuid) {
+            candidates.push(`https://cdn1.suno.ai/${extUuid}.mp3`, `https://cdn2.suno.ai/${extUuid}.mp3`);
+          }
+          for (const u of [...new Set(candidates)]) {
+            try {
+              const downloaded = await downloadRemoteAudioUrl(u, mediaDir);
+              if (downloaded) {
+                patch.audioFile = downloaded.fileName;
+                patch.audioMime = downloaded.mimeType;
+                patch.audioUrl = `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(downloaded.fileName)}`;
+                patch.audioSource = 'suno-cdn';
+                patch.audioProtected = false;
+                patch.remoteAudioUrl = u;
+                break;
+              }
+            } catch {
+              // try next mirror (Suno returns 403 for locked/protected tracks)
+            }
+          }
+        }
+
+        // Always hydrate Suno cover image even when CDN audio returns 403!
+        if (!hasCover) {
+          const coverCandidates = [];
+          if (s.remoteCoverUrl) coverCandidates.push(s.remoteCoverUrl);
+          if (extUuid) {
+            coverCandidates.push(
+              `https://cdn2.suno.ai/image_large_${extUuid}.jpeg`,
+              `https://cdn2.suno.ai/image_${extUuid}.jpeg`
+            );
+          }
+          for (const cu of [...new Set(coverCandidates)]) {
+            const cov = await downloadRemoteImageUrl(cu, mediaDir, 'cover').catch(() => null);
+            if (cov) {
+              patch.coverFile = cov.fileName;
+              patch.coverUrl = `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(cov.fileName)}`;
+              if (!s.remoteCoverUrl) patch.remoteCoverUrl = cu;
+              break;
+            }
+          }
+        }
+
+        if (Object.keys(patch).length > 0) {
+          const upd = updateSong(s.id, patch);
+          hydrated++;
           onSongUpdated?.(upd);
         }
-      } catch {
-        // ignore
+      } else if (s.source === 'youtube' && s.youtubeId) {
+        const mediaDir = ensureSongMediaDir(s.id);
+        const patch = {};
+        if (!hasCover) {
+          try {
+            const thumb = await downloadYouTubeThumbnail(s.youtubeId, s.remoteCoverUrl || '', mediaDir);
+            if (thumb) {
+              patch.coverFile = thumb.fileName;
+              patch.coverUrl = `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(thumb.fileName)}`;
+            }
+          } catch {
+            // ignore
+          }
+        }
+        if (hydrateYouTubeAudio && !hasAudio) {
+          try {
+            const audio = await downloadYouTubeAudio(s.youtubeId, mediaDir, { preferMp3 });
+            if (audio) {
+              patch.audioFile = audio.fileName;
+              patch.audioMime = audio.mimeType;
+              patch.audioUrl = `/api/media/${encodeURIComponent(s.id)}/${encodeURIComponent(audio.fileName)}`;
+              patch.audioSource = 'yt-download';
+              patch.audioProtected = false;
+            }
+          } catch {
+            // keep song with thumbnail & retry on explicit user download
+          }
+        }
+        if (Object.keys(patch).length > 0) {
+          const upd = updateSong(s.id, patch);
+          hydrated++;
+          onSongUpdated?.(upd);
+        }
       }
     }
+    return hydrated;
+  })();
+
+  try {
+    return await _hydratingMediaPromise;
+  } finally {
+    _hydratingMediaPromise = null;
   }
-  return hydrated;
 }
 
 // ---------------------------------------------------------------------------
@@ -511,7 +639,12 @@ async function writeGitHubJsonFile(token, repo, branch, filePath, dataObj, sha, 
 }
 
 export async function syncWithGitHubCloud({ onChanged = null, hydrateMedia = true, fetchImpl = fetch } = {}) {
-  if (_syncInFlight) return _syncInFlight;
+  if (_syncInFlight) {
+    // Queue one follow-up pass so mutations arriving mid-sync are NEVER dropped!
+    _pendingResync = true;
+    if (onChanged) _pendingOnChanged = onChanged;
+    return _syncInFlight;
+  }
   _syncInFlight = (async () => {
     const st = readSettings();
     const token = resolveCloudToken();
@@ -592,6 +725,14 @@ export async function syncWithGitHubCloud({ onChanged = null, hydrateMedia = tru
       return { ok: false, error: msg, code: err?.code || 'CLOUD_SYNC_ERROR' };
     } finally {
       _syncInFlight = null;
+      if (_pendingResync) {
+        const nextCb = _pendingOnChanged || onChanged;
+        _pendingResync = false;
+        _pendingOnChanged = null;
+        setTimeout(() => {
+          syncWithGitHubCloud({ onChanged: nextCb, hydrateMedia, fetchImpl }).catch(() => {});
+        }, 120);
+      }
     }
   })();
   return _syncInFlight;
@@ -656,13 +797,46 @@ export async function pullEncryptedKeyVault(passphrase, fetchImpl = fetch) {
 // Auto-sync scheduler (debounced after library edits + periodic interval)
 // ---------------------------------------------------------------------------
 
-export function scheduleAutoCloudSync(onChanged = null, delayMs = 6000) {
+export function scheduleAutoCloudSync(onChanged = null, delayMs = 1500) {
   const st = readSettings();
   if (!st.cloudSyncEnabled || !st.cloudSyncRepo || !resolveCloudToken()) return;
+  if (_syncInFlight) {
+    _pendingResync = true;
+    if (onChanged) _pendingOnChanged = onChanged;
+    return;
+  }
+  const safeDelay = Math.max(100, Number(delayMs) || 1500);
+  const targetDue = Date.now() + safeDelay;
+  // Never push back an already-sooner pending sync!
+  if (_debounceTimer && _debounceDueAt > 0 && _debounceDueAt <= targetDue) {
+    if (onChanged) _pendingOnChanged = onChanged;
+    return;
+  }
   clearTimeout(_debounceTimer);
+  _debounceDueAt = targetDue;
+  if (onChanged) _pendingOnChanged = onChanged;
   _debounceTimer = setTimeout(() => {
-    syncWithGitHubCloud({ onChanged }).catch(() => {});
-  }, delayMs);
+    _debounceTimer = null;
+    _debounceDueAt = 0;
+    const cb = _pendingOnChanged || onChanged;
+    _pendingOnChanged = null;
+    syncWithGitHubCloud({ onChanged: cb }).catch(() => {});
+  }, safeDelay);
+}
+
+export async function flushPendingCloudSync(onChanged = null) {
+  if (_debounceTimer) {
+    clearTimeout(_debounceTimer);
+    _debounceTimer = null;
+    _debounceDueAt = 0;
+    const cb = _pendingOnChanged || onChanged;
+    _pendingOnChanged = null;
+    return syncWithGitHubCloud({ onChanged: cb, hydrateMedia: false }).catch(() => null);
+  }
+  if (_syncInFlight) {
+    await _syncInFlight.catch(() => null);
+  }
+  return null;
 }
 
 export function startCloudSyncLoop(onChanged = null) {
@@ -672,7 +846,7 @@ export function startCloudSyncLoop(onChanged = null) {
   // Initial sync shortly after server boot
   setTimeout(() => {
     syncWithGitHubCloud({ onChanged }).catch(() => {});
-  }, 4000);
+  }, 2500);
   const mins = Math.max(2, Math.min(60, Number(st.cloudSyncIntervalMin) || 5));
   _intervalTimer = setInterval(() => {
     syncWithGitHubCloud({ onChanged }).catch(() => {});
@@ -683,5 +857,8 @@ export function stopCloudSyncLoop() {
   clearTimeout(_debounceTimer);
   clearInterval(_intervalTimer);
   _debounceTimer = null;
+  _debounceDueAt = 0;
   _intervalTimer = null;
+  _pendingResync = false;
+  _pendingOnChanged = null;
 }

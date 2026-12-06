@@ -20,13 +20,18 @@ class OnboardingPairScreen extends StatefulWidget {
 }
 
 class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
-  int _tab = 0; // 0 = PC Wi-Fi (recommended), 1 = Private Cloud (no PC)
-  final _urlCtrl = TextEditingController(text: '192.168.1.');
+  int _tab = 0; // 0 = PC Wi-Fi, 1 = Setup Code (firewall-proof), 2 = Manual Cloud
+  final _urlCtrl = TextEditingController();
   final _codeCtrl = TextEditingController();
+  final _setupCodeCtrl = TextEditingController();
+  final _setupPinCtrl = TextEditingController();
   final _repoCtrl = TextEditingController(text: 'DALI951/lyricstage-sync');
   final _tokenCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
+  List<String> _extraLanUrls = const [];
+  List<DiscoveredPc> _discoveredPcs = const [];
+  bool _scanningLan = false;
   bool _working = false;
   String? _error;
   String? _success;
@@ -35,10 +40,40 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
   void dispose() {
     _urlCtrl.dispose();
     _codeCtrl.dispose();
+    _setupCodeCtrl.dispose();
+    _setupPinCtrl.dispose();
     _repoCtrl.dispose();
     _tokenCtrl.dispose();
     _passCtrl.dispose();
     super.dispose();
+  }
+
+  Future<void> _findPcOnWifi() async {
+    setState(() {
+      _scanningLan = true;
+      _error = null;
+      _success = null;
+    });
+    try {
+      final pcs = await SyncManager.discoverPcOnLan();
+      if (!mounted) return;
+      setState(() {
+        _discoveredPcs = pcs;
+        if (pcs.isNotEmpty) {
+          _urlCtrl.text = pcs.first.primaryUrl;
+          _extraLanUrls = pcs.first.lanUrls;
+          _success =
+              'Found ${pcs.first.deviceName} at ${pcs.first.primaryUrl}'
+              '${pcs.first.pairingActive ? ' (pairing code ready!)' : ''}';
+        } else {
+          _error =
+              'No PC responded on Wi-Fi UDP :4786. Make sure PC & phone share the same Wi-Fi/hotspot, '
+              'run "Allow Windows Firewall (LAN Sync).bat" on PC, or switch to the "Setup Code" tab.';
+        }
+      });
+    } finally {
+      if (mounted) setState(() => _scanningLan = false);
+    }
   }
 
   Future<void> _pastePairLink() async {
@@ -48,19 +83,31 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
       setState(() => _error = 'Clipboard is empty.');
       return;
     }
+    if (txt.startsWith(SyncManager.setupCodePrefix)) {
+      _setupCodeCtrl.text = txt;
+      setState(() {
+        _tab = 1;
+        _error = null;
+        _success = 'Encrypted setup code pasted — enter your PC PIN and tap Connect!';
+      });
+      return;
+    }
     final parsed = SyncManager.parsePairLink(txt);
     if (parsed != null) {
       if (parsed.url.isNotEmpty) _urlCtrl.text = parsed.url;
+      _extraLanUrls = parsed.urls;
       _codeCtrl.text = parsed.code;
       setState(() {
         _error = null;
-        _success = 'Pairing link pasted — tap Pair & Sync Now!';
+        _success =
+            'Pairing link pasted (${parsed.urls.length} PC IP${parsed.urls.length == 1 ? '' : 's'}) — tap Pair & Sync Now!';
       });
     } else if (RegExp(r'^\d{6}$').hasMatch(txt)) {
       _codeCtrl.text = txt;
       setState(() => _error = null);
     } else {
       _urlCtrl.text = txt;
+      _extraLanUrls = const [];
       setState(() => _error = null);
     }
   }
@@ -74,7 +121,29 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
     try {
       final msg = await widget.sync.pairWithPc(
         rawUrl: _urlCtrl.text,
+        extraUrls: _extraLanUrls,
         code: _codeCtrl.text,
+      );
+      setState(() => _success = msg);
+      await Future.delayed(const Duration(milliseconds: 500));
+      if (mounted) widget.onDone();
+    } catch (e) {
+      setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
+    } finally {
+      if (mounted) setState(() => _working = false);
+    }
+  }
+
+  Future<void> _doApplySetupCode() async {
+    setState(() {
+      _working = true;
+      _error = null;
+      _success = null;
+    });
+    try {
+      final msg = await widget.sync.applyEncryptedSetupCode(
+        setupCode: _setupCodeCtrl.text,
+        pin: _setupPinCtrl.text,
       );
       setState(() => _success = msg);
       await Future.delayed(const Duration(milliseconds: 500));
@@ -176,22 +245,28 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                   segments: const [
                     ButtonSegment(
                       value: 0,
-                      icon: Icon(Icons.wifi),
-                      label: Text('Sync from PC'),
+                      icon: Icon(Icons.wifi, size: 16),
+                      label: Text('PC Wi-Fi'),
                     ),
                     ButtonSegment(
                       value: 1,
-                      icon: Icon(Icons.cloud_outlined),
-                      label: Text('Cloud Only'),
+                      icon: Icon(Icons.lock_outline, size: 16),
+                      label: Text('Setup Code'),
+                    ),
+                    ButtonSegment(
+                      value: 2,
+                      icon: Icon(Icons.cloud_outlined, size: 16),
+                      label: Text('Manual'),
                     ),
                   ],
                   selected: {_tab},
                   onSelectionChanged: (s) => setState(() {
                     _tab = s.first;
                     _error = null;
+                    _success = null;
                   }),
                 ),
-                const SizedBox(height: 20),
+                const SizedBox(height: 18),
                 if (_tab == 0) ...[
                   Container(
                     padding: const EdgeInsets.all(14),
@@ -203,22 +278,63 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                       ),
                     ),
                     child: const Text(
-                      'On PC:\n1. Run "Launch LyricStage (Phone LAN).bat"\n2. Open Settings → click "Start Phone Pairing"\n3. Enter the LAN IP & 6-digit code below (or paste the pair link).',
-                      style: TextStyle(fontSize: 12.5, height: 1.5, color: Color(0xD8FFF4FA)),
+                      'On PC:\n1. Open LyricStage → Settings → "Start Phone Pairing"\n2. Tap "Find PC on Wi-Fi" below (or paste the pair link)\n3. If Public Wi-Fi blocks it, run "Allow Windows Firewall (LAN Sync).bat" on PC or use the Setup Code tab.',
+                      style: TextStyle(fontSize: 12.2, height: 1.48, color: Color(0xD8FFF4FA)),
                     ),
                   ),
-                  const SizedBox(height: 14),
-                  OutlinedButton.icon(
-                    onPressed: _working ? null : _pastePairLink,
-                    icon: const Icon(Icons.content_paste, size: 17),
-                    label: const Text('Paste Pair Link from Clipboard'),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: FilledButton.tonalIcon(
+                          onPressed: (_working || _scanningLan) ? null : _findPcOnWifi,
+                          icon: _scanningLan
+                              ? const SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.radar, size: 17),
+                          label: Text(_scanningLan ? 'Scanning…' : 'Find PC on Wi-Fi'),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton.outlined(
+                        tooltip: 'Paste pair link or setup code',
+                        onPressed: _working ? null : _pastePairLink,
+                        icon: const Icon(Icons.content_paste, size: 18),
+                      ),
+                    ],
                   ),
+                  if (_discoveredPcs.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final pc in _discoveredPcs)
+                          ActionChip(
+                            avatar: const Icon(Icons.computer, size: 14),
+                            label: Text(
+                              '${pc.deviceName} · ${pc.primaryUrl.replaceFirst('http://', '')}',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            onPressed: () {
+                              setState(() {
+                                _urlCtrl.text = pc.primaryUrl;
+                                _extraLanUrls = pc.lanUrls;
+                              });
+                            },
+                          ),
+                      ],
+                    ),
+                  ],
                   const SizedBox(height: 12),
                   TextField(
                     controller: _urlCtrl,
                     decoration: const InputDecoration(
-                      labelText: 'PC LAN Address',
-                      hintText: 'http://192.168.1.50:4785',
+                      labelText: 'PC Wi-Fi Address',
+                      hintText: '10.235.107.40:4785 or 192.168.1.50:4785',
                       prefixIcon: Icon(Icons.computer),
                     ),
                     keyboardType: TextInputType.url,
@@ -250,6 +366,68 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                           )
                         : const Icon(Icons.sync),
                     label: Text(_working ? 'Pairing & Importing…' : 'Pair & Sync Everything from PC'),
+                    style: FilledButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(vertical: 15),
+                    ),
+                  ),
+                ] else if (_tab == 1) ...[
+                  Container(
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.05),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: const Color(0x33A78BFA)),
+                    ),
+                    child: const Text(
+                      'Works even behind strict firewalls or on different Wi-Fi:\nOn PC → Settings → "Generate Cloud Setup Code", then paste the ls-setup-v1:... text and 6-digit PIN below.',
+                      style: TextStyle(fontSize: 12.2, height: 1.48, color: Color(0xD8FFF4FA)),
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  OutlinedButton.icon(
+                    onPressed: _working
+                        ? null
+                        : () async {
+                            final d = await Clipboard.getData('text/plain');
+                            final t = (d?.text ?? '').trim();
+                            if (t.isNotEmpty) {
+                              _setupCodeCtrl.text = t;
+                              setState(() => _error = null);
+                            }
+                          },
+                    icon: const Icon(Icons.content_paste, size: 17),
+                    label: const Text('Paste Encrypted Setup Code'),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _setupCodeCtrl,
+                    maxLines: 3,
+                    decoration: const InputDecoration(
+                      labelText: 'Setup Code (ls-setup-v1:...)',
+                      hintText: 'ls-setup-v1:eyJhcHAiOiJMeXJpY1N0YWdlIi...',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _setupPinCtrl,
+                    decoration: const InputDecoration(
+                      labelText: 'PC Setup PIN',
+                      hintText: '123456',
+                      prefixIcon: Icon(Icons.pin),
+                    ),
+                    obscureText: true,
+                  ),
+                  const SizedBox(height: 14),
+                  FilledButton.icon(
+                    onPressed: _working ? null : _doApplySetupCode,
+                    icon: _working
+                        ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.lock_open_rounded),
+                    label: Text(_working ? 'Unlocking & Syncing…' : 'Unlock Setup Code & Sync'),
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 15),
                     ),

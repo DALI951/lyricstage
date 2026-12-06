@@ -15,11 +15,16 @@ class SyncSettingsScreen extends StatefulWidget {
 class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
   late final TextEditingController _lanUrlCtrl;
   final _codeCtrl = TextEditingController();
+  final _setupCodeCtrl = TextEditingController();
+  final _setupPinCtrl = TextEditingController();
   late final TextEditingController _repoCtrl;
   final _ghTokenCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _geminiCtrl = TextEditingController();
 
+  List<String> _extraLanUrls = const [];
+  List<DiscoveredPc> _discoveredPcs = const [];
+  bool _scanningLan = false;
   String? _banner;
   bool _bannerOk = true;
   AppUpdateInfo? _upd;
@@ -29,7 +34,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
   void initState() {
     super.initState();
     _lanUrlCtrl = TextEditingController(
-      text: widget.sync.pcLanUrl.isNotEmpty ? widget.sync.pcLanUrl : '192.168.1.',
+      text: widget.sync.pcLanUrl.isNotEmpty ? widget.sync.pcLanUrl : '',
     );
     _repoCtrl = TextEditingController(
       text: widget.sync.cloudRepo.isNotEmpty
@@ -42,6 +47,8 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
   void dispose() {
     _lanUrlCtrl.dispose();
     _codeCtrl.dispose();
+    _setupCodeCtrl.dispose();
+    _setupPinCtrl.dispose();
     _repoCtrl.dispose();
     _ghTokenCtrl.dispose();
     _passCtrl.dispose();
@@ -75,7 +82,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
       listenable: s,
       builder: (context, _) {
         final missingMp3Count = s.repo.songs
-            .where((x) => !x.isYouTube && !s.repo.hasLocalAudio(x))
+            .where((x) => !s.repo.hasLocalAudio(x))
             .length;
         return ListView(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 120),
@@ -220,11 +227,71 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                       ],
                     ),
                   ] else ...[
+                    Row(
+                      children: [
+                        Expanded(
+                          child: FilledButton.tonalIcon(
+                            onPressed: (s.busy || _scanningLan)
+                                ? null
+                                : () async {
+                                    setState(() => _scanningLan = true);
+                                    try {
+                                      final pcs = await SyncManager.discoverPcOnLan();
+                                      if (!mounted) return;
+                                      setState(() => _discoveredPcs = pcs);
+                                      if (pcs.isNotEmpty) {
+                                        _lanUrlCtrl.text = pcs.first.primaryUrl;
+                                        _extraLanUrls = pcs.first.lanUrls;
+                                        _msg('Found ${pcs.first.deviceName} at ${pcs.first.primaryUrl}');
+                                      } else {
+                                        _msg(
+                                          'No PC found on Wi-Fi UDP :4786. Run "Allow Windows Firewall (LAN Sync).bat" on PC or paste an encrypted Setup Code below.',
+                                          ok: false,
+                                        );
+                                      }
+                                    } finally {
+                                      if (mounted) setState(() => _scanningLan = false);
+                                    }
+                                  },
+                            icon: _scanningLan
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.radar, size: 16),
+                            label: Text(_scanningLan ? 'Scanning Wi-Fi…' : 'Find PC on Wi-Fi'),
+                          ),
+                        ),
+                      ],
+                    ),
+                    if (_discoveredPcs.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final pc in _discoveredPcs)
+                            ActionChip(
+                              label: Text(
+                                '${pc.deviceName} (${pc.primaryUrl.replaceFirst('http://', '')})',
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                              visualDensity: VisualDensity.compact,
+                              onPressed: () {
+                                _lanUrlCtrl.text = pc.primaryUrl;
+                                _extraLanUrls = pc.lanUrls;
+                              },
+                            ),
+                        ],
+                      ),
+                    ],
+                    const SizedBox(height: 8),
                     TextField(
                       controller: _lanUrlCtrl,
                       decoration: const InputDecoration(
-                        labelText: 'PC LAN URL',
-                        hintText: 'http://192.168.1.50:4785',
+                        labelText: 'PC Wi-Fi URL',
+                        hintText: '10.235.107.40:4785 or 192.168.1.50:4785',
                       ),
                     ),
                     const SizedBox(height: 8),
@@ -246,10 +313,18 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                           tooltip: 'Paste pair link',
                           onPressed: () async {
                             final d = await Clipboard.getData('text/plain');
-                            final p = SyncManager.parsePairLink(d?.text ?? '');
+                            final raw = (d?.text ?? '').trim();
+                            if (raw.startsWith(SyncManager.setupCodePrefix)) {
+                              _setupCodeCtrl.text = raw;
+                              _msg('Encrypted setup code pasted below — enter PIN and unlock!');
+                              return;
+                            }
+                            final p = SyncManager.parsePairLink(raw);
                             if (p != null) {
                               if (p.url.isNotEmpty) _lanUrlCtrl.text = p.url;
+                              _extraLanUrls = p.urls;
                               _codeCtrl.text = p.code;
+                              _msg('Pasted pair link (${p.urls.length} candidate IP(s)).');
                             }
                           },
                           icon: const Icon(Icons.content_paste),
@@ -264,6 +339,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                               try {
                                 _msg(await s.pairWithPc(
                                   rawUrl: _lanUrlCtrl.text,
+                                  extraUrls: _extraLanUrls,
                                   code: _codeCtrl.text,
                                 ));
                                 _codeCtrl.clear();
@@ -274,9 +350,63 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                                 );
                               }
                             },
-                      child: const Text('Pair with PC & Pull API Key'),
+                      child: const Text('Pair with PC & Sync Audio'),
                     ),
                   ],
+                  const Divider(height: 22, color: Color(0x1FFFFFFF)),
+                  const Text(
+                    'Wi-Fi blocked? Paste a PIN-encrypted Setup Code (ls-setup-v1:...) from PC Settings:',
+                    style: TextStyle(fontSize: 11.5, color: Color(0xAAFFE0F0)),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _setupCodeCtrl,
+                          decoration: const InputDecoration(
+                            labelText: 'Setup code (ls-setup-v1:...)',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      SizedBox(
+                        width: 92,
+                        child: TextField(
+                          controller: _setupPinCtrl,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'PIN',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    onPressed: s.busy
+                        ? null
+                        : () async {
+                            try {
+                              final r = await s.applyEncryptedSetupCode(
+                                setupCode: _setupCodeCtrl.text,
+                                pin: _setupPinCtrl.text,
+                              );
+                              _setupCodeCtrl.clear();
+                              _setupPinCtrl.clear();
+                              _msg(r);
+                            } catch (e) {
+                              _msg(
+                                e.toString().replaceFirst('Exception: ', ''),
+                                ok: false,
+                              );
+                            }
+                          },
+                    icon: const Icon(Icons.lock_open_rounded, size: 16),
+                    label: const Text('Unlock Setup Code & Connect Cloud'),
+                  ),
                 ],
               ),
             ),
@@ -299,14 +429,14 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                       ),
                       if (s.isCloudConfigured)
                         const Chip(
-                          label: Text('Auto 5m', style: TextStyle(fontSize: 10.5)),
+                          label: Text('Instant Sync', style: TextStyle(fontSize: 10.5)),
                           visualDensity: VisualDensity.compact,
                         ),
                     ],
                   ),
                   const SizedBox(height: 6),
                   const Text(
-                    'Stores tiny JSON lyrics, metadata & playlists in a strictly PRIVATE repo (public repos blocked). Raw MP3s are NEVER uploaded to Git — Suno audio auto-downloads straight from Suno CDN.',
+                    'Auto-syncs songs, saved translations, lyrics & playlists on every change inside a strictly PRIVATE repo. Raw MP3/M4A files never go to Git — YouTube audio downloads on-device and Suno/local MP3s transfer over Wi-Fi.',
                     style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
                   ),
                   const SizedBox(height: 10),

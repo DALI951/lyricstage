@@ -1,13 +1,60 @@
-import { execFile } from 'node:child_process';
+import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 const execFileAsync = promisify(execFile);
 const require = createRequire(import.meta.url);
 const subtitleParser = require('./vendor/subtitle-parser.cjs');
 const trackSelector = require('./vendor/track-selector.cjs');
+
+let _cachedFfmpeg = undefined;
+const _inflightAudioDownloads = new Map();
+
+export function findFfmpegBinary() {
+  if (_cachedFfmpeg !== undefined) return _cachedFfmpeg;
+  const envPath = String(process.env.FFMPEG_PATH || '').trim();
+  if (envPath && fs.existsSync(envPath)) {
+    _cachedFfmpeg = envPath;
+    return _cachedFfmpeg;
+  }
+  try {
+    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 3000 });
+    _cachedFfmpeg = 'ffmpeg';
+    return _cachedFfmpeg;
+  } catch {
+    // not on PATH
+  }
+  if (process.platform === 'win32') {
+    const candidates = [
+      path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
+      'C:\\ffmpeg\\bin\\ffmpeg.exe',
+      'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe',
+    ];
+    for (const c of candidates) {
+      if (fs.existsSync(c)) {
+        _cachedFfmpeg = c;
+        return _cachedFfmpeg;
+      }
+    }
+  }
+  _cachedFfmpeg = null;
+  return null;
+}
+
+const YT_AUDIO_MIME = {
+  '.mp3': 'audio/mpeg',
+  '.m4a': 'audio/mp4',
+  '.mp4': 'audio/mp4',
+  '.webm': 'audio/webm',
+  '.opus': 'audio/ogg',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.wav': 'audio/wav',
+  '.flac': 'audio/flac',
+};
 
 const YT_ID_RE = /^[a-zA-Z0-9_-]{11}$/;
 const ALLOWED_YT_HOSTS = new Set([
@@ -499,4 +546,162 @@ export async function downloadYouTubeThumbnail(videoId, preferredUrl, mediaDir, 
     }
   }
   return null;
+}
+
+/**
+ * Downloads audio-only stream from a YouTube video via `yt-dlp`.
+ * Converts to `.mp3` when `ffmpeg` is available (and `preferMp3` is true);
+ * otherwise downloads the cleanest native `.m4a` (AAC) or `.webm` (Opus) audio stream.
+ * Uses a temporary filename prefix so an interrupted download never clobbers existing audio.
+ */
+export async function downloadYouTubeAudio(
+  rawUrlOrId,
+  mediaDir,
+  { preferMp3 = true, timeoutMs = 180000 } = {}
+) {
+  const videoId = extractYouTubeId(rawUrlOrId);
+  if (!videoId) {
+    const err = new Error('Invalid YouTube video ID or URL.');
+    err.code = 'INVALID_YOUTUBE_URL';
+    throw err;
+  }
+
+  const key = `${videoId}::${path.resolve(mediaDir)}`;
+  if (_inflightAudioDownloads.has(key)) {
+    return _inflightAudioDownloads.get(key);
+  }
+
+  const job = (async () => {
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const stamp = `audio_dl_${Date.now()}`;
+    const outTemplate = path.join(mediaDir, `${stamp}.%(ext)s`);
+
+    const cleanupTemps = () => {
+      try {
+        for (const f of fs.readdirSync(mediaDir)) {
+          if (f.startsWith(`${stamp}.`) || f.endsWith('.part') || f.endsWith('.ytdl')) {
+            try {
+              fs.unlinkSync(path.join(mediaDir, f));
+            } catch {
+              // ignore
+            }
+          }
+        }
+      } catch {
+        // ignore
+      }
+    };
+
+    const ffmpegBin = preferMp3 ? findFfmpegBinary() : null;
+    const args = [
+      '--no-warnings',
+      '--no-playlist',
+      '--socket-timeout',
+      '20',
+      '--retries',
+      '2',
+      '-o',
+      outTemplate,
+    ];
+
+    if (ffmpegBin) {
+      args.push('-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '0');
+      if (ffmpegBin !== 'ffmpeg') {
+        args.push('--ffmpeg-location', path.dirname(ffmpegBin));
+      }
+    } else {
+      args.push('-f', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best');
+    }
+    args.push(canonicalUrl);
+
+    try {
+      await execFileAsync('yt-dlp', args, {
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: timeoutMs,
+      });
+
+      const produced = fs
+        .readdirSync(mediaDir)
+        .filter((f) => f.startsWith(`${stamp}.`) && !f.endsWith('.part') && !f.endsWith('.ytdl'));
+
+      // Prefer .mp3 / .m4a / .webm if multiple intermediates exist
+      produced.sort((a, b) => {
+        const score = (n) => (n.endsWith('.mp3') ? 0 : n.endsWith('.m4a') ? 1 : n.endsWith('.webm') ? 2 : 9);
+        return score(a) - score(b);
+      });
+
+      const picked = produced[0];
+      if (!picked) {
+        const e = new Error('yt-dlp finished but produced no audio file.');
+        e.code = 'YOUTUBE_AUDIO_EMPTY';
+        throw e;
+      }
+
+      const tempFull = path.join(mediaDir, picked);
+      const stat = fs.statSync(tempFull);
+      if (stat.size < 4096) {
+        const e = new Error('Downloaded YouTube audio file was unexpectedly small.');
+        e.code = 'YOUTUBE_AUDIO_EMPTY';
+        throw e;
+      }
+
+      const rawExt = path.extname(picked).toLowerCase();
+      const ext = YT_AUDIO_MIME[rawExt] ? rawExt : '.m4a';
+      const fileName = `audio${ext}`;
+      const finalFull = path.join(mediaDir, fileName);
+
+      // Remove any previous audio.* with a different extension once download is verified
+      for (const f of fs.readdirSync(mediaDir)) {
+        if (/^audio\.[a-z0-9]+$/i.test(f) && f !== fileName) {
+          try {
+            fs.unlinkSync(path.join(mediaDir, f));
+          } catch {
+            // ignore
+          }
+        }
+      }
+      if (fs.existsSync(finalFull)) {
+        try {
+          fs.unlinkSync(finalFull);
+        } catch {
+          // ignore
+        }
+      }
+      fs.renameSync(tempFull, finalFull);
+
+      return {
+        fileName,
+        ext,
+        mimeType: YT_AUDIO_MIME[ext] || 'audio/mp4',
+        sizeBytes: stat.size,
+        convertedToMp3: ext === '.mp3',
+      };
+    } catch (err) {
+      const stderr = String(err?.stderr || err?.message || '');
+      if (/ENOENT/i.test(stderr)) {
+        const e = new Error('yt-dlp is not installed on PATH.');
+        e.code = 'YTDLP_MISSING';
+        throw e;
+      }
+      if (/private video/i.test(stderr)) {
+        const e = new Error('This YouTube video is Private.');
+        e.code = 'YOUTUBE_PRIVATE';
+        throw e;
+      }
+      if (err?.code && String(err.code).startsWith('YOUTUBE_')) throw err;
+      const e = new Error(`Could not download YouTube audio: ${stderr.split('\n')[0] || 'unknown error'}`);
+      e.code = 'YOUTUBE_AUDIO_ERROR';
+      throw e;
+    } finally {
+      cleanupTemps();
+    }
+  })();
+
+  _inflightAudioDownloads.set(key, job);
+  try {
+    return await job;
+  } finally {
+    _inflightAudioDownloads.delete(key);
+  }
 }

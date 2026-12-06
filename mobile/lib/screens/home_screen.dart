@@ -3,10 +3,10 @@ import '../models/song.dart';
 import '../services/gemini_client.dart';
 import '../services/library_repo.dart';
 import '../services/media_importer.dart';
+import '../services/phone_media_bridge.dart';
 import '../services/player_controller.dart';
 import '../services/sync_manager.dart';
 import '../widgets/song_cover.dart';
-import '../widgets/youtube_clean_surface.dart';
 import 'add_song_sheet.dart';
 import 'scan_phone_screen.dart';
 import 'sync_settings_screen.dart';
@@ -34,11 +34,10 @@ class _HomeScreenState extends State<HomeScreen> {
   String? _activePlaylistId;
   bool _busyTransform = false;
   bool _busyYtDownload = false;
+  bool _busyAttach = false;
   String _ytDownloadMsg = '';
 
   final ScrollController _lyricsScroll = ScrollController();
-  final GlobalKey _ytSlotKey = GlobalKey();
-  Rect? _ytSlotRect;
   int _lastScrolledCue = -99;
 
   @override
@@ -47,38 +46,21 @@ class _HomeScreenState extends State<HomeScreen> {
     super.dispose();
   }
 
-  void _measureYtSlot() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      final ctx = _ytSlotKey.currentContext;
-      if (ctx == null || _tab != 1 || !widget.player.isViewingPlaying) {
-        if (_ytSlotRect != null) setState(() => _ytSlotRect = null);
-        return;
-      }
-      final box = ctx.findRenderObject() as RenderBox?;
-      if (box == null || !box.hasSize) return;
-      final offset = box.localToGlobal(Offset.zero);
-      final next = Rect.fromLTWH(offset.dx, offset.dy, box.size.width, box.size.height);
-      if (_ytSlotRect == null ||
-          (_ytSlotRect!.top - next.top).abs() > 1 ||
-          (_ytSlotRect!.left - next.left).abs() > 1 ||
-          (_ytSlotRect!.width - next.width).abs() > 1) {
-        setState(() => _ytSlotRect = next);
-      }
-    });
-  }
-
-  Future<void> _selectTrack(SongRecord song, String key) async {
+  Future<void> _selectTrack(SongRecord song, String key, {bool force = false}) async {
     if (key == 'original') {
       widget.player.setTracks(primary: 'original');
       return;
     }
     final cached = song.tracks[key];
-    if (cached != null && cached.length >= song.cues.length && song.cues.isNotEmpty) {
+    if (!force && LibraryRepository.isTrackCached(song.cues, cached)) {
       widget.player.setTracks(primary: key);
       return;
     }
     if (song.cues.isEmpty) return;
+    if (key.startsWith('lang:')) {
+      widget.player.setTracks(primary: key);
+      return;
+    }
     if (!widget.sync.hasApiKey) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Pair with PC or add Gemini API key in Sync tab first.')),
@@ -94,10 +76,24 @@ class _HomeScreenState extends State<HomeScreen> {
         mode: key == 'phonetic' ? 'phonetic' : 'english',
       );
       if (map.isNotEmpty) {
+        final normalized =
+            LibraryRepository.normalizeTrackMapForCache(song.cues, map);
         final nextTracks = Map<String, Map<String, String>>.from(song.tracks);
-        nextTracks[key] = map;
-        await widget.repo.upsertSong(song.copyWith(tracks: nextTracks));
+        nextTracks[key] = normalized;
+        await widget.repo.upsertSong(
+          song.copyWith(tracks: nextTracks),
+          urgentSync: true,
+        );
         widget.player.setTracks(primary: key);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                '${key == 'phonetic' ? 'Sounds Like' : 'English'} saved & syncing to GitHub!',
+              ),
+            ),
+          );
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -107,6 +103,35 @@ class _HomeScreenState extends State<HomeScreen> {
       }
     } finally {
       if (mounted) setState(() => _busyTransform = false);
+    }
+  }
+
+  Future<void> _attachLocalAudio(SongRecord song) async {
+    if (_busyAttach) return;
+    setState(() => _busyAttach = true);
+    try {
+      final picked = await PhoneMediaBridge.pickSingleAudioFile();
+      if (picked == null) return;
+      final updated = await MediaImporter.attachAudioFileToSong(
+        song: song,
+        file: picked.file,
+        displayName: picked.name,
+        repo: widget.repo,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Attached “${picked.name}” to “${updated.title}”!')),
+        );
+      }
+      await widget.player.playSong(updated.id);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Attach failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyAttach = false);
     }
   }
 
@@ -303,21 +328,6 @@ class _HomeScreenState extends State<HomeScreen> {
         final deck = widget.player.playingSong;
         final pal = (viewed ?? deck)?.palette ?? const SongPalette();
 
-        if (widget.player.isPlayingYouTube &&
-            _tab == 1 &&
-            widget.player.isViewingPlaying) {
-          _measureYtSlot();
-        } else if (_ytSlotRect != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && _ytSlotRect != null) setState(() => _ytSlotRect = null);
-          });
-        }
-
-        final showYtOnScreen = widget.player.isPlayingYouTube &&
-            _tab == 1 &&
-            widget.player.isViewingPlaying &&
-            _ytSlotRect != null;
-
         return Stack(
           children: [
             Scaffold(
@@ -390,22 +400,6 @@ class _HomeScreenState extends State<HomeScreen> {
                     )
                   : null,
             ),
-
-            // Single persistent non-reparented YouTube WebView:
-            // stays alive offscreen while browsing other songs so audio NEVER stops!
-            if (widget.player.isPlayingYouTube && deck != null)
-              Positioned(
-                left: showYtOnScreen ? _ytSlotRect!.left : -4000,
-                top: showYtOnScreen ? _ytSlotRect!.top : 0,
-                width: showYtOnScreen ? _ytSlotRect!.width : 280,
-                height: showYtOnScreen ? _ytSlotRect!.height : 158,
-                child: YouTubeCleanSurface(
-                  key: const ValueKey('ls-persistent-yt'),
-                  videoId: deck.youtubeId,
-                  posterUrl: deck.bestRemoteCover,
-                  controller: widget.player,
-                ),
-              ),
           ],
         );
       },
@@ -613,7 +607,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       final s = filtered[i];
                       final isDeck = widget.player.playingSong?.id == s.id;
                       final isDeckPlaying = isDeck && widget.player.isPlaying;
-                      final hasMp3 = s.isYouTube || widget.repo.hasLocalAudio(s);
+                      final hasMp3 = widget.repo.hasLocalAudio(s);
                       return Card(
                         color: isDeckPlaying
                             ? pal.accent.withValues(alpha: 0.16)
@@ -799,65 +793,34 @@ class _HomeScreenState extends State<HomeScreen> {
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
           child: Column(
             children: [
-              if (song.isYouTube && !widget.repo.hasLocalAudio(song))
-                AspectRatio(
-                  key: isViewingPlaying ? _ytSlotKey : null,
-                  aspectRatio: 16 / 9,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(18),
-                    child: Container(
-                      color: Colors.black,
-                      child: !isViewingPlaying
-                          ? Image.network(
-                              song.bestRemoteCover,
-                              fit: BoxFit.cover,
-                              errorBuilder: (_, __, ___) => const SizedBox(),
-                            )
-                          : null, // persistent YouTubeCleanSurface aligns right over this rect!
+              // Pure cover-photo + audio stage for ALL sources (including YouTube audio-only!)
+              Row(
+                children: [
+                  SongCover(song: song, repo: widget.repo, size: 84, radius: 16),
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          song.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                              fontSize: 18, fontWeight: FontWeight.w900),
+                        ),
+                        const SizedBox(height: 3),
+                        Text(
+                          '${song.artist.isNotEmpty ? song.artist : song.source.toUpperCase()} · ${song.timingSource}'
+                          '${widget.repo.hasLocalAudio(song) ? ' · OFFLINE / BG' : song.isYouTube ? ' · AUDIO PENDING' : ' · NEEDS MP3'}',
+                          style: const TextStyle(
+                              fontSize: 12, color: Color(0xAAFFE0F0)),
+                        ),
+                      ],
                     ),
                   ),
-                )
-              else
-                Row(
-                  children: [
-                    SongCover(song: song, repo: widget.repo, size: 78, radius: 16),
-                    const SizedBox(width: 14),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            song.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                                fontSize: 18, fontWeight: FontWeight.w900),
-                          ),
-                          const SizedBox(height: 2),
-                          Text(
-                            '${song.artist.isNotEmpty ? song.artist : song.source.toUpperCase()} · ${song.timingSource}'
-                            '${song.isYouTube ? ' · OFFLINE / BG' : ''}',
-                            style: const TextStyle(
-                                fontSize: 12, color: Color(0xAAFFE0F0)),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
-                ),
-              if (song.isYouTube && !widget.repo.hasLocalAudio(song)) ...[
-                const SizedBox(height: 8),
-                Text(
-                  song.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
-                ),
-                Text(
-                  '${song.artist} · ${song.timingSource} · ${song.cues.length} lines',
-                  style: const TextStyle(fontSize: 11.5, color: Color(0x99FFE0F0)),
-                ),
-              ],
+                ],
+              ),
               const SizedBox(height: 8),
               SingleChildScrollView(
                 scrollDirection: Axis.horizontal,
@@ -889,22 +852,88 @@ class _HomeScreenState extends State<HomeScreen> {
                                 )
                               : const Icon(Icons.download_rounded, size: 15),
                           label: Text(
-                            _busyYtDownload ? _ytDownloadMsg : 'Save to Music/',
+                            _busyYtDownload ? _ytDownloadMsg : 'Download Audio',
                             style: const TextStyle(fontSize: 11.5),
                           ),
                           visualDensity: VisualDensity.compact,
                           onPressed: _busyYtDownload ? null : () => _downloadYtAudio(song),
                         ),
                       ),
-                    for (final tk in const [
+                    if (!song.isYouTube && !widget.repo.hasLocalAudio(song))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: _busyAttach
+                              ? const SizedBox(
+                                  width: 13,
+                                  height: 13,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Icon(Icons.audio_file_rounded, size: 15),
+                          label: Text(
+                            _busyAttach ? 'Attaching…' : 'Attach MP3',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _busyAttach ? null : () => _attachLocalAudio(song),
+                        ),
+                      ),
+                    if (!widget.repo.hasLocalAudio(song) && widget.sync.isPcPaired)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.wifi_rounded, size: 14),
+                          label: const Text('Sync PC', style: TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: widget.sync.busy
+                              ? null
+                              : () async {
+                                  final messenger = ScaffoldMessenger.of(context);
+                                  try {
+                                    final m = await widget.sync.syncWithPcLan();
+                                    if (mounted) {
+                                      messenger.showSnackBar(SnackBar(content: Text(m)));
+                                    }
+                                  } catch (e) {
+                                    if (mounted) {
+                                      messenger.showSnackBar(
+                                        SnackBar(content: Text('PC sync error: $e')),
+                                      );
+                                    }
+                                  }
+                                },
+                        ),
+                      ),
+                    if (isViewingPlaying &&
+                        widget.player.needsAudioFile &&
+                        song.cues.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.timer_outlined, size: 14),
+                          label: const Text('Silent Timer', style: TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: widget.player.startSilentLyricTimer,
+                        ),
+                      ),
+                    for (final tk in [
                       ('original', 'Original'),
                       ('english', 'English'),
                       ('phonetic', 'Sounds Like'),
+                      for (final k in song.tracks.keys)
+                        if (k.startsWith('lang:')) (k, k.substring(5).toUpperCase()),
                     ])
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ChoiceChip(
-                          label: Text(tk.$2, style: const TextStyle(fontSize: 11.5)),
+                          label: Text(
+                            tk.$1 != 'original' &&
+                                    LibraryRepository.isTrackCached(
+                                        song.cues, song.tracks[tk.$1])
+                                ? '${tk.$2} ✓'
+                                : tk.$2,
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
                           selected: widget.player.primaryTrack == tk.$1,
                           onSelected: _busyTransform
                               ? null

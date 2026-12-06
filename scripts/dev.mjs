@@ -5,15 +5,15 @@ import { fileURLToPath } from 'node:url';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
-const server = spawn(process.execPath, ['--watch', 'server/index.js'], {
+const server = spawn(process.execPath, ['--watch-path=server', 'server/index.js'], {
   cwd: rootDir,
   stdio: 'inherit',
 });
 
-const client = spawn('npx', ['vite', '--config', 'client/vite.config.js'], {
+const viteBin = path.join(rootDir, 'node_modules', 'vite', 'bin', 'vite.js');
+const client = spawn(process.execPath, [viteBin, '--config', 'client/vite.config.js'], {
   cwd: rootDir,
   stdio: 'inherit',
-  shell: true,
 });
 
 const cleanup = () => {

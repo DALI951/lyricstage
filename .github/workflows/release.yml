@@ -37,7 +37,7 @@ jobs:
           Copy-Item "extension" "$stage\extension" -Recurse
           New-Item -ItemType Directory -Force -Path "$stage\client" | Out-Null
           Copy-Item "client\dist" "$stage\client\dist" -Recurse
-          Copy-Item "package.json", "package-lock.json", "README.md", "Launch LyricStage.bat", "Launch LyricStage (Phone LAN).bat" "$stage\"
+          Copy-Item "package.json", "package-lock.json", "README.md", "Launch LyricStage.bat", "Launch LyricStage (Phone LAN).bat", "Allow Windows Firewall (LAN Sync).bat" "$stage\"
           if (Test-Path "AI_HANDOFF_PROMPT.md") {
             Copy-Item "AI_HANDOFF_PROMPT.md" "$stage\"
           }

@@ -288,6 +288,101 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
           }),
         /PUBLIC repository/i
       );
+
+      // Multi-IP pairing link carries primary url + comma-separated candidate urls
+      const multiPair = syncSvc.createPairingSession({
+        lanUrl: 'http://10.235.107.40:4785',
+        lanUrls: ['http://10.235.107.40:4785', 'http://192.168.1.154:4785'],
+      });
+      assert.equal(multiPair.lanUrl, 'http://10.235.107.40:4785');
+      assert.equal(multiPair.lanUrls.length, 2);
+      const parsedPair = new URL(multiPair.deepLink);
+      assert.equal(parsedPair.searchParams.get('url'), 'http://10.235.107.40:4785');
+      assert.equal(parsedPair.searchParams.get('urls'), 'http://10.235.107.40:4785,http://192.168.1.154:4785');
+      assert.equal(parsedPair.searchParams.get('code'), multiPair.code);
+
+      // Permanent translation caching tolerates skipped symbol-only lines ("♪", "...")
+      const sampleCues = [
+        { id: 0, text: '♪' },
+        { id: 1, text: 'Eu juro que vou vencer' },
+        { id: 2, text: 'Larguei minha alma' },
+        { id: 3, text: 'Tudo pela vitória' },
+        { id: 4, text: '...' },
+      ];
+      const partialValid = { 1: 'I swear I will win', 2: 'I left my soul behind', 3: 'All for victory' };
+      assert.equal(store.isTrackCached(sampleCues, partialValid), true);
+      assert.equal(store.isTrackCached(sampleCues, { 1: 'Only one line' }), false);
+      const normalized = store.normalizeTrackMapForCache(sampleCues, partialValid);
+      assert.equal(normalized['0'], '♪');
+      assert.equal(normalized['4'], '...');
+      assert.equal(normalized['1'], 'I swear I will win');
+
+      // Per-line track map merge keeps translated cues from both PC & phone
+      store.upsertSong({
+        id: 'yt_merge_tracks',
+        source: 'youtube',
+        externalId: 'merge123456',
+        youtubeId: 'merge123456',
+        title: 'Merge Tracks',
+        cues: sampleCues,
+        tracks: { english: { 1: 'PC line 1', 2: 'PC line 2' } },
+      });
+      store.mergeSyncState({
+        songs: [
+          {
+            id: 'yt_merge_tracks',
+            source: 'youtube',
+            externalId: 'merge123456',
+            youtubeId: 'merge123456',
+            title: 'Merge Tracks',
+            cues: sampleCues,
+            tracks: { english: { 2: 'Phone line 2', 3: 'Phone line 3' } },
+            updatedAt: Date.now() + 90000,
+          },
+        ],
+      });
+      const mt = store.getSong('yt_merge_tracks');
+      assert.equal(mt.tracks.english['1'], 'PC line 1');
+      assert.equal(mt.tracks.english['2'], 'Phone line 2');
+      assert.equal(mt.tracks.english['3'], 'Phone line 3');
+
+      // Encrypted firewall-proof setup code round-trip (ls-setup-v1:...)
+      // Import shared config singleton matching sync-service.js's static './config.js' import
+      const cfgMod = await import('../server/lib/config.js');
+      cfgMod.writeSettings({
+        apiKey: 'fake-gemini-key-000000000000',
+        cloudSyncEnabled: true,
+        cloudSyncRepo: 'DALI951/lyricstage-sync',
+        cloudSyncToken: 'fake-cloud-token-000000',
+      });
+      const sc = syncSvc.createEncryptedSetupCode({
+        pin: '654321',
+        lanUrls: ['http://10.235.107.40:4785'],
+      });
+      assert.ok(sc.setupCode.startsWith('ls-setup-v1:'));
+      assert.equal(sc.setupCode.includes('fake-gemini-key'), false);
+      assert.equal(sc.setupCode.includes('fake-cloud-token'), false);
+      const decSc = syncSvc.decodeEncryptedSetupCode(sc.setupCode, '654321');
+      assert.equal(decSc.apiKey, 'fake-gemini-key-000000000000');
+      assert.equal(decSc.cloudSync.repo, 'DALI951/lyricstage-sync');
+      assert.throws(() => syncSvc.decodeEncryptedSetupCode(sc.setupCode, '000000'), /Wrong passphrase/);
+
+      // LAN interface ranking prefers active Wi-Fi over Ethernet and ignores virtual/APIPA
+      const srvMod = await import(`../server/index.js?t=${t}`);
+      const ranked = srvMod.rankLanInterfaces(
+        {
+          'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.24.0.1' }],
+          Ethernet: [{ family: 'IPv4', internal: false, address: '192.168.1.154' }],
+          'Wi-Fi': [{ family: 'IPv4', internal: false, address: '10.235.107.40' }],
+          APIPA: [{ family: 'IPv4', internal: false, address: '169.254.12.34' }],
+          Loopback: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
+        },
+        4785
+      );
+      assert.equal(ranked.length, 2);
+      assert.equal(ranked[0].name, 'Wi-Fi');
+      assert.equal(ranked[0].url, 'http://10.235.107.40:4785');
+      assert.equal(ranked[1].name, 'Ethernet');
     } finally {
       delete process.env.LYRICSTAGE_DATA_DIR;
       fs.rmSync(tmpDir, { recursive: true, force: true });

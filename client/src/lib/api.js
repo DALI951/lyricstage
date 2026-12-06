@@ -130,6 +130,13 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  downloadSongAudio: (id, force = false) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/download-audio`, {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
+  hydrateMedia: () =>
+    requestJson('/api/songs/hydrate-media', { method: 'POST' }),
 
   importPaste: ({ rawLyrics, title, artist, styleTags, bpm, durationSec, audioFile, coverFile }) => {
     const fd = new FormData();
@@ -182,7 +189,16 @@ export const api = {
 
   // Bidirectional Phone LAN & Private GitHub Cloud Sync
   getSyncStatus: () => requestJson('/api/sync/status'),
-  startPhonePairing: () => requestJson('/api/sync/pair/start', { method: 'POST' }),
+  startPhonePairing: (preferredUrl = '') =>
+    requestJson('/api/sync/pair/start', {
+      method: 'POST',
+      body: JSON.stringify(preferredUrl ? { preferredUrl } : {}),
+    }),
+  createSetupCode: (pin = '') =>
+    requestJson('/api/sync/setup-code', {
+      method: 'POST',
+      body: JSON.stringify(pin ? { pin } : {}),
+    }),
   revokePairedDevice: (deviceId) =>
     requestJson(`/api/sync/devices/${encodeURIComponent(deviceId)}`, { method: 'DELETE' }),
   setupCloudSync: (payload) =>

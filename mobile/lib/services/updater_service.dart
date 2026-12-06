@@ -18,7 +18,7 @@ class AppUpdateInfo {
 }
 
 class UpdaterService {
-  static const String currentVersion = '2.1.0';
+  static const String currentVersion = '2.2.0';
   static const String githubRepo = 'DALI951/lyricstage';
 
   static int _compareSemver(String a, String b) {

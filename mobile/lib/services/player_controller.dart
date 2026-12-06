@@ -37,6 +37,7 @@ class PlayerController extends ChangeNotifier {
 
   bool isPlaying = false;
   bool loadingAudio = false;
+  bool needsAudioFile = false;
   String? statusNotice;
   double currentSec = 0;
   double durationSec = 0;
@@ -65,11 +66,9 @@ class PlayerController extends ChangeNotifier {
       viewedSong != null && playingSong != null && viewedSong!.id == playingSong!.id;
   bool get isViewingOther =>
       viewedSong != null && playingSong != null && viewedSong!.id != playingSong!.id;
-  /// True only when streaming YouTube via WebView (no local downloaded audio file).
-  /// Downloaded YouTube tracks play via `just_audio_background` so they keep playing
-  /// with the phone screen turned off!
-  bool get isPlayingYouTube =>
-      playingSong?.isYouTube == true && !repo.hasLocalAudio(playingSong!);
+  /// YouTube tracks now run in pure audio-only + cover-photo mode (no embedded video WebView!).
+  /// Every playable track uses `just_audio_background` for offline & screen-off playback.
+  bool get isPlayingYouTube => false;
 
   int get deckNowMs =>
       max(0, (currentSec * 1000).round() - (playingSong?.syncOffsetMs ?? 0));
@@ -100,6 +99,16 @@ class PlayerController extends ChangeNotifier {
       }
     });
 
+    _audio.playbackEventStream.listen(
+      (_) {},
+      onError: (Object e, StackTrace _) {
+        isPlaying = false;
+        loadingAudio = false;
+        statusNotice = 'Audio playback error: $e';
+        notifyListeners();
+      },
+    );
+
     _clockTimer = Timer.periodic(const Duration(milliseconds: 55), (_) {
       final now = DateTime.now();
       final dt = min(0.25, now.difference(_lastTick).inMicroseconds / 1e6);
@@ -108,7 +117,7 @@ class PlayerController extends ChangeNotifier {
       final deck = playingSong;
       if (deck == null || !isPlaying) return;
 
-      if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+      if (isPlayingYouTube) {
         final elapsed =
             min(0.4, now.difference(_ytLastPoll).inMicroseconds / 1e6);
         currentSec = _ytLastSec + elapsed * playbackRate;
@@ -172,6 +181,8 @@ class PlayerController extends ChangeNotifier {
       currentSec = 0;
       durationSec = s.durationSec;
       _isBpmTimer = false;
+      needsAudioFile = false;
+      statusNotice = null;
       _playRecordedForId = null;
       unawaited(_audio.stop());
     }
@@ -187,14 +198,14 @@ class PlayerController extends ChangeNotifier {
 
   /// Explicitly stops the old track and starts playing `id` (optionally from `startSec`).
   Future<void> playSong(String id, {double startSec = 0}) async {
-    final song = repo.getById(id);
-    if (song == null) return;
+    final initialSong = repo.getById(id);
+    if (initialSong == null) return;
+    var song = initialSong;
     statusNotice = null;
+    needsAudioFile = false;
     final clampedStart = max(0.0, startSec);
 
-    final useYtWebView = song.isYouTube && !repo.hasLocalAudio(song);
-
-    if (_playingSongId == song.id && (isPlaying || _audio.duration != null || useYtWebView)) {
+    if (_playingSongId == song.id && (isPlaying || _audio.duration != null)) {
       _viewedSongId = song.id;
       if (clampedStart > 0) await seekTo(clampedStart);
       if (!isPlaying) await togglePlay();
@@ -216,28 +227,52 @@ class PlayerController extends ChangeNotifier {
     _ytLastPoll = DateTime.now();
     notifyListeners();
 
-    if (useYtWebView) {
-      await ytBridge.setVolume?.call(volume);
-      await ytBridge.setMuted?.call(muted);
-      await ytBridge.setPlaybackRate?.call(playbackRate);
-      if (clampedStart > 0) await ytBridge.seekTo?.call(clampedStart);
-      await ytBridge.play?.call();
-      isPlaying = true;
-      _maybeRecordPlay();
-      notifyListeners();
-      return;
-    }
-
-    // Local, Suno, or downloaded YouTube audio -> plays via Android Foreground Service
+    // Local, Suno, or YouTube audio-only -> plays via Android Foreground Service
     // (just_audio_background) so music keeps playing when the phone screen is locked!
     var file = repo.getAudioFile(song);
-    if (file == null && song.isSuno) {
+    if (file == null && song.isYouTube) {
       loadingAudio = true;
-      statusNotice = 'Caching Suno MP3 for playback…';
+      statusNotice = 'Downloading YouTube audio & cover photo…';
+      notifyListeners();
+      try {
+        final res = await MediaImporter.downloadAudioForExistingYouTubeSong(
+          song: song,
+          repo: repo,
+          autoTreatIfNoLyrics: false,
+          onProgress: (m) {
+            if (_playingSongId == id) {
+              statusNotice = m;
+              notifyListeners();
+            }
+          },
+        );
+        song = res.song;
+        file = repo.getAudioFile(song);
+        statusNotice = null;
+      } catch (e) {
+        statusNotice =
+            'Could not download YouTube audio: ${e.toString().replaceFirst('Exception: ', '')}';
+      } finally {
+        loadingAudio = false;
+      }
+      // User switched to another track while downloading
+      if (_playingSongId != id) {
+        notifyListeners();
+        return;
+      }
+    } else if (file == null && song.isSuno) {
+      loadingAudio = true;
+      statusNotice = 'Checking Suno audio cache…';
       notifyListeners();
       file = await MediaImporter.ensureSunoAudioCached(song, repo);
+      unawaited(MediaImporter.ensureCoverCached(song, repo));
+      song = repo.getById(id) ?? song;
       loadingAudio = false;
       statusNotice = null;
+      if (_playingSongId != id) {
+        notifyListeners();
+        return;
+      }
     }
 
     if (file != null) {
@@ -267,23 +302,48 @@ class PlayerController extends ChangeNotifier {
         if (clampedStart > 0) {
           await _audio.seek(Duration(milliseconds: (clampedStart * 1000).round()));
         }
-        await _audio.play();
+        // IMPORTANT: Do NOT await `_audio.play()` — in `just_audio`, the returned Future
+        // stays pending until playback is paused or reaches the end of the track!
+        unawaited(
+          _audio.play().catchError((Object e) {
+            isPlaying = false;
+            statusNotice = 'Could not play audio: $e';
+            notifyListeners();
+          }),
+        );
         isPlaying = true;
+        needsAudioFile = false;
         _maybeRecordPlay();
       } catch (e) {
+        isPlaying = false;
         statusNotice = 'Could not play audio: $e';
       }
       notifyListeners();
       return;
     }
 
-    // No MP3 cached yet (e.g. local PC-only MP3 before first Wi-Fi sync) -> silent lyric timer
+    // Do NOT silently pretend to play a missing MP3 — surface a clear message + action!
+    isPlaying = false;
+    _isBpmTimer = false;
+    needsAudioFile = true;
+    statusNotice ??= song.isSuno
+        ? 'No MP3 yet for this Suno song (Suno blocks direct download). Tap "Attach MP3" or sync with PC over Wi-Fi.'
+        : song.isYouTube
+            ? 'YouTube audio not downloaded yet — tap "Download Audio" or sync with PC over Wi-Fi.'
+            : song.needsLanAudioTransfer
+                ? 'Audio file missing — sync with PC over Wi-Fi or tap "Attach MP3".'
+                : 'No audio file attached yet — tap "Attach MP3" to hear sound.';
+    notifyListeners();
+  }
+
+  /// Optional explicit silent lyric-timer mode when a user wants to read timed lyrics without an MP3.
+  void startSilentLyricTimer() {
+    final deck = playingSong;
+    if (deck == null) return;
     _isBpmTimer = true;
     _lastTick = DateTime.now();
     isPlaying = true;
-    statusNotice = song.needsLanAudioTransfer
-        ? 'Lyric timer only — sync on PC Wi-Fi once to pull this MP3.'
-        : 'Lyric timer only (no MP3 audio attached).';
+    statusNotice = 'Silent lyric timer (no audio file attached).';
     notifyListeners();
   }
 
@@ -294,7 +354,7 @@ class PlayerController extends ChangeNotifier {
       await playSong(deck.id, startSec: currentSec);
       return;
     }
-    if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+    if (isPlayingYouTube) {
       if (isPlaying) {
         await ytBridge.pause?.call();
         isPlaying = false;
@@ -320,7 +380,13 @@ class PlayerController extends ChangeNotifier {
       await _audio.pause();
       isPlaying = false;
     } else {
-      await _audio.play();
+      unawaited(
+        _audio.play().catchError((Object e) {
+          isPlaying = false;
+          statusNotice = 'Could not play audio: $e';
+          notifyListeners();
+        }),
+      );
       isPlaying = true;
     }
     notifyListeners();
@@ -332,7 +398,7 @@ class PlayerController extends ChangeNotifier {
     final maxD = durationSec > 0 ? durationSec : (deck.durationSec > 0 ? deck.durationSec : 3600.0);
     final clamped = sec.clamp(0.0, maxD);
     currentSec = clamped;
-    if (deck.isYouTube && !repo.hasLocalAudio(deck)) {
+    if (isPlayingYouTube) {
       _ytLastSec = clamped;
       _ytLastPoll = DateTime.now();
       await ytBridge.seekTo?.call(clamped);

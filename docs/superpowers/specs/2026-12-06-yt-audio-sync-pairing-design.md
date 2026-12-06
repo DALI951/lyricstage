@@ -1,0 +1,18 @@
+# LyricStage: YouTube Audio-Only, Translation Caching, Instant Sync & Reliable Pairing
+
+**Date:** 2026-12-06
+**Status:** Approved by user
+
+## Intent & Root Causes
+1. **PC YouTube playback failure:** `YouTubePlayer.jsx` captured a per-effect `let cancelled = false` inside `YT.Player` callbacks. Switching videos (or React StrictMode) flipped `cancelled = true` while reusing the same `YT.Player`, dropping all `onStateChange`/`onError` events permanently. Not an internet outage.
+2. **YouTube audio-only + cover photo mode:** User requested YouTube tracks on both PC and Android install **sound only + cover photo** (no embedded video playback). Unlocks offline playback, Android screen-off playback via `just_audio_background`, and PC Web Audio Studio DSP (EQ, vocal remover, reverb, pitch shift).
+3. **Android APK silence on Suno tracks:** Suno's unauthenticated CDN (`cdn1.suno.ai`, `cdn2.suno.ai`, `audiopipe.suno.ai`) now returns HTTP `403`, and its CloudFront `.m4a` URLs are custom-encoded. Because PC ↔ Phone pairing failed, uploaded Suno MP3s never synced to Android, and `PlayerController` silently ran a mute `_isBpmTimer`. Also `await _audio.play()` blocked until stop/pause, and `hydrateMissingRemoteMedia()` skipped Suno covers when audio returned `403`.
+4. **Translation regeneration & dropped GitHub sync:** Both PC and Android checked `cached.length >= cues.length` strictly, so a single skipped line (`♪`) forced full regeneration. Auto-sync waited 6s and dropped changes whenever a sync was already in flight.
+5. **Broken PC ↔ Phone pairing:** Server bound to `127.0.0.1` unless `LYRICSTAGE_LAN=1`, `getLanAddresses()` blindly picked `Ethernet` (`192.168.1.154`) before active `Wi-Fi` (`10.235.107.40`), and Windows Public Wi-Fi had no inbound firewall rule for port `4785`.
+
+## Design & Approaches
+- **Audio format:** Download native `.m4a` (AAC audio-only) on Android (`Music/LyricStage/` + app cache) to avoid bundling ~50 MB FFmpeg into the APK. On PC, run `yt-dlp` audio-only and convert to `.mp3` automatically when `ffmpeg` is discoverable on `PATH` (or `FFMPEG_PATH`), falling back cleanly to `.m4a`.
+- **No MP3s in Git (hard invariant):** Private GitHub repo (`DALI951/lyricstage-sync`) continues storing **JSON metadata, cues, cached translations/phonetics, insights, moods, playlists, tombstones, and optional AES-256-GCM vault only**. Audio binaries move strictly via direct PC ↔ Phone LAN sync (now including YouTube audio bidirectionally) or direct per-device download/attach.
+- **No DRM/encoding bypass:** Protected Suno tracks use user-uploaded MP3s transferred over LAN or attached directly on PC/Android (`Attach MP3` action).
+- **Caching & Sync Queue:** Treat any populated translation/phonetic track as cached unless `force: true` (normalize missing symbol-only lines), mark cached tracks visually, queue overlapping mutations via a `pendingResync` flag (~1.5s debounce, immediate ~300ms after AI generation), and flush pending sync on PC shutdown and Android pause.
+- **Pairing:** Enable LAN listening (`0.0.0.0:4785`) by default (keeping `requireLocalOnly` on admin endpoints + token auth on sync endpoints; opt-out via `LYRICSTAGE_LAN=0`), sort LAN IPs preferring active Wi-Fi with adapter labels, encode all candidate URLs in `lyricstage://pair` + inline QR code, add UDP LAN auto-discovery (port `4786`), ship a one-click `Allow Windows Firewall (LAN Sync).bat` helper, and add a firewall-proof **Encrypted Cloud Setup Code** (`ls-setup-v1`, AES-256-GCM + 6-digit PIN reusing `ls-vault-v1`) so Android can configure GitHub sync + Gemini key even when Wi-Fi blocks local ports.

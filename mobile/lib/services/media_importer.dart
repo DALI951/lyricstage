@@ -47,6 +47,12 @@ bool isValidAudioBytes(List<int> buf) {
   if (buf[0] == 0x66 && buf[1] == 0x4c && buf[2] == 0x61 && buf[3] == 0x43) {
     return true;
   }
+  // WebM / Matroska EBML
+  if (buf[0] == 0x1a && buf[1] == 0x45 && buf[2] == 0xdf && buf[3] == 0xa3) {
+    return true;
+  }
+  // ADTS AAC frame
+  if (buf[0] == 0xff && (buf[1] & 0xf6) == 0xf0) return true;
   return false;
 }
 
@@ -187,6 +193,87 @@ class MediaImporter {
       }
     }
     return null;
+  }
+
+  /// Ensures cover art / YouTube thumbnail photo is downloaded & cached locally,
+  /// even when Suno CDN audio returns HTTP 403.
+  static Future<File?> ensureCoverCached(
+    SongRecord song,
+    LibraryRepository repo,
+  ) async {
+    final existing = repo.getCoverFile(song);
+    if (existing != null) return existing;
+
+    final candidates = <String>[];
+    if (song.bestRemoteCover.startsWith('https://')) {
+      candidates.add(song.bestRemoteCover);
+    }
+    if (song.isYouTube && song.youtubeId.isNotEmpty) {
+      candidates.addAll([
+        'https://i.ytimg.com/vi/${song.youtubeId}/maxresdefault.jpg',
+        'https://i.ytimg.com/vi/${song.youtubeId}/hqdefault.jpg',
+      ]);
+    } else if (song.isSuno) {
+      final uuid = _uuidRe
+          .firstMatch(song.externalId.isNotEmpty ? song.externalId : song.sourceUrl)
+          ?.group(0)
+          ?.toLowerCase();
+      if (uuid != null) {
+        candidates.addAll([
+          'https://cdn2.suno.ai/image_large_$uuid.jpeg',
+          'https://cdn2.suno.ai/image_$uuid.jpeg',
+        ]);
+      }
+    }
+
+    for (final url in candidates.toSet()) {
+      try {
+        final res = await http
+            .get(Uri.parse(url), headers: _browserHeaders)
+            .timeout(const Duration(seconds: 12));
+        if (res.statusCode == 200 && res.bodyBytes.length > 1024) {
+          final ct = (res.headers['content-type'] ?? '').toLowerCase();
+          final ext = ct.contains('webp')
+              ? '.webp'
+              : ct.contains('png')
+                  ? '.png'
+                  : '.jpg';
+          await repo.saveLocalCoverBytes(song.id, res.bodyBytes, ext: ext);
+          final upd = repo.getById(song.id);
+          if (upd != null) return repo.getCoverFile(upd);
+        }
+      } catch (_) {
+        // try next mirror
+      }
+    }
+    return null;
+  }
+
+  /// Attaches a user-selected MP3/M4A/WAV/OGG/FLAC audio file to an existing song
+  /// (e.g. a Suno track whose direct CDN returns HTTP 403).
+  static Future<SongRecord> attachAudioFileToSong({
+    required SongRecord song,
+    required File file,
+    required String displayName,
+    required LibraryRepository repo,
+  }) async {
+    final extMatch =
+        RegExp(r'\.([a-z0-9]+)$', caseSensitive: false).firstMatch(displayName);
+    final ext = extMatch != null ? '.${extMatch.group(1)!.toLowerCase()}' : '.mp3';
+    final mime = LibraryRepository.mimeTypeForExt(ext);
+    final bytes = await file.readAsBytes();
+    if (bytes.length < 1024) {
+      throw Exception('Selected audio file appears to be empty.');
+    }
+    final saved = await repo.saveLocalAudioBytes(
+      song.id,
+      bytes,
+      ext: ext,
+      mime: mime,
+      audioSource: 'upload',
+      bumpUpdatedAt: true,
+    );
+    return saved ?? song;
   }
 
   /// Import Suno link right on Android: fetches metadata, downloads MP3 directly,
@@ -450,7 +537,8 @@ class MediaImporter {
     return suffix.isNotEmpty ? '$cleanBase [$suffix]$cleanExt' : '$cleanBase$cleanExt';
   }
 
-  /// Downloads audio-only stream from a YouTube video via `youtube_explode_dart`,
+  /// Downloads audio-only stream from a YouTube video via `youtube_explode_dart`
+  /// (trying multiple API clients with timeouts + temp-file validation),
   /// stores a cached copy for offline & screen-off background playback, AND exports
   /// a copy into the phone's public `Music/LyricStage/` folder via Android MediaStore.
   static Future<({File file, String ext, String mime, String musicDisplayPath})>
@@ -463,75 +551,199 @@ class MediaImporter {
     void Function(String msg)? onProgress,
   }) async {
     final yt = YoutubeExplode();
+    final clientStrategies = <List<YoutubeApiClient>?>[
+      null, // default youtube_explode_dart 3.x strategy
+      [YoutubeApiClient.ios],
+      [YoutubeApiClient.androidVr],
+      [YoutubeApiClient.mweb],
+    ];
     try {
-      onProgress?.call('Fetching YouTube audio stream…');
-      final manifest = await yt.videos.streamsClient.getManifest(videoId);
-      final audioStreams = manifest.audioOnly.toList();
-      if (audioStreams.isEmpty) {
-        throw Exception('No downloadable audio stream found for this video.');
+      StreamManifest? manifest;
+      AudioOnlyStreamInfo? chosen;
+      Object? lastErr;
+
+      for (var i = 0; i < clientStrategies.length; i++) {
+        final strategy = clientStrategies[i];
+        try {
+          onProgress?.call(
+            i == 0
+                ? 'Fetching YouTube audio stream…'
+                : 'Trying alternate YouTube stream (${i + 1}/${clientStrategies.length})…',
+          );
+          manifest = strategy == null
+              ? await yt.videos.streamsClient
+                  .getManifest(videoId)
+                  .timeout(const Duration(seconds: 20))
+              : await yt.videos.streamsClient
+                  .getManifest(videoId, ytClients: strategy)
+                  .timeout(const Duration(seconds: 20));
+          final audioStreams = manifest.audioOnly.toList();
+          if (audioStreams.isEmpty) continue;
+
+          // Prefer MP4/M4A audio stream for universal Android MediaStore + just_audio compatibility
+          final mp4Streams = audioStreams
+              .where((s) => s.container.name.toLowerCase() == 'mp4')
+              .toList()
+            ..sort((a, b) =>
+                b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
+          chosen = mp4Streams.isNotEmpty
+              ? mp4Streams.first
+              : (audioStreams
+                    ..sort((a, b) => b.bitrate.bitsPerSecond
+                        .compareTo(a.bitrate.bitsPerSecond)))
+                  .first;
+          break;
+        } catch (e) {
+          lastErr = e;
+        }
       }
-      // Prefer MP4/M4A audio stream for best Android MediaStore + just_audio compatibility
-      final mp4Streams = audioStreams
-          .where((s) => s.container.name.toLowerCase() == 'mp4')
-          .toList()
-        ..sort((a, b) => b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond));
-      final chosen = mp4Streams.isNotEmpty
-          ? mp4Streams.first
-          : (audioStreams
-                ..sort((a, b) =>
-                    b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond)))
-              .first;
+
+      if (chosen == null) {
+        throw Exception(
+          'Could not fetch downloadable YouTube audio${lastErr != null ? ' ($lastErr)' : ''}. '
+          'Pair with PC on Wi-Fi to sync audio automatically.',
+        );
+      }
 
       final isMp4 = chosen.container.name.toLowerCase() == 'mp4';
       final ext = isMp4 ? '.m4a' : '.${chosen.container.name.toLowerCase()}';
-      final mime = isMp4 ? 'audio/mp4' : 'audio/webm';
+      final mime = LibraryRepository.mimeTypeForExt(ext);
       final totalBytes = chosen.size.totalBytes;
 
       final dir = await repo.ensureSongMediaDir(songId);
+      final tmpFile = File('${dir.path}/audio_dl_${DateTime.now().millisecondsSinceEpoch}$ext');
       final destFile = File('${dir.path}/audio$ext');
-      final sink = destFile.openWrite();
+      final headBytes = <int>[];
       var downloaded = 0;
-      try {
-        final stream = yt.videos.streamsClient.get(chosen);
-        await for (final chunk in stream) {
-          sink.add(chunk);
-          downloaded += chunk.length;
-          if (totalBytes > 0) {
-            final pct = ((downloaded / totalBytes) * 100).clamp(0, 100).round();
-            onProgress?.call('Downloading audio… $pct%');
+
+      Future<void> streamViaExplode() async {
+        final sink = tmpFile.openWrite();
+        try {
+          final stream = yt.videos.streamsClient.get(chosen!);
+          await for (final chunk in stream.timeout(const Duration(seconds: 25))) {
+            sink.add(chunk);
+            if (headBytes.length < 16) {
+              headBytes.addAll(chunk.take(16 - headBytes.length));
+            }
+            downloaded += chunk.length;
+            if (totalBytes > 0) {
+              final pct = ((downloaded / totalBytes) * 100).clamp(0, 100).round();
+              onProgress?.call('Downloading audio… $pct%');
+            }
           }
+          await sink.flush();
+        } finally {
+          await sink.close();
         }
-        await sink.flush();
-      } finally {
-        await sink.close();
       }
 
-      if (!await destFile.exists() || await destFile.length() < 4096) {
-        throw Exception('Downloaded audio file was empty.');
+      Future<void> streamViaChunkedHttp() async {
+        headBytes.clear();
+        downloaded = 0;
+        if (await tmpFile.exists()) await tmpFile.delete();
+        final client = http.Client();
+        final sink = tmpFile.openWrite();
+        try {
+          const chunkSize = 512 * 1024;
+          var offset = 0;
+          final target = totalBytes > 0 ? totalBytes : (128 * 1024 * 1024);
+          while (offset < target) {
+            final end = (offset + chunkSize - 1).clamp(0, target - 1);
+            final req = http.Request('GET', chosen!.url)
+              ..headers.addAll(_browserHeaders)
+              ..headers['Range'] = 'bytes=$offset-$end';
+            final res = await client.send(req).timeout(const Duration(seconds: 20));
+            if (res.statusCode != 200 && res.statusCode != 206) {
+              throw Exception('YouTube audio HTTP ${res.statusCode}');
+            }
+            final data =
+                await res.stream.toBytes().timeout(const Duration(seconds: 25));
+            if (data.isEmpty) break;
+            sink.add(data);
+            if (headBytes.length < 16) {
+              headBytes.addAll(data.take(16 - headBytes.length));
+            }
+            downloaded += data.length;
+            offset += data.length;
+            if (totalBytes > 0) {
+              final pct = ((downloaded / totalBytes) * 100).clamp(0, 100).round();
+              onProgress?.call('Downloading audio… $pct%');
+            }
+            if (res.statusCode == 200 || data.length < chunkSize) break;
+          }
+          await sink.flush();
+        } finally {
+          await sink.close();
+          client.close();
+        }
+      }
+
+      try {
+        try {
+          await streamViaExplode();
+        } catch (_) {
+          onProgress?.call('Retrying audio download…');
+          await streamViaChunkedHttp();
+        }
+
+        if (!await tmpFile.exists() || await tmpFile.length() < 4096) {
+          throw Exception('Downloaded audio file was empty.');
+        }
+        if (headBytes.length >= 12 && !isValidAudioBytes(headBytes)) {
+          throw Exception('Downloaded stream was not valid audio.');
+        }
+
+        // Remove older audio.* files with a different extension once validated
+        await for (final ent in dir.list()) {
+          if (ent is File) {
+            final base = ent.uri.pathSegments.last;
+            if (RegExp(r'^audio\.[a-z0-9]+$', caseSensitive: false).hasMatch(base) &&
+                base != 'audio$ext') {
+              try {
+                await ent.delete();
+              } catch (_) {}
+            }
+          }
+        }
+        if (await destFile.exists()) await destFile.delete();
+        await tmpFile.rename(destFile.path);
+      } catch (e) {
+        if (await tmpFile.exists()) {
+          try {
+            await tmpFile.delete();
+          } catch (_) {}
+        }
+        rethrow;
       }
 
       onProgress?.call('Saving copy to Music/LyricStage/…');
       final pubName = _safeMusicFilename(title, videoId, ext);
-      final pubSaved = await PhoneMediaBridge.saveToPublicMusicFolder(
-        sourcePath: destFile.path,
-        fileName: pubName,
-        mimeType: mime,
-        title: title,
-        artist: artist,
-        subFolder: 'LyricStage',
-      );
-      if (pubSaved != null) {
-        final fLen = await destFile.length();
-        await PhoneMediaBridge.markImportedKeys([
-          'music/lyricstage/${pubSaved.fileName.toLowerCase()}::$fLen',
-        ]);
+      String displayPath = 'App Cache/audio$ext';
+      try {
+        final pubSaved = await PhoneMediaBridge.saveToPublicMusicFolder(
+          sourcePath: destFile.path,
+          fileName: pubName,
+          mimeType: mime,
+          title: title,
+          artist: artist,
+          subFolder: 'LyricStage',
+        );
+        if (pubSaved != null) {
+          displayPath = pubSaved.displayPath;
+          final fLen = await destFile.length();
+          await PhoneMediaBridge.markImportedKeys([
+            'music/lyricstage/${pubSaved.fileName.toLowerCase()}::$fLen',
+          ]);
+        }
+      } catch (_) {
+        // Keep internal offline cache even if MediaStore export is denied
       }
 
       return (
         file: destFile,
         ext: ext,
         mime: mime,
-        musicDisplayPath: pubSaved?.displayPath ?? 'Music/LyricStage/$pubName',
+        musicDisplayPath: displayPath,
       );
     } finally {
       yt.close();
@@ -597,21 +809,24 @@ class MediaImporter {
     if (!song.isYouTube) {
       throw Exception('Not a YouTube track.');
     }
+    await ensureCoverCached(song, repo);
+    final freshSong = repo.getById(song.id) ?? song;
     final dl = await _downloadYouTubeAudioFiles(
-      videoId: song.youtubeId,
-      songId: song.id,
-      title: song.title,
-      artist: song.artist,
+      videoId: freshSong.youtubeId,
+      songId: freshSong.id,
+      title: freshSong.title,
+      artist: freshSong.artist,
       repo: repo,
       onProgress: onProgress,
     );
     var updated = (await repo.upsertSong(
-      song.copyWith(
+      freshSong.copyWith(
         localAudioFile: 'audio${dl.ext}',
         audioMime: dl.mime,
         audioSource: 'yt-download',
       ),
-      triggerSync: false,
+      triggerSync: true,
+      urgentSync: true,
     ));
 
     // Fetch real subtitles first if song has none yet
@@ -661,7 +876,7 @@ class MediaImporter {
     required String url,
     required LibraryRepository repo,
     bool skipCaptions = false,
-    bool downloadAudioToMusic = false,
+    bool downloadAudioToMusic = true,
     String apiKey = '',
     String model = 'gemini-3.5-flash-lite',
     bool autoSyncIfNoCaptions = true,
@@ -743,18 +958,15 @@ class MediaImporter {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
     );
-    song = await repo.upsertSong(song, triggerSync: !downloadAudioToMusic);
+    song = await repo.upsertSong(
+      song,
+      triggerSync: !downloadAudioToMusic,
+      urgentSync: true,
+    );
 
-    // Cache thumbnail locally for lock-screen notification artwork
-    try {
-      final tr = await http
-          .get(Uri.parse(thumbUrl), headers: _browserHeaders)
-          .timeout(const Duration(seconds: 10));
-      if (tr.statusCode == 200 && tr.bodyBytes.isNotEmpty) {
-        await repo.saveLocalCoverBytes(song.id, tr.bodyBytes, ext: '.jpg');
-        song = repo.getById(song.id) ?? song;
-      }
-    } catch (_) {}
+    // Cache video cover photo locally (offline cover & lock-screen notification artwork)
+    await ensureCoverCached(song, repo);
+    song = repo.getById(song.id) ?? song;
 
     if (downloadAudioToMusic) {
       final res = await downloadAudioForExistingYouTubeSong(

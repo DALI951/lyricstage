@@ -23,7 +23,7 @@ import {
 import { api } from './lib/api.js';
 import { AudioReactiveEngine, EQ_PRESETS } from './lib/audio-engine.js';
 import { buildEffectiveMood, extractCoverColors } from './lib/color-extract.js';
-import { findActiveCueIndex, resolveTrackText } from './lib/karaoke.js';
+import { findActiveCueIndex, isTrackCached, resolveTrackText } from './lib/karaoke.js';
 import MoodStageCanvas from './components/MoodStageCanvas.jsx';
 import KaraokeStage from './components/KaraokeStage.jsx';
 import YouTubePlayer from './components/YouTubePlayer.jsx';
@@ -242,8 +242,12 @@ export default function App() {
         if (activeSong?.id !== id) {
           setActiveSong(curPlaying);
         }
-        const isYt = curPlaying.source === 'youtube' && Boolean(curPlaying.youtubeId);
-        const hasAudio = !isYt && Boolean(curPlaying.audioUrl);
+        const isYt = false;
+        const hasAudio = Boolean(curPlaying.audioUrl);
+        if (!hasAudio && curPlaying.source === 'youtube' && curPlaying.youtubeId) {
+          downloadYtAudioRef.current?.(curPlaying, { autoPlay: true, startSec: safeStart });
+          return;
+        }
         if (safeStart > 0) {
           setCurrentSec(safeStart);
           if (hasAudio && audioRef.current) audioRef.current.currentTime = safeStart;
@@ -504,25 +508,21 @@ export default function App() {
     reactiveRef.current.setReverbMix(reverbMix);
   }, [reverbMix]);
 
-  // Playback source flags (driven strictly by deckSong so browsing never interrupts audio/YouTube)
-  const isPlayingYouTube = deckSong?.source === 'youtube' && Boolean(deckSong?.youtubeId);
-  const hasPlayingHtmlAudio = !isPlayingYouTube && Boolean(deckSong?.audioUrl);
-  const isPlayingBpmOnly = Boolean(deckSong) && !isPlayingYouTube && !hasPlayingHtmlAudio;
+  // Playback source flags (YouTube uses downloaded audio-only + cover photo through <audio> & DSP!)
+  const isPlayingYouTube = false;
+  const hasPlayingHtmlAudio = Boolean(deckSong?.audioUrl);
+  const isPlayingBpmOnly = Boolean(deckSong) && !hasPlayingHtmlAudio;
 
   // Viewed stage source flags (for KaraokeStage & drag-drop)
-  const isViewedYouTube = activeSong?.source === 'youtube' && Boolean(activeSong?.youtubeId);
-  const hasViewedHtmlAudio = !isViewedYouTube && Boolean(activeSong?.audioUrl);
+  const isViewedYouTube = false;
+  const hasViewedHtmlAudio = Boolean(activeSong?.audioUrl);
 
   // Fulfill explicit playSongById() auto-start once deckSong has committed to DOM
   useEffect(() => {
     const req = pendingAutoPlayRef.current;
     if (!req || !deckSong || req.songId !== deckSong.id) return;
 
-    if (isPlayingYouTube) {
-      pendingAutoPlayRef.current = null;
-      if (req.startSec > 0) ytRef.current?.seekTo?.(req.startSec);
-      ytRef.current?.play?.();
-    } else if (hasPlayingHtmlAudio && audioRef.current) {
+    if (hasPlayingHtmlAudio && audioRef.current) {
       const el = audioRef.current;
       if (el.readyState >= 2) {
         pendingAutoPlayRef.current = null;
@@ -532,14 +532,23 @@ export default function App() {
         el.play().catch((err) => showToast(err.message, 'error'));
       }
       // Otherwise handled inside <audio onCanPlay /> when the new src finishes loading
+    } else if (deckSong.source === 'youtube' && deckSong.youtubeId) {
+      pendingAutoPlayRef.current = null;
+      downloadYtAudioRef.current?.(deckSong, { autoPlay: true, startSec: req.startSec || 0 });
     } else if (isPlayingBpmOnly) {
       pendingAutoPlayRef.current = null;
       bpmClockRef.current = { lastPerf: performance.now(), sec: req.startSec || 0 };
       setCurrentSec(req.startSec || 0);
       setIsPlaying(true);
-      showToast('Lyric timer only (no audio file attached) — attach or drop an MP3/WAV to hear sound.', 'info', 4200);
+      showToast(
+        deckSong.source === 'suno'
+          ? 'No MP3 attached yet for this Suno track (Suno CDN blocks direct download) — attach your MP3 file to hear sound.'
+          : 'Lyric timer only (no audio file attached) — attach or drop an MP3/WAV to hear sound.',
+        'info',
+        4600
+      );
     }
-  }, [deckSong?.id, isPlayingYouTube, hasPlayingHtmlAudio, isPlayingBpmOnly, showToast]);
+  }, [deckSong, deckSong?.id, hasPlayingHtmlAudio, isPlayingBpmOnly, showToast]);
 
   // Compute lyric clock in ms for the playing deck (incorporating its live sync offset!)
   const deckNowMs = Math.max(0, currentSec * 1000 - (deckSong?.syncOffsetMs || 0));
@@ -738,6 +747,8 @@ export default function App() {
     } else if (isPlayingYouTube && ytRef.current) {
       if (isPlaying) ytRef.current.pause();
       else ytRef.current.play();
+    } else if (!hasPlayingHtmlAudio && deckSong.source === 'youtube' && deckSong.youtubeId) {
+      downloadYtAudioRef.current?.(deckSong, { autoPlay: true, startSec: currentSec });
     } else if (isPlayingBpmOnly) {
       const starting = !isPlaying;
       if (starting && currentSec >= (durationSec || deckSong.durationSec || 0) - 0.3) {
@@ -1023,6 +1034,42 @@ export default function App() {
     [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
+  const downloadYtAudioRef = useRef(null);
+
+  const downloadYtAudio = useCallback(
+    async (targetSong = activeSong, { autoPlay = false, startSec = 0, force = false } = {}) => {
+      if (!targetSong || targetSong.source !== 'youtube' || !targetSong.youtubeId) return;
+      if (busyAction === 'yt-download') return;
+      setBusyAction('yt-download');
+      showToast(`Downloading audio & cover for “${targetSong.title}”…`, 'info', 0);
+      try {
+        const res = await api.downloadSongAudio(targetSong.id, force);
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          await refreshLibrary();
+          const fmt = (res.audioFormat || 'audio').toUpperCase();
+          showToast(
+            res.fromCache
+              ? `Audio ready (${fmt})!`
+              : `Saved ${fmt} audio & cover for “${res.song.title}” — offline playback ready!`,
+            'good',
+            3200
+          );
+          if (autoPlay && res.song.audioUrl) {
+            pendingAutoPlayRef.current = { songId: res.song.id, startSec };
+            setPlayingSong(res.song);
+          }
+        }
+      } catch (err) {
+        showToast(err?.message || 'Could not download YouTube audio.', 'error', 5500);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [activeSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
+  );
+  downloadYtAudioRef.current = downloadYtAudio;
+
   const ensureTrack = useCallback(
     async (trackKey, { targetSong = activeSong, force = false, setAs = 'primary' } = {}) => {
       if (!targetSong) return;
@@ -1032,9 +1079,8 @@ export default function App() {
         return;
       }
 
-      const cached = targetSong.tracks?.[trackKey];
       const cuesLen = targetSong.cues?.length || 0;
-      if (!force && cached && cuesLen > 0 && Object.keys(cached).length >= cuesLen) {
+      if (!force && cuesLen > 0 && isTrackCached(targetSong, trackKey)) {
         if (setAs === 'primary') setPrimaryTrack(trackKey);
         else setSecondaryTrack(trackKey);
         return;
@@ -1064,7 +1110,7 @@ export default function App() {
       setBusyAction(trackKey);
       showToast(`Generating ${friendly}…`, 'info', 0);
       try {
-        const { song: updated } = await api.transformSong(targetSong.id, {
+        const { song: updated, fromCache } = await api.transformSong(targetSong.id, {
           mode,
           targetLang,
           force,
@@ -1073,7 +1119,13 @@ export default function App() {
         if (setAs === 'primary') setPrimaryTrack(trackKey);
         else setSecondaryTrack(trackKey);
         await refreshLibrary();
-        showToast(`${friendly[0].toUpperCase() + friendly.slice(1)} ready!`, 'good', 2800);
+        showToast(
+          fromCache
+            ? `Loaded saved ${friendly}!`
+            : `${friendly[0].toUpperCase() + friendly.slice(1)} saved & syncing to GitHub!`,
+          'good',
+          2800
+        );
       } catch (err) {
         showToast(err.message || `Could not build ${friendly}.`, 'error', 5000);
       } finally {
@@ -1741,24 +1793,24 @@ export default function App() {
                 className={`seg-btn ${primaryTrack === 'english' ? 'active' : ''}`}
                 onClick={() => ensureTrack('english')}
                 disabled={busyAction === 'english'}
-                title="English meaning translation (2)"
+                title={isTrackCached(activeSong, 'english') ? 'English translation (saved — click to view) (2)' : 'Generate English translation (2)'}
               >
                 {busyAction === 'english' && <Loader2 size={12} className="spin" />}
-                <span>English</span>
+                <span>English{isTrackCached(activeSong, 'english') ? ' · ✓' : ''}</span>
               </button>
               <button
                 type="button"
                 className={`seg-btn ${primaryTrack === 'phonetic' ? 'active' : ''}`}
                 onClick={() => ensureTrack('phonetic')}
                 disabled={busyAction === 'phonetic'}
-                title="Phonetic English — spelled how the song sounds in any language! (3)"
+                title={isTrackCached(activeSong, 'phonetic') ? 'Phonetic English (saved — click to view) (3)' : 'Phonetic English — spelled how the song sounds in any language! (3)'}
               >
                 {busyAction === 'phonetic' ? (
                   <Loader2 size={12} className="spin" />
                 ) : (
                   <Languages size={13} />
                 )}
-                <span>Sounds Like</span>
+                <span>Sounds Like{isTrackCached(activeSong, 'phonetic') ? ' · ✓' : ''}</span>
               </button>
 
               <div className="popover-anchor">
@@ -1957,6 +2009,7 @@ export default function App() {
               onPlayThisSong={() => playSongById(activeSong.id)}
               onSeekMs={handleStageSeekMs}
               onRunAiSync={() => runAiSync(activeSong)}
+              onDownloadYtAudio={() => downloadYtAudio(activeSong)}
               onAttachAudio={openQuickAudioPicker}
               onOpenEdit={() => setEditOpen(true)}
               onOpenMood={() => setMoodOpen(true)}
