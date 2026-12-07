@@ -26,6 +26,11 @@ export const api = {
   health: () => requestJson('/api/health'),
   checkUpdate: (force = false) =>
     requestJson(`/api/update/check${force ? '?force=1' : ''}`),
+  installUpdate: (force = false) =>
+    requestJson('/api/update/install', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
   networkInfo: () => requestJson('/api/network-info'),
 
   getSettings: () => requestJson('/api/settings'),
@@ -135,6 +140,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ force }),
     }),
+  audioDownloadUrl: (id) =>
+    `/api/songs/${encodeURIComponent(id)}/audio/download`,
+  saveSongToMusicFolder: (id) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/audio/save-music`, {
+      method: 'POST',
+    }),
+  getMusicFolderStatus: () => requestJson('/api/music-folder/status'),
+  scanMusicFolder: () =>
+    requestJson('/api/music-folder/scan', { method: 'POST' }),
+  exportAllToMusicFolder: () =>
+    requestJson('/api/music-folder/export-all', { method: 'POST' }),
+  openMusicFolder: () =>
+    requestJson('/api/music-folder/open', { method: 'POST' }),
   hydrateMedia: () =>
     requestJson('/api/songs/hydrate-media', { method: 'POST' }),
 
@@ -204,6 +222,13 @@ export const api = {
   setupCloudSync: (payload) =>
     requestJson('/api/sync/cloud/setup', { method: 'POST', body: JSON.stringify(payload) }),
   syncCloudNow: () => requestJson('/api/sync/cloud/now', { method: 'POST' }),
+  setupCloudDb: (payload) =>
+    requestJson('/api/sync/db/setup', { method: 'POST', body: JSON.stringify(payload) }),
+  syncCloudDbNow: () => requestJson('/api/sync/db/now', { method: 'POST' }),
+  setupDriveBackup: (payload) =>
+    requestJson('/api/sync/drive/setup', { method: 'POST', body: JSON.stringify(payload) }),
+  syncDriveBackupNow: () => requestJson('/api/sync/drive/now', { method: 'POST' }),
+  syncAllNow: () => requestJson('/api/sync/all', { method: 'POST' }),
   pushEncryptedKeyVault: (passphrase) =>
     requestJson('/api/sync/cloud/encrypt-key', { method: 'POST', body: JSON.stringify({ passphrase }) }),
   pullEncryptedKeyVault: (passphrase) =>

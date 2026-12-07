@@ -4,8 +4,11 @@ import {
   ClipboardPaste,
   Cloud,
   Copy,
+  Database,
   Download,
   ExternalLink,
+  FolderOpen,
+  HardDrive,
   KeyRound,
   Loader2,
   Lock,
@@ -33,6 +36,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
   const [checkingUpd, setCheckingUpd] = useState(false);
+  const [installingUpd, setInstallingUpd] = useState(false);
   const [netInfo, setNetInfo] = useState(null);
   const [syncInfo, setSyncInfo] = useState(null);
   const [pairing, setPairing] = useState(null);
@@ -42,6 +46,16 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [setupResult, setSetupResult] = useState(null);
   const [setupBusy, setSetupBusy] = useState(false);
   const [hydrateBusy, setHydrateBusy] = useState(false);
+  const [musicBusy, setMusicBusy] = useState(false);
+  const [musicFolderDir, setMusicFolderDir] = useState(settings?.musicFolderDir || '');
+  const [autoMirrorMusic, setAutoMirrorMusic] = useState(settings?.autoMirrorMusicFolder !== false);
+  const [cloudDbUrl, setCloudDbUrl] = useState(settings?.cloudDbUrl || 'https://modali.powerpme.com/lyricstage/api.php');
+  const [cloudDbToken, setCloudDbToken] = useState('');
+  const [cloudDbBusy, setCloudDbBusy] = useState(false);
+  const [driveDir, setDriveDir] = useState(settings?.driveBackupDir || '');
+  const [driveUrl, setDriveUrl] = useState(settings?.driveBackupUrl || '');
+  const [driveToken, setDriveToken] = useState('');
+  const [driveBusy, setDriveBusy] = useState(false);
   const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || 'DALI951/lyricstage-sync');
   const [cloudToken, setCloudToken] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
@@ -61,6 +75,13 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setReducedMotion(Boolean(settings.reducedMotion));
       setCloudRepo(settings.cloudSyncRepo || 'DALI951/lyricstage-sync');
       setCloudToken('');
+      setMusicFolderDir(settings.musicFolderDir || '');
+      setAutoMirrorMusic(settings.autoMirrorMusicFolder !== false);
+      setCloudDbUrl(settings.cloudDbUrl || 'https://modali.powerpme.com/lyricstage/api.php');
+      setCloudDbToken('');
+      setDriveDir(settings.driveBackupDir || '');
+      setDriveUrl(settings.driveBackupUrl || '');
+      setDriveToken('');
       setStatus(null);
       api.networkInfo().then((ni) => {
         setNetInfo(ni);
@@ -101,6 +122,8 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
         fontScale,
         useCoverPalette,
         reducedMotion,
+        musicFolderDir: musicFolderDir.trim(),
+        autoMirrorMusicFolder: autoMirrorMusic,
       };
       if (apiKeyInput.trim()) {
         patch.apiKey = apiKeyInput.trim();
@@ -170,7 +193,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setStatus({
         ok: info.ok !== false,
         message: info.hasUpdate
-          ? `Update available: ${info.latestTag} (installed v${info.currentVersion})`
+          ? `Update available: ${info.latestTag} (${info.assetName || 'Windows portable ZIP'}, installed v${info.currentVersion})`
           : info.ok === false
             ? info.error || 'Could not check GitHub Releases.'
             : `LyricStage is up to date (${info.latestTag}).`,
@@ -179,6 +202,160 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setStatus({ ok: false, message: err?.message || 'Update check failed.' });
     } finally {
       setCheckingUpd(false);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    setInstallingUpd(true);
+    setStatus({ ok: true, message: 'Downloading & verifying Windows update package (your data/ folder stays untouched)…' });
+    try {
+      const res = await api.installUpdate(false);
+      if (res.alreadyLatest) {
+        setStatus({ ok: true, message: res.message });
+        return;
+      }
+      setStatus({
+        ok: true,
+        message: `${res.message}${res.verifiedSha256 ? ' (SHA-256 verified ✓)' : ''}`,
+      });
+      if (res.restarting) {
+        setTimeout(() => {
+          const poll = setInterval(async () => {
+            try {
+              const h = await api.health();
+              if (h?.ok) {
+                clearInterval(poll);
+                window.location.reload();
+              }
+            } catch {}
+          }, 1200);
+        }, 2500);
+      }
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not install update.' });
+    } finally {
+      setInstallingUpd(false);
+    }
+  };
+
+  const handleSaveCloudDb = async (enable = true) => {
+    setCloudDbBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.setupCloudDb({
+        enabled: enable,
+        url: cloudDbUrl.trim(),
+        token: cloudDbToken.trim() || '__KEEP__',
+      });
+      if (res.settings) onSaved(res.settings);
+      setCloudDbToken('');
+      if (res.sync?.ok && typeof onLibraryRestored === 'function') onLibraryRestored();
+      setStatus({
+        ok: Boolean(res.ok),
+        message: enable
+          ? res.ok
+            ? `Cloud DB connected: ${res.sync?.status || 'Synced!'}`
+            : res.error || 'Cloud DB sync failed.'
+          : 'Cloud DB sync paused.',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not connect to Cloud DB.' });
+    } finally {
+      setCloudDbBusy(false);
+    }
+  };
+
+  const handleSyncCloudDbNow = async () => {
+    setCloudDbBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.syncCloudDbNow();
+      if (res.settings) onSaved(res.settings);
+      if (res.songs) onLibraryRestored?.({ songs: res.songs, playlists: res.playlists });
+      setStatus({ ok: Boolean(res.ok), message: res.ok ? res.status : res.error || 'Cloud DB sync failed.' });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Cloud DB sync failed.' });
+    } finally {
+      setCloudDbBusy(false);
+    }
+  };
+
+  const handleSaveDriveBackup = async (enable = true) => {
+    setDriveBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.setupDriveBackup({
+        enabled: enable,
+        dir: driveDir.trim(),
+        url: driveUrl.trim(),
+        token: driveToken.trim() || '__KEEP__',
+      });
+      if (res.settings) onSaved(res.settings);
+      setDriveToken('');
+      if (res.songs) onLibraryRestored?.({ songs: res.songs });
+      setStatus({
+        ok: Boolean(res.ok),
+        message: enable
+          ? res.ok
+            ? `Google Drive backup active: ${res.sync?.status || 'OK'}`
+            : res.error || 'Google Drive backup failed.'
+          : 'Google Drive backup paused.',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not configure Google Drive backup.' });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleSyncDriveNow = async () => {
+    setDriveBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.syncDriveBackupNow();
+      if (res.settings) onSaved(res.settings);
+      if (res.songs) onLibraryRestored?.({ songs: res.songs, playlists: res.playlists });
+      setStatus({ ok: Boolean(res.ok), message: res.ok ? res.status : res.error || 'Drive sync failed.' });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Drive sync failed.' });
+    } finally {
+      setDriveBusy(false);
+    }
+  };
+
+  const handleScanMusicFolder = async () => {
+    setMusicBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.scanMusicFolder();
+      if (res.songs) onLibraryRestored?.({ songs: res.songs });
+      setStatus({
+        ok: true,
+        message: res.linked > 0
+          ? `Linked ${res.linked} MP3 file(s) from ${res.musicFolderDir} (or Music\\)!`
+          : `Scanned ${res.fileCount} file(s) in Music — no missing tracks needed linking.`,
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Music folder scan failed.' });
+    } finally {
+      setMusicBusy(false);
+    }
+  };
+
+  const handleExportAllMusic = async () => {
+    setMusicBusy(true);
+    setStatus({ ok: true, message: 'Converting tracks to MP3 (if needed) & copying to Music\\LyricStage…' });
+    try {
+      const res = await api.exportAllToMusicFolder();
+      if (res.songs) onLibraryRestored?.({ songs: res.songs });
+      setStatus({
+        ok: true,
+        message: `Exported ${res.exported} track(s) to ${res.dir}${res.converted > 0 ? ` (${res.converted} converted to MP3)` : ''}!`,
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Export failed.' });
+    } finally {
+      setMusicBusy(false);
     }
   };
 
@@ -329,8 +506,8 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div>
-            <h2>Settings · LyricStage v2.2</h2>
-            <p className="modal-sub">BYOK Gemini engine, phone &amp; private cloud sync, extension &amp; updates</p>
+            <h2>Settings · LyricStage v2.3</h2>
+            <p className="modal-sub">BYOK Gemini engine, Cloud DB MP3 storage, Google Drive backup, Music folder &amp; updates</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={18} />
@@ -507,27 +684,247 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
 
             <div className="settings-mini-box">
               <div className="shortcuts-title">GitHub Releases Updater</div>
-              <div className="key-actions-row">
+              <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
                 <button
                   type="button"
                   className="btn-ghost btn-xs"
-                  disabled={checkingUpd}
+                  disabled={checkingUpd || installingUpd}
                   onClick={handleCheckUpdate}
                 >
                   <RefreshCw size={12} className={checkingUpd ? 'spin' : ''} />
                   Check Updates
                 </button>
+                {updateInfo?.hasUpdate && updateInfo?.canSelfInstall && (
+                  <button
+                    type="button"
+                    className="btn-accent btn-xs"
+                    disabled={installingUpd}
+                    onClick={handleInstallUpdate}
+                  >
+                    {installingUpd ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                    {installingUpd ? 'Installing…' : `Install ${updateInfo.latestTag}`}
+                  </button>
+                )}
                 {updateInfo?.hasUpdate && (
                   <a
                     href={updateInfo.downloadUrl || updateInfo.releaseUrl}
                     target="_blank"
                     rel="noreferrer"
-                    className="btn-accent btn-xs"
+                    className={updateInfo?.canSelfInstall ? 'btn-ghost btn-xs' : 'btn-accent btn-xs'}
+                    title={updateInfo.assetName || 'Download Windows portable ZIP'}
                   >
-                    Get {updateInfo.latestTag} <ExternalLink size={11} />
+                    ZIP {updateInfo.latestTag} <ExternalLink size={11} />
                   </a>
                 )}
               </div>
+              {updateInfo?.assetName && (
+                <p className="studio-hint" style={{ margin: '6px 0 0', fontSize: 11 }}>
+                  Package: <code>{updateInfo.assetName}</code>
+                  {updateInfo.isGitDevRepo ? ' · Dev Git repo (use git pull)' : ' · Preserves data/'}
+                </p>
+              )}
+            </div>
+          </div>
+
+          {/* Music Folder Auto-Save & Reader */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <FolderOpen size={12} />
+                Music Folder (Downloaded MP3s)
+              </span>
+              {syncInfo?.musicFolder?.ffmpegAvailable && (
+                <span className="key-badge">FFmpeg MP3 Ready</span>
+              )}
+            </div>
+            <p className="studio-hint" style={{ margin: '0 0 8px' }}>
+              All downloaded &amp; synced songs are converted to <code>.mp3</code> and saved into{' '}
+              <code>{settings?.resolvedMusicFolderDir || 'Music\\LyricStage'}</code>. Also reads matching MP3s you drop into <code>Music\</code>!
+            </p>
+            <div className="key-input-row" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={musicFolderDir}
+                onChange={(e) => setMusicFolderDir(e.target.value)}
+                placeholder={settings?.resolvedMusicFolderDir || 'Default: ~/Music/LyricStage'}
+              />
+              <label className="checkbox-label" style={{ whiteSpace: 'nowrap', fontSize: 12 }}>
+                <input
+                  type="checkbox"
+                  checked={autoMirrorMusic}
+                  onChange={(e) => setAutoMirrorMusic(e.target.checked)}
+                />
+                <span>Auto-save</span>
+              </label>
+            </div>
+            <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <button type="button" className="btn-accent btn-xs" disabled={musicBusy} onClick={handleExportAllMusic}>
+                {musicBusy ? <Loader2 size={12} className="spin" /> : <Download size={12} />}
+                Save All as MP3
+              </button>
+              <button type="button" className="btn-ghost btn-xs" disabled={musicBusy} onClick={handleScanMusicFolder}>
+                <RefreshCw size={12} className={musicBusy ? 'spin' : ''} />
+                Read / Link MP3s from Music
+              </button>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => api.openMusicFolder().catch(() => {})}
+              >
+                <FolderOpen size={12} />
+                Open Folder
+              </button>
+            </div>
+          </div>
+
+          {/* Primary Cloud Database & MP3 Storage (MySQL + Media API) */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <Database size={12} />
+                Primary Cloud Database &amp; MP3 Storage (Songs + Lyrics + MP3s)
+              </span>
+              {settings?.cloudDbEnabled && settings?.hasCloudDbToken && (
+                <span className="key-badge">Connected</span>
+              )}
+            </div>
+            <p className="studio-hint" style={{ margin: '0 0 8px' }}>
+              Stores every song, synced lyric track, cover art, playlist, and full <strong>.mp3</strong> file on your private MySQL + PHP server so PC &amp; Android stay synced anywhere (even off Wi-Fi). Automatically shared with your phone on pair / Setup Code!
+            </p>
+            <div className="field-row-2" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={cloudDbUrl}
+                onChange={(e) => setCloudDbUrl(e.target.value)}
+                placeholder="https://modali.powerpme.com/lyricstage/api.php"
+              />
+              <input
+                type="password"
+                value={cloudDbToken}
+                onChange={(e) => setCloudDbToken(e.target.value)}
+                placeholder={
+                  settings?.hasCloudDbToken
+                    ? `Saved (${settings.cloudDbTokenMasked}) — leave blank to keep`
+                    : 'API Bearer Token (lsdb_...)'
+                }
+                autoComplete="off"
+              />
+            </div>
+            <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-accent btn-xs"
+                disabled={cloudDbBusy || !cloudDbUrl.trim()}
+                onClick={() => handleSaveCloudDb(true)}
+              >
+                {cloudDbBusy ? <Loader2 size={12} className="spin" /> : <Database size={12} />}
+                Connect &amp; Sync MP3s
+              </button>
+              {settings?.cloudDbEnabled && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={cloudDbBusy}
+                    onClick={handleSyncCloudDbNow}
+                  >
+                    <RefreshCw size={12} className={cloudDbBusy ? 'spin' : ''} />
+                    Sync Now
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={cloudDbBusy}
+                    onClick={() => handleSaveCloudDb(false)}
+                  >
+                    Pause
+                  </button>
+                </>
+              )}
+              {settings?.cloudDbLastStatus && (
+                <span className="studio-hint" style={{ margin: 0, marginLeft: 'auto' }}>
+                  {settings.cloudDbLastStatus}
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Backup Plan: Google Drive Folder / Apps Script Web App */}
+          <div className="settings-mini-box">
+            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <HardDrive size={12} />
+                Backup Plan: Google Drive Folder (Auto-Fallback)
+              </span>
+              {settings?.driveBackupEnabled && (
+                <span className="key-badge">Fallback Ready</span>
+              )}
+            </div>
+            <p className="studio-hint" style={{ margin: '0 0 8px' }}>
+              Mirrors your songs &amp; MP3s to a Google Drive folder and reads from it automatically if the primary DB server is offline. Use a local synced Drive folder on PC and/or deploy <code>cloud/gdrive-backup-apps-script.gs</code> for Android + PC Drive sync.
+            </p>
+            <input
+              type="text"
+              value={driveDir}
+              onChange={(e) => setDriveDir(e.target.value)}
+              placeholder="Local Google Drive folder (e.g. G:\My Drive\LyricStage)"
+              style={{ width: '100%', marginBottom: 8 }}
+            />
+            <div className="field-row-2" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={driveUrl}
+                onChange={(e) => setDriveUrl(e.target.value)}
+                placeholder="Optional Apps Script Web App URL (https://script.google.com/...)"
+              />
+              <input
+                type="password"
+                value={driveToken}
+                onChange={(e) => setDriveToken(e.target.value)}
+                placeholder={
+                  settings?.hasDriveBackupToken
+                    ? `Saved (${settings.driveBackupTokenMasked})`
+                    : 'Apps Script secret token'
+                }
+                autoComplete="off"
+              />
+            </div>
+            <div className="key-actions-row" style={{ flexWrap: 'wrap', gap: 6 }}>
+              <button
+                type="button"
+                className="btn-accent btn-xs"
+                disabled={driveBusy}
+                onClick={() => handleSaveDriveBackup(true)}
+              >
+                {driveBusy ? <Loader2 size={12} className="spin" /> : <HardDrive size={12} />}
+                Enable &amp; Backup to Drive
+              </button>
+              {settings?.driveBackupEnabled && (
+                <>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={driveBusy}
+                    onClick={handleSyncDriveNow}
+                  >
+                    <RefreshCw size={12} className={driveBusy ? 'spin' : ''} />
+                    Sync / Read Drive
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-xs"
+                    disabled={driveBusy}
+                    onClick={() => handleSaveDriveBackup(false)}
+                  >
+                    Pause
+                  </button>
+                </>
+              )}
+              {settings?.driveBackupLastStatus && (
+                <span className="studio-hint" style={{ margin: 0, marginLeft: 'auto' }}>
+                  {settings.driveBackupLastStatus}
+                </span>
+              )}
             </div>
           </div>
 

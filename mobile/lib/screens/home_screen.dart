@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../models/song.dart';
 import '../services/gemini_client.dart';
 import '../services/library_repo.dart';
@@ -6,6 +8,7 @@ import '../services/media_importer.dart';
 import '../services/phone_media_bridge.dart';
 import '../services/player_controller.dart';
 import '../services/sync_manager.dart';
+import '../services/updater_service.dart';
 import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
 import 'scan_phone_screen.dart';
@@ -36,9 +39,93 @@ class _HomeScreenState extends State<HomeScreen> {
   bool _busyYtDownload = false;
   bool _busyAttach = false;
   String _ytDownloadMsg = '';
+  AppUpdateInfo? _updateInfo;
+  bool _dismissedUpdate = false;
+  bool _updatingApp = false;
+  double _updateProgress = 0;
+  String _updateLabel = '';
+  String? _downloadedApkPath;
 
   final ScrollController _lyricsScroll = ScrollController();
   int _lastScrolledCue = -99;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_checkUpdateSilently());
+  }
+
+  Future<void> _checkUpdateSilently() async {
+    try {
+      final info = await UpdaterService.checkLatest();
+      if (mounted && info.hasUpdate) {
+        setState(() => _updateInfo = info);
+      }
+    } catch (_) {}
+  }
+
+  Future<void> _startInAppUpdate() async {
+    final info = _updateInfo;
+    if (info == null || _updatingApp) return;
+    setState(() {
+      _updatingApp = true;
+      _updateProgress = 0.02;
+      _updateLabel = 'Preparing update ${info.latestTag}…';
+    });
+    try {
+      if (_downloadedApkPath != null) {
+        final st = await PhoneMediaBridge.installApk(_downloadedApkPath!);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text(
+                st == 'needs_permission'
+                    ? 'Enable "Allow from this source" for LyricStage, then tap Install again.'
+                    : 'Installer opened for ${info.latestTag}!',
+              ),
+            ),
+          );
+        }
+        return;
+      }
+      final res = await UpdaterService.downloadAndInstall(
+        info,
+        onProgress: (p, label) {
+          if (mounted) {
+            setState(() {
+              _updateProgress = p;
+              _updateLabel = label;
+            });
+          }
+        },
+      );
+      _downloadedApkPath = res.apkPath;
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              res.status == 'needs_permission'
+                  ? 'Enable "Allow from this source" in Settings, then tap Install ${info.latestTag} again.'
+                  : 'Installer opened (${info.latestTag}${res.verifiedSha256 ? ' · SHA-256 ✓' : ''})',
+            ),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Update error: ${e.toString().replaceFirst('Exception: ', '')}')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _updatingApp = false;
+          _updateLabel = '';
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -158,13 +245,14 @@ class _HomeScreenState extends State<HomeScreen> {
         repo: widget.repo,
         apiKey: widget.sync.geminiApiKey,
         model: widget.sync.geminiModel,
+        fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
         onProgress: (m) => mounted ? setState(() => _ytDownloadMsg = m) : null,
       );
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              'Saved to ${res.musicPath} — background screen-off playback ready!',
+              'Saved to ${res.musicPath} — background playback & cloud sync ready!',
             ),
           ),
         );
@@ -172,7 +260,7 @@ class _HomeScreenState extends State<HomeScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Download failed: $e')),
+          SnackBar(content: Text('Download failed: ${e.toString().replaceFirst('Exception: ', '')}')),
         );
       }
     } finally {
@@ -182,6 +270,64 @@ class _HomeScreenState extends State<HomeScreen> {
           _ytDownloadMsg = '';
         });
       }
+    }
+  }
+
+  Future<void> _fetchSunoAudio(SongRecord song) async {
+    if (_busyYtDownload) return;
+    setState(() {
+      _busyYtDownload = true;
+      _ytDownloadMsg = 'Checking Cloud DB & Suno…';
+    });
+    try {
+      final f = await MediaImporter.ensureSunoAudioCached(
+        song,
+        widget.repo,
+        fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+      );
+      if (mounted) {
+        if (f != null) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Saved MP3 to Music/LyricStage/ — ready to play!'),
+            ),
+          );
+          await widget.player.playSong(song.id);
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Suno blocks direct MP3 download (403 / encoded stream). Tap "Open Suno" to download it once, then "Attach MP3" — it syncs to your Cloud DB & PC automatically.',
+              ),
+              duration: Duration(seconds: 6),
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _busyYtDownload = false;
+          _ytDownloadMsg = '';
+        });
+      }
+    }
+  }
+
+  Future<void> _exportSongToMusic(SongRecord song) async {
+    final f = widget.repo.getAudioFile(song);
+    if (f == null) return;
+    final out = await MediaImporter.exportSongAudioToMusicFolder(song, f);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            out.isNotEmpty
+                ? 'Saved to $out!'
+                : 'Could not export to Music/LyricStage/.',
+          ),
+        ),
+      );
     }
   }
 
@@ -349,6 +495,68 @@ class _HomeScreenState extends State<HomeScreen> {
                   child: Column(
                     children: [
                       _buildTopBar(pal),
+                      if (_updateInfo?.hasUpdate == true && !_dismissedUpdate)
+                        Container(
+                          margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: pal.accent.withValues(alpha: 0.16),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: pal.accent.withValues(alpha: 0.45)),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Row(
+                                children: [
+                                  Icon(Icons.system_update_rounded, size: 17, color: pal.lit),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      _updatingApp
+                                          ? _updateLabel
+                                          : 'Update ${_updateInfo!.latestTag} available',
+                                      style: const TextStyle(
+                                          fontSize: 12, fontWeight: FontWeight.w700),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ),
+                                  if (!_updatingApp) ...[
+                                    FilledButton(
+                                      onPressed: _startInAppUpdate,
+                                      style: FilledButton.styleFrom(
+                                        visualDensity: VisualDensity.compact,
+                                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                                        backgroundColor: pal.accent,
+                                        foregroundColor: Colors.black,
+                                      ),
+                                      child: Text(
+                                        _downloadedApkPath != null ? 'Install' : 'Update',
+                                        style: const TextStyle(fontSize: 11.5, fontWeight: FontWeight.w800),
+                                      ),
+                                    ),
+                                    IconButton(
+                                      visualDensity: VisualDensity.compact,
+                                      padding: EdgeInsets.zero,
+                                      constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                                      icon: const Icon(Icons.close, size: 16),
+                                      onPressed: () => setState(() => _dismissedUpdate = true),
+                                    ),
+                                  ],
+                                ],
+                              ),
+                              if (_updatingApp) ...[
+                                const SizedBox(height: 6),
+                                LinearProgressIndicator(
+                                  value: _updateProgress > 0 ? _updateProgress : null,
+                                  minHeight: 3.5,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
                       Expanded(
                         child: IndexedStack(
                           index: _tab,
@@ -440,28 +648,34 @@ class _HomeScreenState extends State<HomeScreen> {
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
                 : Icon(
-                    s.isCloudConfigured
-                        ? Icons.cloud_done
-                        : s.isPcPaired
-                            ? Icons.wifi
-                            : Icons.cloud_off,
+                    s.isCloudDbConfigured
+                        ? Icons.storage_rounded
+                        : s.isCloudConfigured || s.isDriveBackupConfigured
+                            ? Icons.cloud_done
+                            : s.isPcPaired
+                                ? Icons.wifi
+                                : Icons.cloud_off,
                     size: 15,
-                    color: (s.isCloudConfigured || s.isPcPaired)
+                    color: s.hasAnySyncChannel
                         ? const Color(0xFF6EE7B7)
                         : Colors.white54,
                   ),
             label: Text(
               s.busy
                   ? 'Syncing…'
-                  : (s.isCloudConfigured
-                      ? 'Synced'
-                      : s.isPcPaired
-                          ? 'PC Wi-Fi'
-                          : 'Pair PC'),
+                  : (s.isCloudDbConfigured
+                      ? 'Cloud DB'
+                      : s.isDriveBackupConfigured
+                          ? 'Drive'
+                          : s.isCloudConfigured
+                              ? 'Synced'
+                              : s.isPcPaired
+                                  ? 'PC Wi-Fi'
+                                  : 'Setup Sync'),
               style: const TextStyle(fontSize: 11.5),
             ),
             onPressed: () {
-              if (!s.isCloudConfigured && !s.isPcPaired) {
+              if (!s.hasAnySyncChannel) {
                 setState(() => _tab = 2);
               } else {
                 s.syncAll().then((msg) {
@@ -666,7 +880,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 child: Text(
                                   '${s.artist.isNotEmpty ? s.artist : 'Track'}'
                                   '${s.cues.isNotEmpty ? ' · ${s.cues.length} lines' : ''}'
-                                  '${!hasMp3 ? (s.isSuno ? ' · CDN ready' : ' · needs Wi-Fi MP3') : ''}',
+                                  '${!hasMp3 ? (s.isYouTube ? ' · tap to download' : s.isSuno ? ' · needs MP3' : ' · pending sync') : ''}',
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
                                   style: const TextStyle(
@@ -859,7 +1073,49 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: _busyYtDownload ? null : () => _downloadYtAudio(song),
                         ),
                       ),
-                    if (!song.isYouTube && !widget.repo.hasLocalAudio(song))
+                    if (widget.repo.hasLocalAudio(song))
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.folder_copy_outlined, size: 14),
+                          label: const Text('Save to Music', style: TextStyle(fontSize: 11.5)),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => _exportSongToMusic(song),
+                        ),
+                      ),
+                    if (!song.isYouTube && !widget.repo.hasLocalAudio(song)) ...[
+                      if (song.isSuno)
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            avatar: _busyYtDownload
+                                ? const SizedBox(
+                                    width: 13,
+                                    height: 13,
+                                    child: CircularProgressIndicator(strokeWidth: 2),
+                                  )
+                                : const Icon(Icons.cloud_download_outlined, size: 15),
+                            label: Text(
+                              _busyYtDownload ? _ytDownloadMsg : 'Fetch MP3',
+                              style: const TextStyle(fontSize: 11.5),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: _busyYtDownload ? null : () => _fetchSunoAudio(song),
+                          ),
+                        ),
+                      if (song.isSuno && song.sourceUrl.startsWith('http'))
+                        Padding(
+                          padding: const EdgeInsets.only(right: 6),
+                          child: ActionChip(
+                            avatar: const Icon(Icons.open_in_new, size: 14),
+                            label: const Text('Open Suno', style: TextStyle(fontSize: 11.5)),
+                            visualDensity: VisualDensity.compact,
+                            onPressed: () => launchUrl(
+                              Uri.parse(song.sourceUrl),
+                              mode: LaunchMode.externalApplication,
+                            ),
+                          ),
+                        ),
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
                         child: ActionChip(
@@ -878,6 +1134,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: _busyAttach ? null : () => _attachLocalAudio(song),
                         ),
                       ),
+                    ],
                     if (!widget.repo.hasLocalAudio(song) && widget.sync.isPcPaired)
                       Padding(
                         padding: const EdgeInsets.only(right: 6),

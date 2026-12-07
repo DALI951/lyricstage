@@ -4,17 +4,24 @@ import android.app.Activity
 import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Intent
+import android.media.MediaCodec
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
+import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 
 class MainActivity : AudioServiceActivity() {
     private val channelName = "dev.dali951.lyricstage/media_store"
@@ -38,8 +45,8 @@ class MainActivity : AudioServiceActivity() {
                     }
                     "saveToMusicFolder" -> {
                         val srcPath = call.argument<String>("sourcePath") ?: ""
-                        val fileName = call.argument<String>("fileName") ?: "track.m4a"
-                        val mimeType = call.argument<String>("mimeType") ?: "audio/mp4"
+                        val fileName = call.argument<String>("fileName") ?: "track.mp3"
+                        val mimeType = call.argument<String>("mimeType") ?: "audio/mpeg"
                         val title = call.argument<String>("title") ?: ""
                         val artist = call.argument<String>("artist") ?: ""
                         val subFolder = call.argument<String>("subFolder") ?: "LyricStage"
@@ -51,6 +58,35 @@ class MainActivity : AudioServiceActivity() {
                                 runOnUiThread { result.error("SAVE_ERROR", e.message, null) }
                             }
                         }.start()
+                    }
+                    "extractAudioFromMp4" -> {
+                        val srcPath = call.argument<String>("sourcePath") ?: ""
+                        val destPath = call.argument<String>("destPath") ?: ""
+                        Thread {
+                            try {
+                                val size = remuxAudioTrackFromMp4(srcPath, destPath)
+                                runOnUiThread { result.success(size) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.error("REMUX_ERROR", e.message, null) }
+                            }
+                        }.start()
+                    }
+                    "canInstallPackages" -> {
+                        val ok = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                            packageManager.canRequestPackageInstalls()
+                        } else {
+                            true
+                        }
+                        result.success(ok)
+                    }
+                    "installApk" -> {
+                        val apkPath = call.argument<String>("apkPath") ?: ""
+                        try {
+                            val status = launchApkInstaller(apkPath)
+                            result.success(status)
+                        } catch (e: Exception) {
+                            result.error("INSTALL_ERROR", e.message, null)
+                        }
                     }
                     "copyContentUriToFile" -> {
                         val uriStr = call.argument<String>("contentUri") ?: ""
@@ -87,6 +123,123 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /**
+     * Extracts ONLY the compressed audio track from a muxed MP4 file into a pure M4A
+     * container using Android's native MediaExtractor + MediaMuxer (zero re-encoding,
+     * fast ~200ms, dramatically smaller file size).
+     */
+    private fun remuxAudioTrackFromMp4(srcPath: String, destPath: String): Long {
+        val src = File(srcPath)
+        if (!src.exists() || src.length() < 4096L) {
+            throw IllegalArgumentException("Source MP4 file missing or empty")
+        }
+        val dest = File(destPath)
+        dest.parentFile?.mkdirs()
+        if (dest.exists()) dest.delete()
+
+        val extractor = MediaExtractor()
+        var muxer: MediaMuxer? = null
+        var muxerStarted = false
+        try {
+            extractor.setDataSource(src.absolutePath)
+            var audioTrackIndex = -1
+            var audioFormat: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    audioFormat = fmt
+                    break
+                }
+            }
+            if (audioTrackIndex < 0 || audioFormat == null) {
+                throw IllegalStateException("No audio track found in downloaded stream")
+            }
+
+            extractor.selectTrack(audioTrackIndex)
+            muxer = MediaMuxer(dest.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+            val dstTrack = muxer.addTrack(audioFormat)
+            muxer.start()
+            muxerStarted = true
+
+            val maxInput = if (audioFormat.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
+                maxOf(65536, audioFormat.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE))
+            } else {
+                256 * 1024
+            }
+            val buffer = ByteBuffer.allocate(maxInput)
+            val info = MediaCodec.BufferInfo()
+            while (true) {
+                info.offset = 0
+                info.size = extractor.readSampleData(buffer, 0)
+                if (info.size < 0) break
+                info.presentationTimeUs = extractor.sampleTime
+                val sampleFlags = extractor.sampleFlags
+                var codecFlags = 0
+                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                }
+                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                }
+                info.flags = codecFlags
+                muxer.writeSampleData(dstTrack, buffer, info)
+                extractor.advance()
+            }
+        } catch (e: Exception) {
+            if (dest.exists()) dest.delete()
+            throw e
+        } finally {
+            try {
+                if (muxerStarted) muxer?.stop()
+            } catch (_: Exception) {
+            }
+            try {
+                muxer?.release()
+            } catch (_: Exception) {
+            }
+            try {
+                extractor.release()
+            } catch (_: Exception) {
+            }
+        }
+        val outLen = dest.length()
+        if (outLen < 2048L) {
+            dest.delete()
+            throw IllegalStateException("Extracted audio track was empty")
+        }
+        return outLen
+    }
+
+    /**
+     * Triggers Android's native package installer for a downloaded release APK via FileProvider.
+     * On Android 8+, opens "Install unknown apps" permission screen first if not granted yet.
+     */
+    private fun launchApkInstaller(apkPath: String): String {
+        val file = File(apkPath)
+        if (!file.exists() || file.length() < 100_000L) {
+            throw IllegalArgumentException("Downloaded APK file missing or incomplete")
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:$packageName")
+            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            startActivity(permIntent)
+            return "needs_permission"
+        }
+
+        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+        val installIntent = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(uri, "application/vnd.android.package-archive")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        startActivity(installIntent)
+        return "launched"
     }
 
     @Deprecated("Deprecated in Java")
@@ -219,11 +372,57 @@ class MainActivity : AudioServiceActivity() {
     ): Map<String, String> {
         val src = File(srcPath)
         if (!src.exists()) throw IllegalArgumentException("Source file not found")
+        val srcLen = src.length()
         val cleanName = rawFileName.replace(Regex("[<>:\"/\\\\|?*\\x00-\\x1F]"), "_").trim()
-        val safeName = if (cleanName.isNotEmpty()) cleanName else "lyricstage_track.m4a"
+        val safeName = if (cleanName.isNotEmpty()) cleanName else "lyricstage_track.mp3"
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val relPath = "${Environment.DIRECTORY_MUSIC}/$subFolder/"
+            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+
+            // Deduplicate: skip rewriting if identical file already exists in Music/LyricStage/
+            try {
+                val sel = "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.DISPLAY_NAME} = ?"
+                contentResolver.query(
+                    collection,
+                    arrayOf(MediaStore.Audio.Media._ID, MediaStore.Audio.Media.SIZE),
+                    sel,
+                    arrayOf(relPath, safeName),
+                    null
+                )?.use { c ->
+                    if (c.moveToFirst()) {
+                        val existingId = c.getLong(0)
+                        val existingSize = c.getLong(1)
+                        val existingUri = ContentUris.withAppendedId(collection, existingId)
+                        if (existingSize == srcLen) {
+                            return mapOf(
+                                "displayPath" to "Music/$subFolder/$safeName",
+                                "contentUri" to existingUri.toString(),
+                                "fileName" to safeName
+                            )
+                        }
+                        // Attempt to replace owned stale file of different size
+                        try {
+                            contentResolver.delete(existingUri, null, null)
+                        } catch (_: Exception) {
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            }
+
+            // If upgrading to .mp3, remove stale owned .m4a/.mp4 copy with the same stem
+            if (safeName.lowercase().endsWith(".mp3")) {
+                val stem = safeName.dropLast(4)
+                for (oldExt in listOf(".m4a", ".mp4", ".webm")) {
+                    try {
+                        val sel = "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.DISPLAY_NAME} = ?"
+                        contentResolver.delete(collection, sel, arrayOf(relPath, "$stem$oldExt"))
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+
             val values = ContentValues().apply {
                 put(MediaStore.Audio.Media.DISPLAY_NAME, safeName)
                 put(MediaStore.Audio.Media.MIME_TYPE, mimeType)
@@ -233,7 +432,6 @@ class MainActivity : AudioServiceActivity() {
                 if (title.isNotEmpty()) put(MediaStore.Audio.Media.TITLE, title)
                 if (artist.isNotEmpty()) put(MediaStore.Audio.Media.ARTIST, artist)
             }
-            val collection = MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
             val inserted = contentResolver.insert(collection, values)
                 ?: throw IllegalStateException("MediaStore insert returned null")
             contentResolver.openOutputStream(inserted)?.use { out ->
@@ -255,8 +453,10 @@ class MainActivity : AudioServiceActivity() {
             val targetDir = File(musicDir, subFolder)
             targetDir.mkdirs()
             val dest = File(targetDir, safeName)
-            FileInputStream(src).use { inp ->
-                FileOutputStream(dest).use { out -> inp.copyTo(out) }
+            if (!dest.exists() || dest.length() != srcLen) {
+                FileInputStream(src).use { inp ->
+                    FileOutputStream(dest).use { out -> inp.copyTo(out) }
+                }
             }
             return mapOf(
                 "displayPath" to dest.absolutePath,

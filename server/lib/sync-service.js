@@ -6,7 +6,9 @@ import {
   ensureDataDirs,
   readSettings,
   resolveApiKey,
+  resolveCloudDbToken,
   resolveCloudToken,
+  resolveDriveBackupToken,
   writeSettings,
 } from './config.js';
 import {
@@ -17,6 +19,15 @@ import {
   toEpochMs,
   updateSong,
 } from './library-store.js';
+import {
+  ensureSongAudioAsMp3AndMirror,
+  isCloudDbConfigured,
+  isDriveBackupConfigured,
+  normalizeCloudDbUrl,
+  syncWithCloudDb,
+  syncWithDriveBackup,
+  tryRecoverSongAudioFromStorage,
+} from './cloud-media-sync.js';
 import { downloadRemoteAudioUrl, downloadRemoteImageUrl } from './suno-extractor.js';
 import { downloadYouTubeAudio, downloadYouTubeThumbnail } from './youtube-extractor.js';
 
@@ -184,11 +195,11 @@ export function createEncryptedSetupCode({ pin = '', lanUrls = [] } = {}) {
     throw new Error('Setup PIN must be at least 4 characters.');
   }
   const cfg = buildDeviceSyncConfig();
-  if (!cfg.apiKey && !cfg.cloudSync?.token) {
-    throw new Error('Configure your Gemini API key or Private GitHub Cloud Sync first before creating a setup code.');
+  if (!cfg.apiKey && !cfg.cloudSync?.token && !cfg.cloudDb?.token && !cfg.driveBackup?.token) {
+    throw new Error('Configure your Gemini API key, Cloud DB, Drive Backup, or GitHub Cloud Sync first before creating a setup code.');
   }
   const payload = {
-    v: 1,
+    v: 2,
     createdAt: Date.now(),
     pcDeviceId: cfg.pcDeviceId,
     pcDeviceName: cfg.pcDeviceName,
@@ -196,6 +207,8 @@ export function createEncryptedSetupCode({ pin = '', lanUrls = [] } = {}) {
     model: cfg.model || '',
     customLang: cfg.customLang || 'ar',
     cloudSync: cfg.cloudSync,
+    cloudDb: cfg.cloudDb,
+    driveBackup: cfg.driveBackup,
     lanUrls: Array.isArray(lanUrls) ? lanUrls.filter(Boolean).slice(0, 6) : [],
   };
   const env = encryptSecretEnvelope(payload, cleanPin);
@@ -205,7 +218,10 @@ export function createEncryptedSetupCode({ pin = '', lanUrls = [] } = {}) {
     pin: cleanPin,
     includesApiKey: Boolean(cfg.apiKey),
     includesCloudSync: Boolean(cfg.cloudSync?.enabled && cfg.cloudSync?.token),
+    includesCloudDb: Boolean(cfg.cloudDb?.enabled && cfg.cloudDb?.token),
+    includesDriveBackup: Boolean(cfg.driveBackup?.enabled && cfg.driveBackup?.token),
     repo: cfg.cloudSync?.repo || '',
+    cloudDbUrl: cfg.cloudDb?.url || '',
   };
 }
 
@@ -283,6 +299,10 @@ export function verifyDeviceToken(rawToken) {
 
 export function buildDeviceSyncConfig() {
   const st = readSettings();
+  const dbUrl = normalizeCloudDbUrl(st.cloudDbUrl);
+  const dbToken = resolveCloudDbToken(st.cloudDbToken);
+  const drvUrl = String(st.driveBackupUrl || '').trim();
+  const drvToken = resolveDriveBackupToken(st.driveBackupToken);
   return {
     pcDeviceId: st.syncDeviceId,
     pcDeviceName: st.syncDeviceName,
@@ -295,6 +315,16 @@ export function buildDeviceSyncConfig() {
       branch: st.cloudSyncBranch || 'main',
       token: resolveCloudToken(),
       intervalMin: st.cloudSyncIntervalMin || 5,
+    },
+    cloudDb: {
+      enabled: Boolean(st.cloudDbEnabled && dbUrl && dbToken),
+      url: dbUrl,
+      token: dbToken,
+    },
+    driveBackup: {
+      enabled: Boolean(st.driveBackupEnabled && drvUrl && drvToken),
+      url: drvUrl,
+      token: drvToken,
     },
   };
 }
@@ -423,6 +453,19 @@ export async function hydrateMissingRemoteMedia(
           return p && fs.existsSync(p) && fs.statSync(p).size > 0;
         })();
 
+      // Try recovering missing audio from Music folder -> Cloud DB -> Google Drive backup first!
+      if (!hasAudio) {
+        const recovered = await tryRecoverSongAudioFromStorage(s, {
+          convertToMp3: preferMp3,
+          mirrorToMusic: true,
+        }).catch(() => null);
+        if (recovered?.song) {
+          hydrated++;
+          onSongUpdated?.(recovered.song);
+          continue;
+        }
+      }
+
       if (s.source === 'suno') {
         const mediaDir = ensureSongMediaDir(s.id);
         const patch = {};
@@ -474,7 +517,14 @@ export async function hydrateMissingRemoteMedia(
         }
 
         if (Object.keys(patch).length > 0) {
-          const upd = updateSong(s.id, patch);
+          let upd = updateSong(s.id, patch);
+          if (patch.audioFile) {
+            const mr = await ensureSongAudioAsMp3AndMirror(s.id, {
+              convertToMp3: preferMp3,
+              mirrorToMusic: true,
+            }).catch(() => null);
+            if (mr?.song) upd = mr.song;
+          }
           hydrated++;
           onSongUpdated?.(upd);
         }
@@ -507,7 +557,14 @@ export async function hydrateMissingRemoteMedia(
           }
         }
         if (Object.keys(patch).length > 0) {
-          const upd = updateSong(s.id, patch);
+          let upd = updateSong(s.id, patch);
+          if (patch.audioFile) {
+            const mr = await ensureSongAudioAsMp3AndMirror(s.id, {
+              convertToMp3: false,
+              mirrorToMusic: true,
+            }).catch(() => null);
+            if (mr?.song) upd = mr.song;
+          }
           hydrated++;
           onSongUpdated?.(upd);
         }
@@ -749,8 +806,19 @@ export async function pushEncryptedKeyVault(passphrase, fetchImpl = fetch) {
   if (!apiKey) throw new Error('Save your Gemini API key first before backing it up.');
 
   await ensurePrivateGitHubRepo(token, repo, { createIfMissing: false, fetchImpl });
+  const dbUrl = normalizeCloudDbUrl(st.cloudDbUrl);
+  const dbToken = resolveCloudDbToken(st.cloudDbToken);
+  const drvUrl = String(st.driveBackupUrl || '').trim();
+  const drvToken = resolveDriveBackupToken(st.driveBackupToken);
   const envelope = encryptSecretEnvelope(
-    { apiKey, model: st.model, customLang: st.customLang, exportedFrom: st.syncDeviceName },
+    {
+      apiKey,
+      model: st.model,
+      customLang: st.customLang,
+      exportedFrom: st.syncDeviceName,
+      ...(dbUrl && dbToken ? { cloudDb: { enabled: Boolean(st.cloudDbEnabled), url: dbUrl, token: dbToken } } : {}),
+      ...(drvUrl && drvToken ? { driveBackup: { enabled: Boolean(st.driveBackupEnabled), url: drvUrl, token: drvToken } } : {}),
+    },
     passphrase
   );
   const existing = await readGitHubJsonFile(token, repo, branch, VAULT_FILE_PATH, fetchImpl);
@@ -783,12 +851,22 @@ export async function pullEncryptedKeyVault(passphrase, fetchImpl = fetch) {
     throw new Error('No encrypted key vault (vault.enc.json) exists in this private repo yet.');
   }
   const secret = decryptSecretEnvelope(existing.data, passphrase);
-  if (secret.apiKey) {
-    writeSettings({
-      apiKey: secret.apiKey,
-      ...(secret.model ? { model: secret.model } : {}),
-      ...(secret.customLang ? { customLang: secret.customLang } : {}),
-    });
+  const patch = {};
+  if (secret.apiKey) patch.apiKey = secret.apiKey;
+  if (secret.model) patch.model = secret.model;
+  if (secret.customLang) patch.customLang = secret.customLang;
+  if (secret.cloudDb?.url && secret.cloudDb?.token) {
+    patch.cloudDbEnabled = secret.cloudDb.enabled !== false;
+    patch.cloudDbUrl = secret.cloudDb.url;
+    patch.cloudDbToken = secret.cloudDb.token;
+  }
+  if (secret.driveBackup?.url && secret.driveBackup?.token) {
+    patch.driveBackupEnabled = secret.driveBackup.enabled !== false;
+    patch.driveBackupUrl = secret.driveBackup.url;
+    patch.driveBackupToken = secret.driveBackup.token;
+  }
+  if (Object.keys(patch).length > 0) {
+    writeSettings(patch);
   }
   return { ok: true, hasApiKey: Boolean(secret.apiKey), model: secret.model || st.model };
 }
@@ -797,9 +875,43 @@ export async function pullEncryptedKeyVault(passphrase, fetchImpl = fetch) {
 // Auto-sync scheduler (debounced after library edits + periodic interval)
 // ---------------------------------------------------------------------------
 
+function hasAnyAutoSyncBackend(st = readSettings()) {
+  const hasGh = Boolean(st.cloudSyncEnabled && st.cloudSyncRepo && resolveCloudToken());
+  return hasGh || isCloudDbConfigured(st) || isDriveBackupConfigured(st);
+}
+
+export async function syncAllCloudBackends({ onChanged = null, hydrateMedia = true, fetchImpl = fetch } = {}) {
+  const st = readSettings();
+  const results = {};
+  if (isCloudDbConfigured(st)) {
+    results.cloudDb = await syncWithCloudDb({
+      onChanged,
+      convertToMp3: true,
+      mirrorToMusic: true,
+      fallbackToDrive: true,
+      mirrorToDriveAfter: true,
+      fetchImpl,
+    }).catch((e) => ({ ok: false, error: e?.message || 'Cloud DB sync failed' }));
+  } else if (isDriveBackupConfigured(st)) {
+    results.driveBackup = await syncWithDriveBackup({
+      onChanged,
+      mirrorToMusic: true,
+      fetchImpl,
+    }).catch((e) => ({ ok: false, error: e?.message || 'Drive backup failed' }));
+  }
+  if (st.cloudSyncEnabled && st.cloudSyncRepo && resolveCloudToken()) {
+    results.github = await syncWithGitHubCloud({
+      onChanged,
+      hydrateMedia,
+      fetchImpl,
+    }).catch((e) => ({ ok: false, error: e?.message || 'GitHub sync failed' }));
+  }
+  return results;
+}
+
 export function scheduleAutoCloudSync(onChanged = null, delayMs = 1500) {
   const st = readSettings();
-  if (!st.cloudSyncEnabled || !st.cloudSyncRepo || !resolveCloudToken()) return;
+  if (!hasAnyAutoSyncBackend(st)) return;
   if (_syncInFlight) {
     _pendingResync = true;
     if (onChanged) _pendingOnChanged = onChanged;
@@ -820,7 +932,7 @@ export function scheduleAutoCloudSync(onChanged = null, delayMs = 1500) {
     _debounceDueAt = 0;
     const cb = _pendingOnChanged || onChanged;
     _pendingOnChanged = null;
-    syncWithGitHubCloud({ onChanged: cb }).catch(() => {});
+    syncAllCloudBackends({ onChanged: cb }).catch(() => {});
   }, safeDelay);
 }
 
@@ -831,7 +943,7 @@ export async function flushPendingCloudSync(onChanged = null) {
     _debounceDueAt = 0;
     const cb = _pendingOnChanged || onChanged;
     _pendingOnChanged = null;
-    return syncWithGitHubCloud({ onChanged: cb, hydrateMedia: false }).catch(() => null);
+    return syncAllCloudBackends({ onChanged: cb, hydrateMedia: false }).catch(() => null);
   }
   if (_syncInFlight) {
     await _syncInFlight.catch(() => null);
@@ -842,14 +954,14 @@ export async function flushPendingCloudSync(onChanged = null) {
 export function startCloudSyncLoop(onChanged = null) {
   stopCloudSyncLoop();
   const st = readSettings();
-  if (!st.cloudSyncEnabled || !st.cloudSyncRepo || !resolveCloudToken()) return;
+  if (!hasAnyAutoSyncBackend(st)) return;
   // Initial sync shortly after server boot
   setTimeout(() => {
-    syncWithGitHubCloud({ onChanged }).catch(() => {});
+    syncAllCloudBackends({ onChanged }).catch(() => {});
   }, 2500);
   const mins = Math.max(2, Math.min(60, Number(st.cloudSyncIntervalMin) || 5));
   _intervalTimer = setInterval(() => {
-    syncWithGitHubCloud({ onChanged }).catch(() => {});
+    syncAllCloudBackends({ onChanged }).catch(() => {});
   }, mins * 60 * 1000);
 }
 

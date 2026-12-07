@@ -1,18 +1,24 @@
 import express from 'express';
 import multer from 'multer';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import dgram from 'node:dgram';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import {
   CLIENT_DIST_DIR,
   DEFAULT_PORT,
+  ROOT_DIR,
   ensureDataDirs,
   importKeyFromExtension,
   readSettings,
   resolveApiKey,
+  resolveCloudDbToken,
   resolveCloudToken,
+  resolveDriveBackupToken,
   sanitizeSettingsForClient,
   writeSettings,
 } from './lib/config.js';
@@ -61,13 +67,31 @@ import {
   revokePairedDevice,
   scheduleAutoCloudSync,
   startCloudSyncLoop,
+  syncAllCloudBackends,
   syncWithGitHubCloud,
   verifyDeviceToken,
 } from './lib/sync-service.js';
+import {
+  ensureSongAudioAsMp3AndMirror,
+  exportAllSongsToMusicFolder,
+  isCloudDbConfigured,
+  isDriveBackupConfigured,
+  linkMissingAudioFromMusicFolder,
+  normalizeCloudDbUrl,
+  syncWithCloudDb,
+  syncWithDriveBackup,
+  testCloudDbConnection,
+  tryRecoverSongAudioFromStorage,
+} from './lib/cloud-media-sync.js';
+import {
+  buildMusicFilename,
+  listAllMusicFolderFiles,
+  resolveMusicFolderDir,
+} from './lib/music-folder.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
-import { downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
+import { downloadRemoteAudioUrl, downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
 import {
   downloadYouTubeAudio,
   downloadYouTubeThumbnail,
@@ -84,7 +108,8 @@ import {
   transformLyrics,
 } from './lib/gemini-service.js';
 
-const APP_VERSION = '2.2.0';
+const execFileAsync = promisify(execFile);
+const APP_VERSION = '2.3.0';
 const GITHUB_REPO = 'DALI951/lyricstage';
 const DISCOVERY_PORT = 4786;
 const DISCOVERY_MAGIC = 'LYRICSTAGE_DISCOVER_V1';
@@ -409,20 +434,56 @@ app.get('/api/network-info', (_req, res) => {
   });
 });
 
+export function pickWindowsReleaseAsset(assets) {
+  const list = Array.isArray(assets) ? assets : [];
+  return (
+    list.find((a) => /^lyricstage-windows-portable\.zip$/i.test(a?.name || '')) ||
+    list.find((a) => /windows/i.test(a?.name || '') && /\.(zip|exe)$/i.test(a?.name || '')) ||
+    list.find(
+      (a) =>
+        /\.(zip|exe)$/i.test(a?.name || '') &&
+        !/extension|android|apk|source/i.test(a?.name || '')
+    ) ||
+    null
+  );
+}
+
+async function fetchLatestGitHubRelease() {
+  const headers = {
+    Accept: 'application/vnd.github+json',
+    'User-Agent': `LyricStage/${APP_VERSION}`,
+  };
+  let r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+    headers,
+    signal: AbortSignal.timeout(10000),
+  });
+  if (r.status === 404) {
+    const lr = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases?per_page=5`, {
+      headers,
+      signal: AbortSignal.timeout(10000),
+    });
+    if (lr.ok) {
+      const list = await lr.json();
+      const pub = Array.isArray(list) ? list.find((x) => x && !x.draft && !x.prerelease) : null;
+      if (pub) return { status: 200, release: pub };
+    }
+    return { status: 404, release: null };
+  }
+  if (!r.ok) return { status: r.status, release: null };
+  return { status: 200, release: await r.json() };
+}
+
 app.get('/api/update/check', async (req, res) => {
   const force = req.query.force === '1';
   if (!force && _updateCache.data && Date.now() - _updateCache.at < 30 * 60 * 1000) {
     return res.json(_updateCache.data);
   }
   try {
-    const r = await fetch(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `LyricStage/${APP_VERSION}`,
-      },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (r.status === 404) {
+    const { status, release: j } = await fetchLatestGitHubRelease();
+    if (status === 404 || !j) {
+      if (status !== 404) {
+        return res.status(502).json({ ok: false, error: `GitHub returned HTTP ${status}` });
+      }
       const data = {
         ok: true,
         currentVersion: APP_VERSION,
@@ -430,17 +491,22 @@ app.get('/api/update/check', async (req, res) => {
         hasUpdate: false,
         releaseUrl: `https://github.com/${GITHUB_REPO}/releases`,
         downloadUrl: '',
+        apkUrl: '',
+        checksumUrl: '',
         notes: '',
       };
       _updateCache = { at: Date.now(), data };
       return res.json(data);
     }
-    if (!r.ok) {
-      return res.status(502).json({ ok: false, error: `GitHub returned HTTP ${r.status}` });
-    }
-    const j = await r.json();
     const tag = String(j.tag_name || `v${APP_VERSION}`);
-    const winAsset = (j.assets || []).find((a) => /\.zip$|\.exe$/i.test(a.name || ''));
+    const assets = Array.isArray(j.assets) ? j.assets : [];
+    const winAsset = pickWindowsReleaseAsset(assets);
+    const apkAsset =
+      assets.find((a) => /^lyricstage-android\.apk$/i.test(a?.name || '')) ||
+      assets.find((a) => /\.apk$/i.test(a?.name || '')) ||
+      null;
+    const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || '')) || null;
+    const isGitDevRepo = fs.existsSync(path.join(ROOT_DIR, '.git'));
     const data = {
       ok: true,
       currentVersion: APP_VERSION,
@@ -449,6 +515,11 @@ app.get('/api/update/check', async (req, res) => {
       releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases`,
       downloadUrl: winAsset?.browser_download_url || j.html_url || '',
       assetName: winAsset?.name || '',
+      assetSizeBytes: Number(winAsset?.size) || 0,
+      apkUrl: apkAsset?.browser_download_url || '',
+      checksumUrl: sumAsset?.browser_download_url || '',
+      canSelfInstall: process.platform === 'win32' && Boolean(winAsset?.browser_download_url) && !isGitDevRepo,
+      isGitDevRepo,
       publishedAt: j.published_at || '',
       notes: String(j.body || '').slice(0, 1500),
     };
@@ -462,6 +533,155 @@ app.get('/api/update/check', async (req, res) => {
       hasUpdate: false,
       error: err?.message || 'Could not reach GitHub.',
     });
+  }
+});
+
+// One-click Windows portable in-place self-updater (verifies SHA-256 & strictly preserves data/!)
+app.post('/api/update/install', requireLocalOnly, async (req, res) => {
+  res.locals.skipAutoSync = true;
+  if (process.platform !== 'win32') {
+    return res.status(400).json({ error: 'In-place ZIP self-update is supported on Windows portable installs only.' });
+  }
+  if (fs.existsSync(path.join(ROOT_DIR, '.git')) && !req.body?.allowDevRepo) {
+    return res.status(400).json({
+      error: 'Running inside a Git developer checkout — use `git pull` instead (or update your portable install).',
+    });
+  }
+  try {
+    const { status, release: j } = await fetchLatestGitHubRelease();
+    if (status !== 200 || !j) {
+      return res.status(502).json({ error: `Could not fetch release info (HTTP ${status}).` });
+    }
+    const tag = String(j.tag_name || `v${APP_VERSION}`);
+    const force = Boolean(req.body?.force);
+    if (!force && compareSemver(tag, APP_VERSION) <= 0) {
+      return res.json({ ok: true, alreadyLatest: true, message: `Already running latest release (${tag}).` });
+    }
+    const assets = Array.isArray(j.assets) ? j.assets : [];
+    const winAsset = pickWindowsReleaseAsset(assets);
+    if (!winAsset?.browser_download_url) {
+      return res.status(404).json({ error: `Release ${tag} has no Windows portable ZIP asset.` });
+    }
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lyricstage-upd-'));
+    const zipPath = path.join(tmpRoot, 'update.zip');
+    const stageDir = path.join(tmpRoot, 'stage');
+    fs.mkdirSync(stageDir, { recursive: true });
+
+    const dlRes = await fetch(winAsset.browser_download_url, {
+      redirect: 'follow',
+      headers: { 'User-Agent': `LyricStage-Updater/${APP_VERSION}` },
+      signal: AbortSignal.timeout(120000),
+    });
+    if (!dlRes.ok) {
+      return res.status(502).json({ error: `Could not download ${winAsset.name} (HTTP ${dlRes.status}).` });
+    }
+    const zipBuf = Buffer.from(await dlRes.arrayBuffer());
+    if (zipBuf.length < 10000) {
+      return res.status(502).json({ error: 'Downloaded update archive was unexpectedly small.' });
+    }
+    fs.writeFileSync(zipPath, zipBuf);
+
+    // Verify SHA-256 against SHA256SUMS.txt when available on the release
+    const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
+    let verifiedSha256 = false;
+    if (sumAsset?.browser_download_url) {
+      const sr = await fetch(sumAsset.browser_download_url, {
+        redirect: 'follow',
+        headers: { 'User-Agent': `LyricStage-Updater/${APP_VERSION}` },
+        signal: AbortSignal.timeout(15000),
+      }).catch(() => null);
+      if (sr?.ok) {
+        const txt = await sr.text();
+        const line = txt
+          .split(/\r?\n/)
+          .find((l) => l.trim().endsWith(` ${winAsset.name}`) || l.trim().endsWith(`*${winAsset.name}`));
+        if (line) {
+          const expected = line.trim().split(/\s+/)[0].toLowerCase();
+          const actual = crypto.createHash('sha256').update(zipBuf).digest('hex').toLowerCase();
+          if (/^[0-9a-f]{64}$/.test(expected) && expected !== actual) {
+            fs.rmSync(tmpRoot, { recursive: true, force: true });
+            return res.status(502).json({ error: 'SHA-256 verification failed for update ZIP — aborted safely.' });
+          }
+          verifiedSha256 = true;
+        }
+      }
+    }
+
+    // Extract ZIP using PowerShell Expand-Archive
+    await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${stageDir.replace(/'/g, "''")}' -Force`,
+      ],
+      { timeout: 120000 }
+    );
+
+    if (!fs.existsSync(path.join(stageDir, 'server', 'index.js'))) {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+      return res.status(502).json({ error: 'Update archive is missing server/index.js — aborted safely.' });
+    }
+
+    const psScript = path.join(tmpRoot, 'apply-update.ps1');
+    const port = Number(process.env.PORT) || DEFAULT_PORT;
+    const esc = (s) => String(s).replace(/'/g, "''");
+    const scriptBody = [
+      `$ErrorActionPreference = 'SilentlyContinue'`,
+      `$targetPid = ${process.pid}`,
+      `$stage = '${esc(stageDir)}'`,
+      `$dest = '${esc(ROOT_DIR)}'`,
+      `for ($i = 0; $i -lt 40; $i++) {`,
+      `  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }`,
+      `  Start-Sleep -Milliseconds 250`,
+      `}`,
+      `foreach ($dir in @('server','scripts','extension','cloud','node_modules')) {`,
+      `  $srcD = Join-Path $stage $dir`,
+      `  if (Test-Path $srcD) {`,
+      `    $dstD = Join-Path $dest $dir`,
+      `    New-Item -ItemType Directory -Force -Path $dstD | Out-Null`,
+      `    robocopy $srcD $dstD /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null`,
+      `  }`,
+      `}`,
+      `$srcDist = Join-Path $stage 'client\\dist'`,
+      `if (Test-Path $srcDist) {`,
+      `  $dstDist = Join-Path $dest 'client\\dist'`,
+      `  New-Item -ItemType Directory -Force -Path $dstDist | Out-Null`,
+      `  robocopy $srcDist $dstDist /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null`,
+      `}`,
+      `Get-ChildItem -LiteralPath $stage -File | ForEach-Object {`,
+      `  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dest $_.Name) -Force`,
+      `}`,
+      `$env:PORT = '${port}'`,
+      `Start-Process -FilePath '${esc(process.execPath)}' -ArgumentList @((Join-Path $dest 'server\\index.js')) -WorkingDirectory $dest -WindowStyle Hidden`,
+      `Start-Sleep -Seconds 2`,
+      `Remove-Item -LiteralPath '${esc(tmpRoot)}' -Recurse -Force`,
+    ].join('\r\n');
+    fs.writeFileSync(psScript, scriptBody, 'utf8');
+
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psScript],
+      { detached: true, stdio: 'ignore' }
+    );
+    child.unref();
+
+    res.json({
+      ok: true,
+      restarting: true,
+      latestTag: tag,
+      assetName: winAsset.name,
+      verifiedSha256,
+      message: `Installing ${tag} (your data/ folder is preserved). Reloading in a few seconds…`,
+    });
+
+    setTimeout(() => {
+      flushPendingCloudSync().catch(() => {}).finally(() => process.exit(0));
+    }, 650);
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Could not install update.' });
   }
 });
 
@@ -687,7 +907,7 @@ app.post(
     { name: 'audio', maxCount: 1 },
     { name: 'cover', maxCount: 1 },
   ]),
-  (req, res) => {
+  async (req, res) => {
     const existing = getSong(req.params.id);
     if (!existing) return res.status(404).json({ error: 'Song not found.' });
 
@@ -711,10 +931,171 @@ app.post(
       patch.coverUrl = mediaUrl(existing.id, saved.fileName);
     }
 
-    const updated = updateSong(existing.id, patch);
-    res.json({ song: updated });
+    let updated = updateSong(existing.id, patch);
+    let musicPath = '';
+    if (audioFile) {
+      const mr = await ensureSongAudioAsMp3AndMirror(existing.id, {
+        convertToMp3: true,
+        mirrorToMusic: true,
+      }).catch(() => null);
+      if (mr?.song) updated = mr.song;
+      if (mr?.musicMirror?.filePath) musicPath = mr.musicMirror.filePath;
+    }
+    res.json({ song: updated, musicPath });
   }
 );
+
+// Download cached song audio directly as MP3 (also ensures copy in ~/Music/LyricStage/)
+app.get('/api/songs/:id/audio/download', async (req, res) => {
+  try {
+    let song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+
+    const hasFile = () => {
+      const p = song?.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+      return Boolean(p && fs.existsSync(p) && fs.statSync(p).size >= 1024);
+    };
+
+    if (!hasFile()) {
+      const rec = await tryRecoverSongAudioFromStorage(song, { convertToMp3: true, mirrorToMusic: true }).catch(() => null);
+      if (rec?.song) song = rec.song;
+    }
+    if (!hasFile() && song.source === 'youtube' && song.youtubeId) {
+      const mediaDir = ensureSongMediaDir(song.id);
+      const audio = await downloadYouTubeAudio(song.youtubeId, mediaDir, { preferMp3: true });
+      song = updateSong(song.id, {
+        audioFile: audio.fileName,
+        audioMime: audio.mimeType,
+        audioUrl: mediaUrl(song.id, audio.fileName),
+        audioSource: 'yt-download',
+        audioProtected: false,
+      });
+    }
+    if (!hasFile()) {
+      return res.status(404).json({ error: 'No audio file cached for this track yet.' });
+    }
+
+    const prep = await ensureSongAudioAsMp3AndMirror(song.id, {
+      convertToMp3: true,
+      mirrorToMusic: true,
+    }).catch(() => ({ song, musicMirror: null }));
+    if (prep?.song) song = prep.song;
+
+    const fullPath = getMediaFilePath(song.id, song.audioFile);
+    if (!fullPath || !fs.existsSync(fullPath)) {
+      return res.status(404).json({ error: 'Audio file missing on disk.' });
+    }
+    const ext = path.extname(fullPath).toLowerCase() || '.mp3';
+    const downloadName = buildMusicFilename(song, ext);
+    const asciiFallback = downloadName.replace(/[^\x20-\x7e]/g, '_').replace(/"/g, '');
+    res.setHeader('Content-Type', MIME_BY_EXT[ext] || 'audio/mpeg');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${asciiFallback}"; filename*=UTF-8''${encodeURIComponent(downloadName)}`
+    );
+    if (prep?.musicMirror?.filePath) {
+      res.setHeader('X-LyricStage-Music-Path', encodeURIComponent(prep.musicMirror.filePath));
+    }
+    return res.sendFile(fullPath);
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Could not prepare audio download.' });
+  }
+});
+
+// Save/mirror a single song's MP3 right into ~/Music/LyricStage/
+app.post('/api/songs/:id/audio/save-music', async (req, res) => {
+  res.locals.skipAutoSync = true;
+  try {
+    let song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+    if (!song.audioFile) {
+      const rec = await tryRecoverSongAudioFromStorage(song, { convertToMp3: true, mirrorToMusic: true }).catch(() => null);
+      if (rec?.song) song = rec.song;
+    }
+    if (!song.audioFile) {
+      return res.status(404).json({ error: 'No audio file cached for this track yet.' });
+    }
+    const prep = await ensureSongAudioAsMp3AndMirror(song.id, {
+      convertToMp3: true,
+      mirrorToMusic: true,
+    });
+    if (!prep.musicMirror) {
+      return res.status(400).json({ error: 'Could not write file into Music/LyricStage folder.' });
+    }
+    return res.json({
+      ok: true,
+      song: prep.song,
+      convertedToMp3: prep.converted,
+      ...prep.musicMirror,
+    });
+  } catch (err) {
+    return res.status(500).json({ error: err?.message || 'Could not save MP3 to Music folder.' });
+  }
+});
+
+app.get('/api/music-folder/status', (_req, res) => {
+  const st = readSettings();
+  const info = listAllMusicFolderFiles(st.musicFolderDir || '');
+  res.json({
+    ok: true,
+    musicFolderDir: info.primaryDir,
+    rootMusicDir: info.rootDir,
+    ffmpegAvailable: Boolean(findFfmpegBinary()),
+    fileCount: info.files.length,
+    files: info.files.slice(0, 100).map((f) => ({
+      fileName: f.fileName,
+      folder: f.folder,
+      ext: f.ext,
+      sizeBytes: f.sizeBytes,
+    })),
+  });
+});
+
+app.post('/api/music-folder/scan', requireLocalOnly, async (_req, res) => {
+  try {
+    const linked = await linkMissingAudioFromMusicFolder(
+      (upd) => broadcastSse('library_changed', { reason: 'music_linked', songId: upd?.id, ts: Date.now() }),
+      { convertToMp3: true }
+    );
+    res.locals.skipAutoSync = linked === 0;
+    const st = readSettings();
+    const info = listAllMusicFolderFiles(st.musicFolderDir || '');
+    res.json({
+      ok: true,
+      linked,
+      musicFolderDir: info.primaryDir,
+      fileCount: info.files.length,
+      songs: listSongs(),
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Could not scan Music folder.' });
+  }
+});
+
+app.post('/api/music-folder/export-all', requireLocalOnly, async (_req, res) => {
+  try {
+    const out = await exportAllSongsToMusicFolder({
+      convertToMp3: true,
+      onSongUpdated: (upd) =>
+        broadcastSse('library_changed', { reason: 'mp3_converted', songId: upd?.id, ts: Date.now() }),
+    });
+    res.locals.skipAutoSync = out.converted === 0;
+    res.json({ ok: true, ...out, songs: listSongs() });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Could not export MP3s to Music folder.' });
+  }
+});
+
+app.post('/api/music-folder/open', requireLocalOnly, (_req, res) => {
+  res.locals.skipAutoSync = true;
+  const st = readSettings();
+  const dir = resolveMusicFolderDir(st.musicFolderDir || '');
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform === 'win32') {
+    spawn('explorer.exe', [dir], { detached: true, stdio: 'ignore' }).unref();
+  }
+  res.json({ ok: true, dir });
+});
 
 app.get('/api/songs/:id/export', (req, res) => {
   const song = getSong(req.params.id);
@@ -1023,6 +1404,21 @@ async function runSunoImportPipeline({
     ],
     favorite: existing?.favorite || false,
   });
+
+  // Mirror newly saved Suno audio to Music/LyricStage/, or recover if already saved in Music / Cloud DB / Drive!
+  if (song.audioFile) {
+    const mr = await ensureSongAudioAsMp3AndMirror(song.id, {
+      convertToMp3: true,
+      mirrorToMusic: true,
+    }).catch(() => null);
+    if (mr?.song) Object.assign(song, mr.song);
+  } else {
+    const rec = await tryRecoverSongAudioFromStorage(song, {
+      convertToMp3: true,
+      mirrorToMusic: true,
+    }).catch(() => null);
+    if (rec?.song) Object.assign(song, rec.song);
+  }
 
   const hasSavedAudio = Boolean(song.audioFile);
   const apiKey = resolveApiKey();
@@ -1468,7 +1864,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
     const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
     const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
 
-    const song = upsertSong({
+    let song = upsertSong({
       id: songId,
       source: 'youtube',
       sourceUrl: info.sourceUrl,
@@ -1505,11 +1901,22 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       favorite: existing?.favorite || false,
     });
 
+    let musicPath = '';
+    if (song.audioFile) {
+      const mr = await ensureSongAudioAsMp3AndMirror(song.id, {
+        convertToMp3: true,
+        mirrorToMusic: true,
+      }).catch(() => null);
+      if (mr?.song) song = mr.song;
+      if (mr?.musicMirror?.filePath) musicPath = mr.musicMirror.filePath;
+    }
+
     res.json({
       song,
       reused: Boolean(existing),
-      audioDownloaded: Boolean(finalAudioFile),
-      audioFormat: finalAudioFile ? path.extname(finalAudioFile).slice(1).toLowerCase() : '',
+      audioDownloaded: Boolean(song.audioFile),
+      audioFormat: song.audioFile ? path.extname(song.audioFile).slice(1).toLowerCase() : '',
+      musicPath: musicPath || undefined,
       audioError: audioError || undefined,
     });
   } catch (err) {
@@ -1520,44 +1927,112 @@ app.post('/api/songs/import/youtube', async (req, res) => {
   }
 });
 
-// Download audio-only + cover photo for an existing YouTube track
+// Download audio-only MP3 + cover photo (supports YouTube, Suno, Cloud DB, Drive backup & Music folder!)
 app.post('/api/songs/:id/download-audio', async (req, res) => {
   try {
-    const song = getSong(req.params.id);
+    let song = getSong(req.params.id);
     if (!song) return res.status(404).json({ error: 'Song not found.' });
-    if (song.source !== 'youtube' || !song.youtubeId) {
-      return res.status(400).json({ error: 'Audio download is only supported for YouTube tracks.' });
-    }
+
     const mediaDir = ensureSongMediaDir(song.id);
     const patch = {};
+    const force = Boolean(req.body?.force);
 
-    const hasCover =
-      song.coverFile &&
-      (() => {
-        const cp = getMediaFilePath(song.id, song.coverFile);
-        return cp && fs.existsSync(cp) && fs.statSync(cp).size > 512;
-      })();
-    if (!hasCover) {
-      const thumb = await downloadYouTubeThumbnail(song.youtubeId, song.remoteCoverUrl || '', mediaDir);
-      if (thumb) {
-        patch.coverFile = thumb.fileName;
-        patch.coverUrl = mediaUrl(song.id, thumb.fileName);
+    // 1) Ensure thumbnail/cover photo for YouTube tracks
+    if (song.source === 'youtube' && song.youtubeId) {
+      const hasCover =
+        song.coverFile &&
+        (() => {
+          const cp = getMediaFilePath(song.id, song.coverFile);
+          return cp && fs.existsSync(cp) && fs.statSync(cp).size > 512;
+        })();
+      if (!hasCover) {
+        const thumb = await downloadYouTubeThumbnail(song.youtubeId, song.remoteCoverUrl || '', mediaDir);
+        if (thumb) {
+          patch.coverFile = thumb.fileName;
+          patch.coverUrl = mediaUrl(song.id, thumb.fileName);
+        }
       }
     }
 
-    const force = Boolean(req.body?.force);
+    // 2) Already cached locally? Ensure MP3 + mirror to Music/LyricStage/!
     const existingPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
     if (!force && existingPath && fs.existsSync(existingPath) && fs.statSync(existingPath).size > 4096) {
-      res.locals.skipAutoSync = Object.keys(patch).length === 0;
-      const outSong = Object.keys(patch).length > 0 ? updateSong(song.id, patch) : song;
+      if (Object.keys(patch).length > 0) song = updateSong(song.id, patch);
+      const prep = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3: true, mirrorToMusic: true });
+      if (prep.song) song = prep.song;
+      res.locals.skipAutoSync = Object.keys(patch).length === 0 && !prep.converted;
       return res.json({
         ok: true,
         fromCache: true,
-        song: outSong,
-        audioFormat: path.extname(song.audioFile).slice(1).toLowerCase(),
+        song,
+        audioFormat: path.extname(song.audioFile || '.mp3').slice(1).toLowerCase(),
+        convertedToMp3: prep.converted,
+        musicPath: prep.musicMirror?.filePath || '',
       });
     }
 
+    // 3) Check Music/LyricStage -> Primary Cloud DB -> Google Drive Backup first!
+    if (!force) {
+      const rec = await tryRecoverSongAudioFromStorage(song, { convertToMp3: true, mirrorToMusic: true }).catch(() => null);
+      if (rec?.song) {
+        if (Object.keys(patch).length > 0) rec.song = updateSong(song.id, patch);
+        broadcastSse('library_changed', { reason: 'audio_recovered', songId: song.id, ts: Date.now() });
+        return res.json({
+          ok: true,
+          fromCache: false,
+          recoveredFrom: rec.source,
+          song: rec.song,
+          audioFormat: path.extname(rec.song.audioFile || '.mp3').slice(1).toLowerCase(),
+          musicPath: rec.musicMirror?.filePath || '',
+        });
+      }
+    }
+
+    // 4) Suno track: try unencoded Suno CDN URLs (never bypass custom encoding/DRM!)
+    if (song.source === 'suno') {
+      const extUuid = String(song.externalId || '').trim().toLowerCase();
+      const candidates = [];
+      if (song.remoteAudioUrl && !song.audioProtected) candidates.push(song.remoteAudioUrl);
+      if (extUuid) {
+        candidates.push(
+          `https://cdn1.suno.ai/${extUuid}.mp3`,
+          `https://cdn2.suno.ai/${extUuid}.mp3`,
+          `https://cdn1.suno.ai/${extUuid}.m4a`
+        );
+      }
+      for (const u of [...new Set(candidates)]) {
+        const dl = await downloadRemoteAudioUrl(u, mediaDir).catch(() => null);
+        if (dl) {
+          patch.audioFile = dl.fileName;
+          patch.audioMime = dl.mimeType;
+          patch.audioUrl = mediaUrl(song.id, dl.fileName);
+          patch.audioSource = 'suno-cdn';
+          patch.audioProtected = false;
+          let updated = updateSong(song.id, patch);
+          const prep = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3: true, mirrorToMusic: true });
+          if (prep.song) updated = prep.song;
+          broadcastSse('library_changed', { reason: 'suno_audio_downloaded', songId: song.id, ts: Date.now() });
+          return res.json({
+            ok: true,
+            fromCache: false,
+            song: updated,
+            audioFormat: path.extname(updated.audioFile || '.mp3').slice(1).toLowerCase(),
+            musicPath: prep.musicMirror?.filePath || '',
+          });
+        }
+      }
+      return res.status(400).json({
+        error:
+          'Suno blocks direct unauthenticated MP3 downloads (HTTP 403 / encoded stream). Download your MP3 from Suno once and drop it into Music\\LyricStage or click Attach MP3 — it will sync to your Cloud DB & phone automatically.',
+        code: 'SUNO_PROTECTED',
+      });
+    }
+
+    if (song.source !== 'youtube' || !song.youtubeId) {
+      return res.status(400).json({ error: 'No audio found in Music folder, Cloud DB, or Drive backup. Attach an MP3 manually.' });
+    }
+
+    // 5) YouTube download via yt-dlp + direct ffmpeg MP3 conversion + mirror to Music/LyricStage/
     const audio = await downloadYouTubeAudio(song.youtubeId, mediaDir, { preferMp3: true });
     patch.audioFile = audio.fileName;
     patch.audioMime = audio.mimeType;
@@ -1565,7 +2040,9 @@ app.post('/api/songs/:id/download-audio', async (req, res) => {
     patch.audioSource = 'yt-download';
     patch.audioProtected = false;
 
-    const updated = updateSong(song.id, patch);
+    let updated = updateSong(song.id, patch);
+    const prep = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3: false, mirrorToMusic: true });
+    if (prep.song) updated = prep.song;
     broadcastSse('library_changed', { reason: 'yt_audio_downloaded', songId: song.id, ts: Date.now() });
     return res.json({
       ok: true,
@@ -1574,10 +2051,11 @@ app.post('/api/songs/:id/download-audio', async (req, res) => {
       audioFormat: audio.ext.slice(1),
       convertedToMp3: audio.convertedToMp3,
       sizeBytes: audio.sizeBytes,
+      musicPath: prep.musicMirror?.filePath || '',
     });
   } catch (err) {
     return res.status(400).json({
-      error: err?.message || 'Could not download YouTube audio.',
+      error: err?.message || 'Could not download audio.',
       code: err?.code || 'YOUTUBE_AUDIO_ERROR',
     });
   }
@@ -1603,7 +2081,7 @@ app.post(
     { name: 'audio', maxCount: 1 },
     { name: 'cover', maxCount: 1 },
   ]),
-  (req, res) => {
+  async (req, res) => {
     try {
       const rawLyrics = String(req.body?.rawLyrics || '').trim();
       const audioFile = req.files?.audio?.[0] || null;
@@ -1676,7 +2154,16 @@ app.post(
         favorite: false,
       });
 
-      res.json({ song });
+      let finalSong = song;
+      if (savedAudio) {
+        const mr = await ensureSongAudioAsMp3AndMirror(song.id, {
+          convertToMp3: true,
+          mirrorToMusic: true,
+        }).catch(() => null);
+        if (mr?.song) finalSong = mr.song;
+      }
+
+      res.json({ song: finalSong });
     } catch (err) {
       res.status(400).json({ error: err?.message || 'Failed to save pasted song.' });
     }
@@ -2029,6 +2516,28 @@ app.get('/api/sync/status', (_req, res) => {
       lastAt: st.cloudSyncLastAt || 0,
       lastStatus: st.cloudSyncLastStatus || '',
     },
+    cloudDb: {
+      enabled: Boolean(st.cloudDbEnabled),
+      configured: isCloudDbConfigured(st),
+      url: normalizeCloudDbUrl(st.cloudDbUrl),
+      hasToken: Boolean(resolveCloudDbToken(st.cloudDbToken)),
+      lastAt: st.cloudDbLastAt || 0,
+      lastStatus: st.cloudDbLastStatus || '',
+    },
+    driveBackup: {
+      enabled: Boolean(st.driveBackupEnabled),
+      configured: isDriveBackupConfigured(st),
+      dir: st.driveBackupDir || '',
+      url: st.driveBackupUrl || '',
+      hasToken: Boolean(resolveDriveBackupToken(st.driveBackupToken)),
+      lastAt: st.driveBackupLastAt || 0,
+      lastStatus: st.driveBackupLastStatus || '',
+    },
+    musicFolder: {
+      dir: resolveMusicFolderDir(st.musicFolderDir || ''),
+      autoMirror: st.autoMirrorMusicFolder !== false,
+      ffmpegAvailable: Boolean(findFfmpegBinary()),
+    },
   });
 });
 
@@ -2149,22 +2658,28 @@ app.get('/api/sync/songs/:id/audio', requireSyncAuth, (req, res) => {
   res.sendFile(fullPath);
 });
 
-app.post('/api/sync/songs/:id/audio', requireSyncAuth, upload.single('audio'), (req, res) => {
+app.post('/api/sync/songs/:id/audio', requireSyncAuth, upload.single('audio'), async (req, res) => {
   try {
     const song = getSong(req.params.id);
     if (!song) return res.status(404).json({ error: 'Song not found.' });
     if (!req.file) return res.status(400).json({ error: 'Missing audio file.' });
     const mediaDir = ensureSongMediaDir(song.id);
     const saved = saveUploadedBuffer(mediaDir, 'audio', req.file, '.mp3', ALLOWED_AUDIO_EXTS);
-    const updated = updateSong(song.id, {
+    let updated = updateSong(song.id, {
       audioFile: saved.fileName,
       audioMime: saved.mimeType,
       audioUrl: mediaUrl(song.id, saved.fileName),
       audioSource: song.audioSource || 'upload',
       audioProtected: false,
     });
+    const prep = await ensureSongAudioAsMp3AndMirror(song.id, {
+      convertToMp3: true,
+      mirrorToMusic: true,
+    }).catch(() => null);
+    if (prep?.song) updated = prep.song;
     broadcastSse('library_changed', { reason: 'lan_audio_received', songId: song.id, ts: Date.now() });
-    res.json({ ok: true, fileName: saved.fileName, sizeBytes: saved.sizeBytes, song: updated });
+    scheduleAutoCloudSync(notifyLibrarySynced, 800);
+    res.json({ ok: true, fileName: updated.audioFile, sizeBytes: saved.sizeBytes, song: updated });
   } catch (err) {
     res.status(400).json({ error: err?.message || 'Audio upload failed.' });
   }
@@ -2255,6 +2770,107 @@ app.post('/api/sync/cloud/decrypt-key', requireLocalOnly, async (req, res) => {
   } catch (err) {
     res.status(400).json({ error: err?.message || 'Could not unlock encrypted key vault.' });
   }
+});
+
+// Primary Cloud Database & MP3 Storage routes (MySQL + authenticated media API)
+app.post('/api/sync/db/setup', requireLocalOnly, async (req, res) => {
+  res.locals.skipAutoSync = true;
+  try {
+    const enabled = req.body?.enabled !== false;
+    if (!enabled) {
+      const upd = writeSettings({ cloudDbEnabled: false, cloudDbLastStatus: 'Paused' });
+      return res.json({ ok: true, settings: sanitizeSettingsForClient(upd) });
+    }
+    const url = normalizeCloudDbUrl(req.body?.url || readSettings().cloudDbUrl);
+    const token = resolveCloudDbToken(req.body?.token);
+    const info = await testCloudDbConnection(url, token);
+    writeSettings({
+      cloudDbEnabled: true,
+      cloudDbUrl: info.url,
+      cloudDbToken: req.body?.token && req.body.token !== '__KEEP__' ? String(req.body.token).trim() : '__KEEP__',
+    });
+    startCloudSyncLoop(notifyLibrarySynced);
+    const syncRes = await syncWithCloudDb({ onChanged: notifyLibrarySynced });
+    return res.json({
+      ok: Boolean(syncRes.ok),
+      serverInfo: info,
+      sync: syncRes,
+      settings: sanitizeSettingsForClient(readSettings()),
+      error: syncRes.error,
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || 'Could not connect to Cloud DB API.' });
+  }
+});
+
+app.post('/api/sync/db/now', requireLocalOnly, async (_req, res) => {
+  res.locals.skipAutoSync = true;
+  const result = await syncWithCloudDb({ onChanged: notifyLibrarySynced });
+  return res.status(result.ok ? 200 : 400).json({
+    ...result,
+    songs: listSongs(),
+    playlists: listPlaylists(),
+    settings: sanitizeSettingsForClient(readSettings()),
+  });
+});
+
+// Backup Plan: Google Drive folder & Apps Script Web App backup / restore
+app.post('/api/sync/drive/setup', requireLocalOnly, async (req, res) => {
+  res.locals.skipAutoSync = true;
+  try {
+    const enabled = req.body?.enabled !== false;
+    const patch = { driveBackupEnabled: enabled };
+    if (typeof req.body?.dir === 'string') patch.driveBackupDir = req.body.dir.trim();
+    if (typeof req.body?.url === 'string') patch.driveBackupUrl = req.body.url.trim();
+    if (typeof req.body?.token === 'string' && req.body.token !== '__KEEP__') {
+      patch.driveBackupToken = req.body.token.trim();
+    }
+    if (!enabled) {
+      patch.driveBackupLastStatus = 'Paused';
+      const upd = writeSettings(patch);
+      return res.json({ ok: true, settings: sanitizeSettingsForClient(upd) });
+    }
+    const next = writeSettings(patch);
+    if (!isDriveBackupConfigured(next)) {
+      return res.status(400).json({
+        error: 'Provide a local synced Google Drive folder path OR a Google Apps Script Web App URL + token.',
+      });
+    }
+    startCloudSyncLoop(notifyLibrarySynced);
+    const syncRes = await syncWithDriveBackup({ onChanged: notifyLibrarySynced });
+    return res.status(syncRes.ok ? 200 : 400).json({
+      ok: Boolean(syncRes.ok),
+      sync: syncRes,
+      songs: listSongs(),
+      settings: sanitizeSettingsForClient(readSettings()),
+      error: syncRes.error,
+    });
+  } catch (err) {
+    return res.status(400).json({ error: err?.message || 'Could not configure Google Drive backup.' });
+  }
+});
+
+app.post('/api/sync/drive/now', requireLocalOnly, async (_req, res) => {
+  res.locals.skipAutoSync = true;
+  const result = await syncWithDriveBackup({ onChanged: notifyLibrarySynced });
+  return res.status(result.ok ? 200 : 400).json({
+    ...result,
+    songs: listSongs(),
+    playlists: listPlaylists(),
+    settings: sanitizeSettingsForClient(readSettings()),
+  });
+});
+
+app.post('/api/sync/all', requireLocalOnly, async (_req, res) => {
+  res.locals.skipAutoSync = true;
+  const results = await syncAllCloudBackends({ onChanged: notifyLibrarySynced });
+  return res.json({
+    ok: true,
+    results,
+    songs: listSongs(),
+    playlists: listPlaylists(),
+    settings: sanitizeSettingsForClient(readSettings()),
+  });
 });
 
 // ---------------------------------------------------------------------------

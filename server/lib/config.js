@@ -89,6 +89,22 @@ export const DEFAULT_SETTINGS = {
   fontScale: 1.0,
   reducedMotion: false,
   useCoverPalette: true,
+  // Music folder export & auto-discovery
+  musicFolderDir: '', // empty -> OS ~/Music/LyricStage
+  autoMirrorMusicFolder: true,
+  // Primary Cloud Database & MP3 Storage (private PHP + MySQL API)
+  cloudDbEnabled: false,
+  cloudDbUrl: '',
+  cloudDbToken: '', // stored strictly locally (SHA-256 hash lives on server)
+  cloudDbLastAt: 0,
+  cloudDbLastStatus: '',
+  // Backup Plan: Google Drive folder (local synced folder OR Apps Script Web App)
+  driveBackupEnabled: false,
+  driveBackupDir: '', // e.g. G:\My Drive\LyricStage
+  driveBackupUrl: '', // optional https://script.google.com/macros/s/.../exec
+  driveBackupToken: '', // stored strictly locally
+  driveBackupLastAt: 0,
+  driveBackupLastStatus: '',
   // Dual Sync (Private GitHub JSON cloud vault + LAN pairing)
   syncDeviceId: '',
   syncDeviceName: '',
@@ -145,7 +161,12 @@ export function writeSettings(patch) {
   const next = { ...current };
   for (const [k, v] of Object.entries(patch || {})) {
     if (!(k in DEFAULT_SETTINGS)) continue;
-    if (k === 'apiKey' || k === 'cloudSyncToken') {
+    if (
+      k === 'apiKey' ||
+      k === 'cloudSyncToken' ||
+      k === 'cloudDbToken' ||
+      k === 'driveBackupToken'
+    ) {
       if (typeof v === 'string' && v !== '__KEEP__') {
         next[k] = v.trim();
       }
@@ -179,6 +200,29 @@ export function resolveCloudToken(explicitToken) {
   return (settings.cloudSyncToken || process.env.LYRICSTAGE_SYNC_TOKEN || '').trim();
 }
 
+export function resolveCloudDbToken(explicitToken) {
+  if (explicitToken && String(explicitToken).trim() && explicitToken !== '__KEEP__') {
+    return String(explicitToken).trim();
+  }
+  const settings = readSettings();
+  return (settings.cloudDbToken || process.env.LYRICSTAGE_CLOUD_DB_TOKEN || '').trim();
+}
+
+export function resolveDriveBackupToken(explicitToken) {
+  if (explicitToken && String(explicitToken).trim() && explicitToken !== '__KEEP__') {
+    return String(explicitToken).trim();
+  }
+  const settings = readSettings();
+  return (settings.driveBackupToken || process.env.LYRICSTAGE_DRIVE_BACKUP_TOKEN || '').trim();
+}
+
+function maskSecret(val) {
+  const s = String(val || '').trim();
+  if (!s) return '';
+  if (s.length <= 8) return '••••••••';
+  return `${s.slice(0, 4)}••••••••${s.slice(-4)}`;
+}
+
 export function sanitizeSettingsForClient(settings) {
   const effectiveKey = resolveApiKey(settings?.apiKey);
   const keySource = settings?.apiKey
@@ -186,30 +230,38 @@ export function sanitizeSettingsForClient(settings) {
     : process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY
       ? 'env'
       : 'none';
-  const masked =
-    effectiveKey.length > 8
-      ? `${effectiveKey.slice(0, 4)}••••••••${effectiveKey.slice(-4)}`
-      : effectiveKey
-        ? '••••••••'
-        : '';
+  const masked = maskSecret(effectiveKey);
 
   const effectiveCloudToken = resolveCloudToken(settings?.cloudSyncToken);
-  const cloudTokenMasked =
-    effectiveCloudToken.length > 8
-      ? `${effectiveCloudToken.slice(0, 4)}••••••••${effectiveCloudToken.slice(-4)}`
-      : effectiveCloudToken
-        ? '••••••••'
-        : '';
+  const cloudTokenMasked = maskSecret(effectiveCloudToken);
+
+  const effectiveDbToken = resolveCloudDbToken(settings?.cloudDbToken);
+  const cloudDbTokenMasked = maskSecret(effectiveDbToken);
+
+  const effectiveDriveToken = resolveDriveBackupToken(settings?.driveBackupToken);
+  const driveBackupTokenMasked = maskSecret(effectiveDriveToken);
+
+  const defaultMusicDir = path.join(os.homedir(), 'Music', 'LyricStage');
+  const resolvedMusicFolderDir = String(
+    settings?.musicFolderDir || process.env.LYRICSTAGE_MUSIC_DIR || defaultMusicDir
+  ).trim();
 
   return {
     ...settings,
     apiKey: undefined,
     cloudSyncToken: undefined,
+    cloudDbToken: undefined,
+    driveBackupToken: undefined,
     hasApiKey: Boolean(effectiveKey),
     apiKeyMasked: masked,
     apiKeySource: keySource,
     hasCloudToken: Boolean(effectiveCloudToken),
     cloudTokenMasked,
+    hasCloudDbToken: Boolean(effectiveDbToken),
+    cloudDbTokenMasked,
+    hasDriveBackupToken: Boolean(effectiveDriveToken),
+    driveBackupTokenMasked,
+    resolvedMusicFolderDir,
     models: GEMINI_MODELS,
     languages: TARGET_LANGUAGES,
   };

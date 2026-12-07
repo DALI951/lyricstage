@@ -7,6 +7,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import '../models/song.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
+import 'sync_manager.dart';
 
 enum RepeatModeKind { off, all, one }
 
@@ -25,6 +26,7 @@ class YouTubeBridge {
 /// the currently playing song — playback only stops when paused or another song starts!
 class PlayerController extends ChangeNotifier {
   final LibraryRepository repo;
+  final SyncManager? sync;
   final AudioPlayer _audio = AudioPlayer();
   final YouTubeBridge ytBridge = YouTubeBridge();
 
@@ -54,7 +56,7 @@ class PlayerController extends ChangeNotifier {
   double _ytLastSec = 0;
   DateTime _ytLastPoll = DateTime.now();
 
-  PlayerController(this.repo) {
+  PlayerController(this.repo, {this.sync}) {
     _initAudio();
   }
 
@@ -230,6 +232,19 @@ class PlayerController extends ChangeNotifier {
     // Local, Suno, or YouTube audio-only -> plays via Android Foreground Service
     // (just_audio_background) so music keeps playing when the phone screen is locked!
     var file = repo.getAudioFile(song);
+    if (file == null && sync != null && (sync!.isCloudDbConfigured || sync!.isDriveBackupConfigured)) {
+      loadingAudio = true;
+      statusNotice = 'Fetching MP3 from Cloud DB…';
+      notifyListeners();
+      file = await sync!.tryDownloadAudioFromCloudOrDrive(song).catchError((_) => null);
+      song = repo.getById(id) ?? song;
+      loadingAudio = false;
+      statusNotice = null;
+      if (_playingSongId != id) {
+        notifyListeners();
+        return;
+      }
+    }
     if (file == null && song.isYouTube) {
       loadingAudio = true;
       statusNotice = 'Downloading YouTube audio & cover photo…';
@@ -239,6 +254,7 @@ class PlayerController extends ChangeNotifier {
           song: song,
           repo: repo,
           autoTreatIfNoLyrics: false,
+          fetchFromCloud: sync?.tryDownloadAudioFromCloudOrDrive,
           onProgress: (m) {
             if (_playingSongId == id) {
               statusNotice = m;
@@ -262,9 +278,13 @@ class PlayerController extends ChangeNotifier {
       }
     } else if (file == null && song.isSuno) {
       loadingAudio = true;
-      statusNotice = 'Checking Suno audio cache…';
+      statusNotice = 'Checking Cloud DB & Suno audio…';
       notifyListeners();
-      file = await MediaImporter.ensureSunoAudioCached(song, repo);
+      file = await MediaImporter.ensureSunoAudioCached(
+        song,
+        repo,
+        fetchFromCloud: sync?.tryDownloadAudioFromCloudOrDrive,
+      );
       unawaited(MediaImporter.ensureCoverCached(song, repo));
       song = repo.getById(id) ?? song;
       loadingAudio = false;

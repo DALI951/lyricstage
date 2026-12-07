@@ -273,6 +273,18 @@ class LibraryRepository extends ChangeNotifier {
     final fileName = 'audio$cleanExt';
     final file = File('${dir.path}/$fileName');
     await file.writeAsBytes(bytes, flush: true);
+    // Remove stale audio.* with a different extension (e.g. upgrading .m4a -> .mp3)
+    try {
+      await for (final ent in dir.list()) {
+        if (ent is File) {
+          final base = ent.uri.pathSegments.last;
+          if (base != fileName &&
+              RegExp(r'^audio\.[a-z0-9]+$', caseSensitive: false).hasMatch(base)) {
+            await ent.delete().catchError((_) => ent);
+          }
+        }
+      }
+    } catch (_) {}
     final idx = _songs.indexWhere((s) => s.id == songId);
     if (idx < 0) return null;
     final updated = _songs[idx].copyWith(
@@ -401,8 +413,14 @@ class LibraryRepository extends ChangeNotifier {
     for (final s in _songs) {
       final af = getAudioFile(s);
       final cf = getCoverFile(s);
+      String audioExt = '';
+      if (af != null) {
+        final dot = s.localAudioFile.lastIndexOf('.');
+        audioExt = dot >= 0 ? s.localAudioFile.substring(dot).toLowerCase() : '.mp3';
+      }
       inv[s.id] = {
         'hasAudio': af != null,
+        'audioExt': audioExt,
         'audioSizeBytes': af != null ? af.lengthSync() : 0,
         'hasCover': cf != null,
       };

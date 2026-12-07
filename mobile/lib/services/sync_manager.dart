@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
+import '../models/song.dart';
 import 'crypto_vault.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
@@ -63,10 +64,20 @@ class SyncManager extends ChangeNotifier {
   String cloudBranch = 'main';
   bool cloudEnabled = false;
 
+  // Primary Cloud Database & MP3 Storage (private PHP + MySQL API)
+  String cloudDbUrl = '';
+  bool cloudDbEnabled = false;
+
+  // Backup Plan: Google Drive Apps Script Web App
+  String driveBackupUrl = '';
+  bool driveBackupEnabled = false;
+
   // Stored strictly inside hardware-backed Android Keystore (FlutterSecureStorage)
   String _geminiApiKey = '';
   String _pcSyncToken = '';
   String _cloudToken = '';
+  String _cloudDbToken = '';
+  String _driveBackupToken = '';
 
   String get geminiApiKey => _geminiApiKey;
   bool get hasApiKey => _geminiApiKey.isNotEmpty;
@@ -76,6 +87,16 @@ class SyncManager extends ChangeNotifier {
   String get cloudTokenMasked => _mask(_cloudToken);
   bool get isCloudConfigured =>
       cloudEnabled && cloudRepo.isNotEmpty && _cloudToken.isNotEmpty;
+  bool get hasCloudDbToken => _cloudDbToken.isNotEmpty;
+  String get cloudDbTokenMasked => _mask(_cloudDbToken);
+  bool get isCloudDbConfigured =>
+      cloudDbEnabled && cloudDbUrl.isNotEmpty && _cloudDbToken.isNotEmpty;
+  bool get hasDriveBackupToken => _driveBackupToken.isNotEmpty;
+  String get driveBackupTokenMasked => _mask(_driveBackupToken);
+  bool get isDriveBackupConfigured =>
+      driveBackupEnabled && driveBackupUrl.isNotEmpty && _driveBackupToken.isNotEmpty;
+  bool get hasAnySyncChannel =>
+      isPcPaired || isCloudDbConfigured || isDriveBackupConfigured || isCloudConfigured;
 
   SyncManager(this.repo);
 
@@ -102,20 +123,26 @@ class SyncManager extends ChangeNotifier {
     cloudRepo = prefs.getString('ls_cloud_repo') ?? '';
     cloudBranch = prefs.getString('ls_cloud_branch') ?? 'main';
     cloudEnabled = prefs.getBool('ls_cloud_enabled') ?? false;
+    cloudDbUrl = prefs.getString('ls_cloud_db_url') ?? '';
+    cloudDbEnabled = prefs.getBool('ls_cloud_db_enabled') ?? false;
+    driveBackupUrl = prefs.getString('ls_drive_backup_url') ?? '';
+    driveBackupEnabled = prefs.getBool('ls_drive_backup_enabled') ?? false;
     lastSyncAt = prefs.getInt('ls_last_sync_at') ?? 0;
     statusMessage = prefs.getString('ls_last_status') ?? 'Ready to sync';
 
     _geminiApiKey = (await _secure.read(key: 'ls_gemini_key')) ?? '';
     _pcSyncToken = (await _secure.read(key: 'ls_pc_sync_token')) ?? '';
     _cloudToken = (await _secure.read(key: 'ls_cloud_token')) ?? '';
+    _cloudDbToken = (await _secure.read(key: 'ls_cloud_db_token')) ?? '';
+    _driveBackupToken = (await _secure.read(key: 'ls_drive_backup_token')) ?? '';
 
     repo.onLocalMutation = scheduleAutoSync;
     initialized = true;
     notifyListeners();
 
     _startPeriodicLoop();
-    if (isPcPaired || isCloudConfigured) {
-      // Quiet boot sync: tries LAN first (2.5s timeout), always updates Cloud!
+    if (hasAnySyncChannel) {
+      // Quiet boot sync: tries LAN first (2.5s timeout), Cloud DB (with Drive fallback) & GitHub!
       unawaited(syncAll(quiet: true));
     }
   }
@@ -123,14 +150,14 @@ class SyncManager extends ChangeNotifier {
   void _startPeriodicLoop() {
     _periodic?.cancel();
     _periodic = Timer.periodic(const Duration(minutes: 5), (_) {
-      if (!busy && (isPcPaired || isCloudConfigured)) {
+      if (!busy && hasAnySyncChannel) {
         unawaited(syncAll(quiet: true));
       }
     });
   }
 
   void scheduleAutoSync({bool urgent = false}) {
-    if (!isPcPaired && !isCloudConfigured) return;
+    if (!hasAnySyncChannel) return;
     if (busy) {
       // Never drop changes made while another sync is in flight!
       _pendingResync = true;
@@ -157,7 +184,7 @@ class SyncManager extends ChangeNotifier {
 
   /// Flushes any queued local change immediately (e.g. when the app moves to background).
   Future<void> flushPendingSync() async {
-    if (!isPcPaired && !isCloudConfigured) return;
+    if (!hasAnySyncChannel) return;
     if (_debounce != null && _debounce!.isActive) {
       _debounce!.cancel();
       _debounce = null;
@@ -174,7 +201,7 @@ class SyncManager extends ChangeNotifier {
     if (!_pendingResync) return;
     _pendingResync = false;
     Timer(const Duration(milliseconds: 150), () {
-      if (!busy && (isPcPaired || isCloudConfigured)) {
+      if (!busy && hasAnySyncChannel) {
         unawaited(syncAll(quiet: true));
       }
     });
@@ -361,8 +388,8 @@ class SyncManager extends ChangeNotifier {
       await _applyPcConfig(cfg);
       await markOnboardingComplete();
       busy = false;
-      if (isCloudConfigured) {
-        final res = await syncWithGitHubCloud();
+      if (isCloudDbConfigured || isDriveBackupConfigured || isCloudConfigured) {
+        final res = await syncAll();
         return 'Setup complete! $res';
       }
       const msg = 'API key & settings imported from PC setup code!';
@@ -499,7 +526,43 @@ class SyncManager extends ChangeNotifier {
         await prefs.setBool('ls_cloud_enabled', cloudEnabled);
       }
     }
+    if (cfg['cloudDb'] is Map) {
+      final db = Map<String, dynamic>.from(cfg['cloudDb'] as Map);
+      final u = normalizeCloudDbUrl((db['url'] ?? '').toString());
+      final tok = (db['token'] ?? '').toString().trim();
+      if (u.isNotEmpty && tok.isNotEmpty) {
+        cloudDbUrl = u;
+        cloudDbEnabled = db['enabled'] != false;
+        _cloudDbToken = tok;
+        await _secure.write(key: 'ls_cloud_db_token', value: tok);
+        await prefs.setString('ls_cloud_db_url', cloudDbUrl);
+        await prefs.setBool('ls_cloud_db_enabled', cloudDbEnabled);
+      }
+    }
+    if (cfg['driveBackup'] is Map) {
+      final dr = Map<String, dynamic>.from(cfg['driveBackup'] as Map);
+      final u = (dr['url'] ?? '').toString().trim();
+      final tok = (dr['token'] ?? '').toString().trim();
+      if (u.startsWith('https://') && tok.isNotEmpty) {
+        driveBackupUrl = u;
+        driveBackupEnabled = dr['enabled'] != false;
+        _driveBackupToken = tok;
+        await _secure.write(key: 'ls_drive_backup_token', value: tok);
+        await prefs.setString('ls_drive_backup_url', driveBackupUrl);
+        await prefs.setBool('ls_drive_backup_enabled', driveBackupEnabled);
+      }
+    }
     notifyListeners();
+  }
+
+  static String normalizeCloudDbUrl(String raw) {
+    final s = raw.trim().replaceAll(RegExp(r'/+$'), '');
+    if (s.isEmpty) return '';
+    if (!s.startsWith('http://') && !s.startsWith('https://')) return '';
+    if (RegExp(r'\.php(\?.*)?$', caseSensitive: false).hasMatch(s)) {
+      return s.split('?').first;
+    }
+    return '$s/api.php';
   }
 
   Future<void> unpairPc() async {
@@ -575,7 +638,15 @@ class SyncManager extends ChangeNotifier {
               .get(Uri.parse('$pcLanUrl/api/sync/songs/$sid/audio'), headers: headers)
               .timeout(const Duration(seconds: 60));
           if (ar.statusCode == 200 && ar.bodyBytes.isNotEmpty) {
-            await repo.saveLocalAudioBytes(sid, ar.bodyBytes, ext: ext, mime: mime);
+            final saved =
+                await repo.saveLocalAudioBytes(sid, ar.bodyBytes, ext: ext, mime: mime);
+            if (saved != null) {
+              final f = repo.getAudioFile(saved);
+              if (f != null) {
+                await MediaImporter.exportSongAudioToMusicFolder(saved, f,
+                    extOverride: ext, mimeOverride: mime);
+              }
+            }
             dlAudio++;
           }
         } catch (_) {}
@@ -860,13 +931,18 @@ class SyncManager extends ChangeNotifier {
           await MediaImporter.ensureCoverCached(s, repo).catchError((_) => null);
         }
         if (s.source == 'suno' && !repo.hasLocalAudio(s)) {
-          await MediaImporter.ensureSunoAudioCached(s, repo).catchError((_) => null);
+          await MediaImporter.ensureSunoAudioCached(
+            s,
+            repo,
+            fetchFromCloud: tryDownloadAudioFromCloudOrDrive,
+          ).catchError((_) => null);
         } else if (s.isYouTube && !repo.hasLocalAudio(s)) {
-          // Auto-download YouTube audio-only + cover so offline / screen-off playback works!
+          // Auto-download YouTube audio (checks Cloud DB -> Drive -> direct YouTube!)
           await MediaImporter.downloadAudioForExistingYouTubeSong(
             song: s,
             repo: repo,
             autoTreatIfNoLyrics: false,
+            fetchFromCloud: tryDownloadAudioFromCloudOrDrive,
           ).catchError((_) => (song: s, musicPath: ''));
         }
       }
@@ -885,6 +961,7 @@ class SyncManager extends ChangeNotifier {
     final clear = await CryptoVault.decryptEnvelope(file.data!, passphrase);
     final key = (clear['apiKey'] ?? '').toString().trim();
     if (key.isEmpty) throw Exception('Vault contained no API key.');
+    await _applyPcConfig(clear);
     await saveApiKey(key, model: clear['model']?.toString());
   }
 
@@ -896,6 +973,14 @@ class SyncManager extends ChangeNotifier {
       'model': geminiModel,
       'customLang': customLang,
       'exportedFrom': deviceName,
+      if (cloudDbUrl.isNotEmpty && _cloudDbToken.isNotEmpty)
+        'cloudDb': {'enabled': cloudDbEnabled, 'url': cloudDbUrl, 'token': _cloudDbToken},
+      if (driveBackupUrl.isNotEmpty && _driveBackupToken.isNotEmpty)
+        'driveBackup': {
+          'enabled': driveBackupEnabled,
+          'url': driveBackupUrl,
+          'token': _driveBackupToken,
+        },
     }, passphrase);
     final existing = await _readGhJson(_vaultFile);
     final res = await http.put(
@@ -913,8 +998,543 @@ class SyncManager extends ChangeNotifier {
     }
   }
 
-  /// Tries direct PC LAN sync first (for MP3s & API key) if paired & reachable,
-  /// then syncs Private GitHub Cloud so phone & cloud stay in lockstep anywhere!
+  // ---------------------------------------------------------------------------
+  // Primary Cloud Database & MP3 Storage (private PHP + MySQL API)
+  // ---------------------------------------------------------------------------
+
+  Map<String, String> _dbHeaders(String token, [Map<String, String>? extra]) => {
+        'X-LyricStage-Token': token,
+        'Authorization': 'Bearer $token',
+        'User-Agent': 'LyricStage-Android/2.3.0',
+        if (extra != null) ...extra,
+      };
+
+  Future<String> setupCloudDb({
+    required String url,
+    required String token,
+    bool enabled = true,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!enabled) {
+      cloudDbEnabled = false;
+      await prefs.setBool('ls_cloud_db_enabled', false);
+      await _setStatus('Cloud DB paused.');
+      return 'Cloud DB sync paused.';
+    }
+    final cleanUrl = normalizeCloudDbUrl(url);
+    final tok = token.trim().isNotEmpty ? token.trim() : _cloudDbToken;
+    if (cleanUrl.isEmpty) {
+      throw Exception('Enter a valid Cloud DB API URL (https://.../api.php).');
+    }
+    if (tok.isEmpty) {
+      throw Exception('Enter your Cloud DB API token.');
+    }
+
+    busy = true;
+    await _setStatus('Checking Cloud DB connection…');
+    try {
+      final res = await http
+          .get(Uri.parse('$cleanUrl?action=status'), headers: _dbHeaders(tok))
+          .timeout(const Duration(seconds: 12));
+      final body = jsonDecode(res.body) as Map<String, dynamic>;
+      if (res.statusCode != 200 || body['ok'] != true) {
+        throw Exception(body['error'] ?? 'Cloud DB returned HTTP ${res.statusCode}');
+      }
+      cloudDbUrl = cleanUrl;
+      cloudDbEnabled = true;
+      _cloudDbToken = tok;
+      await _secure.write(key: 'ls_cloud_db_token', value: tok);
+      await prefs.setString('ls_cloud_db_url', cloudDbUrl);
+      await prefs.setBool('ls_cloud_db_enabled', true);
+      await markOnboardingComplete();
+      busy = false;
+      return await syncWithCloudDb();
+    } catch (e) {
+      busy = false;
+      await _setStatus('Cloud DB setup error: $e');
+      rethrow;
+    }
+  }
+
+  Future<bool> _uploadMediaToCloudDb({
+    required String remoteSongId,
+    required String kind,
+    required File file,
+    required String ext,
+  }) async {
+    final bytes = await file.readAsBytes();
+    if (bytes.length < (kind == 'audio' ? 1024 : 128)) return false;
+    final cleanExt = ext.startsWith('.') ? ext.toLowerCase() : '.$ext';
+    const chunkSize = 1200 * 1024; // 1.2 MB chunks
+
+    if (bytes.length <= chunkSize) {
+      final uri = Uri.parse(cloudDbUrl).replace(queryParameters: {
+        'action': 'upload_media',
+        'songId': remoteSongId,
+        'kind': kind,
+        'ext': cleanExt,
+      });
+      final res = await http
+          .post(
+            uri,
+            headers: _dbHeaders(_cloudDbToken, {'Content-Type': 'application/octet-stream'}),
+            body: bytes,
+          )
+          .timeout(const Duration(seconds: 60));
+      if (res.statusCode != 200) return false;
+      final j = jsonDecode(res.body);
+      return j is Map && j['ok'] == true;
+    }
+
+    final uploadId = LibraryRepository.createId('u');
+    final totalChunks = (bytes.length / chunkSize).ceil();
+    for (var i = 0; i < totalChunks; i++) {
+      final start = i * chunkSize;
+      final end = (start + chunkSize > bytes.length) ? bytes.length : start + chunkSize;
+      final slice = bytes.sublist(start, end);
+      final uri = Uri.parse(cloudDbUrl).replace(queryParameters: {
+        'action': 'upload_chunk',
+        'uploadId': uploadId,
+        'songId': remoteSongId,
+        'kind': kind,
+        'ext': cleanExt,
+        'chunkIndex': '$i',
+        'totalChunks': '$totalChunks',
+      });
+      var ok = false;
+      for (var attempt = 0; attempt < 2; attempt++) {
+        try {
+          final res = await http
+              .post(
+                uri,
+                headers: _dbHeaders(_cloudDbToken, {'Content-Type': 'application/octet-stream'}),
+                body: slice,
+              )
+              .timeout(const Duration(seconds: 45));
+          if (res.statusCode == 200) {
+            final j = jsonDecode(res.body);
+            if (j is Map && j['ok'] == true) {
+              ok = true;
+              break;
+            }
+          }
+        } catch (_) {}
+      }
+      if (!ok) return false;
+    }
+    return true;
+  }
+
+  Future<File?> _downloadMediaFromCloudDb({
+    required String remoteSongId,
+    required String localSongId,
+    required String kind,
+    String fallbackExt = '.mp3',
+    bool mirrorAudioToMusic = true,
+  }) async {
+    if (!isCloudDbConfigured) return null;
+    final uri = Uri.parse(cloudDbUrl).replace(queryParameters: {
+      'action': 'download_media',
+      'songId': remoteSongId,
+      'kind': kind,
+    });
+    final res = await http
+        .get(uri, headers: _dbHeaders(_cloudDbToken))
+        .timeout(const Duration(seconds: 90));
+    if (res.statusCode != 200 || res.bodyBytes.isEmpty) return null;
+
+    if (kind == 'audio') {
+      if (res.bodyBytes.length < 1024 || !isValidAudioBytes(res.bodyBytes)) {
+        return null;
+      }
+      final hdrExt = (res.headers['x-lyricstage-ext'] ?? '').trim().toLowerCase();
+      final ext = hdrExt.startsWith('.') && hdrExt.length >= 3
+          ? hdrExt
+          : (fallbackExt.startsWith('.') ? fallbackExt : '.$fallbackExt');
+      final mime = LibraryRepository.mimeTypeForExt(ext);
+      final saved = await repo.saveLocalAudioBytes(
+        localSongId,
+        res.bodyBytes,
+        ext: ext,
+        mime: mime,
+      );
+      if (saved == null) return null;
+      final f = repo.getAudioFile(saved);
+      if (f != null && mirrorAudioToMusic) {
+        await MediaImporter.exportSongAudioToMusicFolder(saved, f,
+            extOverride: ext, mimeOverride: mime);
+      }
+      return f;
+    } else {
+      if (res.bodyBytes.length < 128) return null;
+      final hdrExt = (res.headers['x-lyricstage-ext'] ?? '').trim().toLowerCase();
+      final ext = hdrExt.startsWith('.') ? hdrExt : fallbackExt;
+      await repo.saveLocalCoverBytes(localSongId, res.bodyBytes, ext: ext);
+      final s = repo.getById(localSongId);
+      return s != null ? repo.getCoverFile(s) : null;
+    }
+  }
+
+  /// Fast single-song lookup from Primary Cloud DB -> Google Drive Backup.
+  /// Also mirrors any downloaded MP3 directly into public `Music/LyricStage/`.
+  Future<File?> tryDownloadAudioFromCloudOrDrive(SongRecord song) async {
+    if (isCloudDbConfigured) {
+      try {
+        final f = await _downloadMediaFromCloudDb(
+          remoteSongId: song.id,
+          localSongId: song.id,
+          kind: 'audio',
+        );
+        if (f != null) return f;
+      } catch (_) {}
+    }
+    if (isDriveBackupConfigured) {
+      try {
+        final uri = Uri.parse(driveBackupUrl).replace(queryParameters: {
+          'action': 'download_media',
+          'songId': song.id,
+          'kind': 'audio',
+          'token': _driveBackupToken,
+        });
+        final dr = await http.get(uri).timeout(const Duration(seconds: 60));
+        if (dr.statusCode == 200) {
+          final dj = jsonDecode(dr.body);
+          if (dj is Map && dj['ok'] == true && dj['dataB64'] != null) {
+            final bytes = base64Decode(dj['dataB64'].toString());
+            if (bytes.length >= 1024 && isValidAudioBytes(bytes)) {
+              final rawExt = (dj['ext'] ?? '.mp3').toString().toLowerCase();
+              final ext = rawExt.startsWith('.') ? rawExt : '.$rawExt';
+              final mime = LibraryRepository.mimeTypeForExt(ext);
+              final saved = await repo.saveLocalAudioBytes(
+                song.id,
+                bytes,
+                ext: ext,
+                mime: mime,
+                audioSource: 'drive-backup',
+              );
+              if (saved != null) {
+                final f = repo.getAudioFile(saved);
+                if (f != null) {
+                  await MediaImporter.exportSongAudioToMusicFolder(saved, f,
+                      extOverride: ext, mimeOverride: mime);
+                }
+                return f;
+              }
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  Future<String> syncWithCloudDb({bool fallbackToDrive = true}) async {
+    if (!isCloudDbConfigured) throw Exception('Cloud DB is not configured.');
+    busy = true;
+    await _setStatus('Syncing songs & MP3s with Cloud DB…');
+    try {
+      final snap =
+          repo.buildPortableSnapshot(deviceId: deviceId, deviceName: deviceName);
+      final exRes = await http
+          .post(
+            Uri.parse('$cloudDbUrl?action=exchange'),
+            headers: _dbHeaders(_cloudDbToken, {'Content-Type': 'application/json'}),
+            body: jsonEncode({
+              ...snap,
+              'audioInventory': repo.buildAudioInventory(),
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (exRes.statusCode == 401) {
+        throw Exception('Cloud DB rejected API token.');
+      }
+      if (exRes.statusCode != 200) {
+        throw Exception('Cloud DB returned HTTP ${exRes.statusCode}.');
+      }
+      final data = jsonDecode(exRes.body) as Map<String, dynamic>;
+      if (data['ok'] != true) {
+        throw Exception(data['error'] ?? 'Cloud DB exchange failed.');
+      }
+      final merged = data['snapshot'] is Map
+          ? await repo.mergeRemoteSnapshot(
+              Map<String, dynamic>.from(data['snapshot'] as Map))
+          : const MergeResult(changed: false, added: 0, updated: 0, deleted: 0);
+
+      SongRecord? resolveLocal(String remoteId, String clientId) =>
+          repo.getById(remoteId) ??
+          (clientId.isNotEmpty ? repo.getById(clientId) : null);
+
+      var dlAudio = 0;
+      final avail = (data['availableAudioOnServer'] as List?) ?? const [];
+      for (final item in avail) {
+        if (item is! Map) continue;
+        final rid = (item['id'] ?? '').toString();
+        final cid = (item['clientSongId'] ?? rid).toString();
+        final ext = (item['ext'] ?? '.mp3').toString();
+        final local = resolveLocal(rid, cid);
+        if (rid.isEmpty || local == null) continue;
+        await _setStatus('Downloading MP3 (${dlAudio + 1}/${avail.length})…');
+        try {
+          final f = await _downloadMediaFromCloudDb(
+            remoteSongId: rid,
+            localSongId: local.id,
+            kind: 'audio',
+            fallbackExt: ext,
+          );
+          if (f != null) dlAudio++;
+        } catch (_) {}
+      }
+
+      var ulAudio = 0;
+      final missing = (data['missingAudioOnServer'] as List?) ?? const [];
+      for (final entry in missing) {
+        final rid = entry is Map ? (entry['id'] ?? '').toString() : entry.toString();
+        final cid = entry is Map ? (entry['clientSongId'] ?? rid).toString() : rid;
+        final local = resolveLocal(rid, cid);
+        if (rid.isEmpty || local == null) continue;
+        final file = repo.getAudioFile(local);
+        if (file == null) continue;
+        final dot = local.localAudioFile.lastIndexOf('.');
+        final ext = dot >= 0 ? local.localAudioFile.substring(dot) : '.mp3';
+        await _setStatus('Uploading MP3 (${ulAudio + 1}/${missing.length})…');
+        try {
+          final ok = await _uploadMediaToCloudDb(
+            remoteSongId: rid,
+            kind: 'audio',
+            file: file,
+            ext: ext,
+          );
+          if (ok) ulAudio++;
+        } catch (_) {}
+      }
+
+      // Sync covers bidirectionally
+      final availCov = (data['availableCoversOnServer'] as List?) ?? const [];
+      for (final item in availCov) {
+        if (item is! Map) continue;
+        final rid = (item['id'] ?? '').toString();
+        final cid = (item['clientSongId'] ?? rid).toString();
+        final local = resolveLocal(rid, cid);
+        if (rid.isEmpty || local == null) continue;
+        await _downloadMediaFromCloudDb(
+          remoteSongId: rid,
+          localSongId: local.id,
+          kind: 'cover',
+          fallbackExt: (item['ext'] ?? '.jpg').toString(),
+          mirrorAudioToMusic: false,
+        ).catchError((_) => null);
+      }
+
+      final missingCov = (data['missingCoversOnServer'] as List?) ?? const [];
+      for (final entry in missingCov) {
+        final rid = entry is Map ? (entry['id'] ?? '').toString() : entry.toString();
+        final cid = entry is Map ? (entry['clientSongId'] ?? rid).toString() : rid;
+        final local = resolveLocal(rid, cid);
+        if (rid.isEmpty || local == null) continue;
+        final cf = repo.getCoverFile(local);
+        if (cf == null) continue;
+        final dot = local.localCoverFile.lastIndexOf('.');
+        final ext = dot >= 0 ? local.localCoverFile.substring(dot) : '.jpg';
+        await _uploadMediaToCloudDb(
+          remoteSongId: rid,
+          kind: 'cover',
+          file: cf,
+          ext: ext,
+        ).catchError((_) => false);
+      }
+
+      final msg =
+          'DB ✓  +${merged.added} ~${merged.updated} -${merged.deleted} · ↓$dlAudio ↑$ulAudio MP3';
+      await _setStatus(msg, markTime: true);
+      return msg;
+    } catch (e) {
+      if (fallbackToDrive && isDriveBackupConfigured) {
+        busy = false;
+        final fb = await syncWithDriveBackup();
+        return 'DB offline → $fb';
+      }
+      rethrow;
+    } finally {
+      busy = false;
+      notifyListeners();
+      _drainPendingResync();
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Backup Plan: Google Drive Apps Script Web App Folder Sync
+  // ---------------------------------------------------------------------------
+
+  Future<String> setupDriveBackup({
+    required String url,
+    required String token,
+    bool enabled = true,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!enabled) {
+      driveBackupEnabled = false;
+      await prefs.setBool('ls_drive_backup_enabled', false);
+      await _setStatus('Drive backup paused.');
+      return 'Google Drive backup paused.';
+    }
+    final cleanUrl = url.trim();
+    final tok = token.trim().isNotEmpty ? token.trim() : _driveBackupToken;
+    if (!cleanUrl.startsWith('https://')) {
+      throw Exception('Enter your Google Apps Script Web App URL (https://script.google.com/...).');
+    }
+    if (tok.isEmpty) {
+      throw Exception('Enter the secret token configured in your Apps Script.');
+    }
+    driveBackupUrl = cleanUrl;
+    driveBackupEnabled = true;
+    _driveBackupToken = tok;
+    await _secure.write(key: 'ls_drive_backup_token', value: tok);
+    await prefs.setString('ls_drive_backup_url', driveBackupUrl);
+    await prefs.setBool('ls_drive_backup_enabled', true);
+    notifyListeners();
+    return await syncWithDriveBackup();
+  }
+
+  Future<String> syncWithDriveBackup() async {
+    if (!isDriveBackupConfigured) {
+      throw Exception('Google Drive backup is not configured.');
+    }
+    busy = true;
+    await _setStatus('Syncing with Google Drive backup…');
+    try {
+      final readUri = Uri.parse(driveBackupUrl).replace(queryParameters: {
+        'action': 'read_snapshot',
+        'token': _driveBackupToken,
+      });
+      final rr = await http.get(readUri).timeout(const Duration(seconds: 30));
+      if (rr.statusCode != 200) {
+        throw Exception('Drive backup HTTP ${rr.statusCode}');
+      }
+      final rj = jsonDecode(rr.body) as Map<String, dynamic>;
+      if (rj['ok'] != true) {
+        throw Exception(rj['error'] ?? 'Drive backup rejected token.');
+      }
+
+      var merged = const MergeResult(changed: false, added: 0, updated: 0, deleted: 0);
+      if (rj['exists'] == true && rj['snapshot'] is Map) {
+        merged = await repo.mergeRemoteSnapshot(
+            Map<String, dynamic>.from(rj['snapshot'] as Map));
+      }
+
+      final remoteMedia = (rj['media'] is Map)
+          ? Map<String, dynamic>.from(rj['media'] as Map)
+          : const <String, dynamic>{};
+      var dlAudio = 0;
+      var ulAudio = 0;
+
+      for (final s in List.of(repo.songs)) {
+        final rm = remoteMedia[s.id] is Map ? remoteMedia[s.id] as Map : const {};
+        final hasLocal = repo.hasLocalAudio(s);
+        if (!hasLocal && rm['hasAudio'] == true) {
+          try {
+            final dq = Uri.parse(driveBackupUrl).replace(queryParameters: {
+              'action': 'download_media',
+              'songId': s.id,
+              'kind': 'audio',
+              'token': _driveBackupToken,
+            });
+            final dr = await http.get(dq).timeout(const Duration(seconds: 60));
+            final dj = jsonDecode(dr.body);
+            if (dj is Map && dj['ok'] == true && dj['dataB64'] != null) {
+              final bytes = base64Decode(dj['dataB64'].toString());
+              if (bytes.length >= 1024 && isValidAudioBytes(bytes)) {
+                final rawExt = (dj['ext'] ?? '.mp3').toString().toLowerCase();
+                final ext = rawExt.startsWith('.') ? rawExt : '.$rawExt';
+                final mime = LibraryRepository.mimeTypeForExt(ext);
+                final saved = await repo.saveLocalAudioBytes(
+                  s.id,
+                  bytes,
+                  ext: ext,
+                  mime: mime,
+                  audioSource: 'drive-backup',
+                );
+                if (saved != null) {
+                  final f = repo.getAudioFile(saved);
+                  if (f != null) {
+                    await MediaImporter.exportSongAudioToMusicFolder(saved, f,
+                        extOverride: ext, mimeOverride: mime);
+                  }
+                }
+                dlAudio++;
+              }
+            }
+          } catch (_) {}
+        } else if (hasLocal && rm['hasAudio'] != true) {
+          final f = repo.getAudioFile(s);
+          if (f != null && await f.length() <= 20 * 1024 * 1024) {
+            try {
+              final dot = s.localAudioFile.lastIndexOf('.');
+              final ext = dot >= 0 ? s.localAudioFile.substring(dot) : '.mp3';
+              final ur = await http
+                  .post(
+                    Uri.parse(driveBackupUrl),
+                    headers: {'Content-Type': 'application/json'},
+                    body: jsonEncode({
+                      'action': 'upload_media',
+                      'token': _driveBackupToken,
+                      'songId': s.id,
+                      'kind': 'audio',
+                      'ext': ext,
+                      'mimeType': LibraryRepository.mimeTypeForExt(ext),
+                      'dataB64': base64Encode(await f.readAsBytes()),
+                    }),
+                  )
+                  .timeout(const Duration(seconds: 90));
+              final uj = jsonDecode(ur.body);
+              if (uj is Map && uj['ok'] == true) ulAudio++;
+            } catch (_) {}
+          }
+        }
+      }
+
+      await http
+          .post(
+            Uri.parse(driveBackupUrl),
+            headers: {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'action': 'write_snapshot',
+              'token': _driveBackupToken,
+              'snapshot': repo.buildPortableSnapshot(
+                deviceId: deviceId,
+                deviceName: deviceName,
+              ),
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+
+      final msg =
+          'Drive ✓  +${merged.added} ~${merged.updated} -${merged.deleted} · ↓$dlAudio ↑$ulAudio MP3';
+      await _setStatus(msg, markTime: true);
+      return msg;
+    } finally {
+      busy = false;
+      notifyListeners();
+      _drainPendingResync();
+    }
+  }
+
+  /// Exports all currently cached tracks on the phone into public `Music/LyricStage/`.
+  Future<int> exportAllCachedToMusicFolder() async {
+    var count = 0;
+    for (final s in List.of(repo.songs)) {
+      final f = repo.getAudioFile(s);
+      if (f == null) continue;
+      final out = await MediaImporter.exportSongAudioToMusicFolder(s, f);
+      if (out.isNotEmpty) count++;
+    }
+    return count;
+  }
+
+  /// Sync order:
+  ///  1) Direct PC LAN (if paired & reachable)
+  ///  2) Primary Cloud DB (songs + MP3s + covers; auto-falls back to Google Drive!)
+  ///  3) Google Drive Backup (if enabled as standalone or backup mirror)
+  ///  4) Private GitHub JSON Repo (metadata/lyrics only, zero MP3s!)
   Future<String> syncAll({bool quiet = false}) async {
     if (busy) {
       _pendingResync = true;
@@ -925,8 +1545,28 @@ class SyncManager extends ChangeNotifier {
       try {
         parts.add(await syncWithPcLan(shortTimeout: quiet));
       } catch (e) {
-        if (!isCloudConfigured && !quiet) rethrow;
-        // PC offline / away from home -> seamlessly fall through to Cloud Sync!
+        if (!isCloudDbConfigured && !isDriveBackupConfigured && !isCloudConfigured && !quiet) {
+          rethrow;
+        }
+      }
+    }
+    var driveRanViaFallback = false;
+    if (isCloudDbConfigured) {
+      try {
+        final dbMsg = await syncWithCloudDb(fallbackToDrive: true);
+        if (dbMsg.contains('Drive ✓')) driveRanViaFallback = true;
+        parts.add(dbMsg);
+      } catch (e) {
+        if (parts.isEmpty && !isCloudConfigured && !isDriveBackupConfigured && !quiet) {
+          rethrow;
+        }
+      }
+    }
+    if (isDriveBackupConfigured && !driveRanViaFallback) {
+      try {
+        parts.add(await syncWithDriveBackup());
+      } catch (e) {
+        if (parts.isEmpty && !isCloudConfigured && !quiet) rethrow;
       }
     }
     if (isCloudConfigured) {
@@ -938,7 +1578,7 @@ class SyncManager extends ChangeNotifier {
     }
     if (parts.isEmpty) {
       return isPcPaired
-          ? 'PC unreachable on Wi-Fi (enable Cloud Sync for away-from-PC sync)'
+          ? 'PC unreachable on Wi-Fi (connect Cloud DB for away-from-PC sync)'
           : 'No sync channel configured';
     }
     final combined = parts.join(' · ');

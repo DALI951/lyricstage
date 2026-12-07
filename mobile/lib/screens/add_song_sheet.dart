@@ -81,6 +81,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
           model: widget.sync.geminiModel,
           overrideLyrics: _sunoLyricsCtrl.text,
           autoSync: _autoSync,
+          fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       } else if (_tab == 1) {
@@ -92,6 +93,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
           apiKey: widget.sync.geminiApiKey,
           model: widget.sync.geminiModel,
           autoSyncIfNoCaptions: _autoSync,
+          fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       } else {
@@ -136,7 +138,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Auto-syncs to your private cloud & PC (MP3 stays off Git).',
+              'Saves downloaded audio to Music/LyricStage/ & syncs MP3s to your Cloud DB.',
               style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
             ),
             const SizedBox(height: 14),

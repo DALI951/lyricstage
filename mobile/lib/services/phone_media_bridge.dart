@@ -141,6 +141,38 @@ class PhoneMediaBridge {
     return (file: File(p), name: (res['name'] ?? 'track.mp3').toString());
   }
 
+  /// Extracts pure compressed audio (.m4a) from a muxed MP4 using Android's native
+  /// MediaExtractor + MediaMuxer (fast, zero re-encoding).
+  static Future<int> extractAudioFromMp4({
+    required String sourcePath,
+    required String destPath,
+  }) async {
+    if (!Platform.isAndroid) return 0;
+    final len = await _ch.invokeMethod<num>('extractAudioFromMp4', {
+      'sourcePath': sourcePath,
+      'destPath': destPath,
+    });
+    return (len ?? 0).toInt();
+  }
+
+  static Future<bool> canInstallPackages() async {
+    if (!Platform.isAndroid) return false;
+    final ok = await _ch.invokeMethod<bool>('canInstallPackages');
+    return ok == true;
+  }
+
+  /// Launches Android's package installer for a downloaded APK via FileProvider.
+  /// Returns `'launched'` or `'needs_permission'` (after opening unknown-apps settings).
+  static Future<String> installApk(String apkPath) async {
+    if (!Platform.isAndroid) {
+      throw Exception('APK install is only supported on Android.');
+    }
+    final status = await _ch.invokeMethod<String>('installApk', {
+      'apkPath': apkPath,
+    });
+    return status ?? 'launched';
+  }
+
   // ---- Persistent "Never Scan Again" ignore list ----
 
   static Future<Map<String, Map<String, dynamic>>> loadIgnoredMap() async {

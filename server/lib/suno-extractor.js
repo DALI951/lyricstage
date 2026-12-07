@@ -20,6 +20,8 @@ const MEDIA_HEADERS = {
   'User-Agent':
     'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
   Accept: '*/*',
+  Referer: 'https://suno.com/',
+  Origin: 'https://suno.com',
 };
 
 const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
@@ -539,7 +541,54 @@ export async function fetchSunoSong(rawUrl, fetchImpl = fetch) {
   }
 
   const html = await res.text();
-  return parseSunoSongHtml(html, finalUrl);
+  const parsed = parseSunoSongHtml(html, finalUrl);
+
+  // Enrich with Suno's public clip metadata endpoint if HTML lacked lyrics, duration, or unencoded media_urls
+  if (parsed.externalId && (!parsed.hasRscClip || !parsed.rawLyrics || !parsed.durationSec)) {
+    try {
+      const apiRes = await fetchImpl(
+        `https://studio-api.prod.suno.com/api/clip/${encodeURIComponent(parsed.externalId)}`,
+        { headers: MEDIA_HEADERS, signal: AbortSignal.timeout(10000) }
+      );
+      if (apiRes.ok) {
+        const clip = await apiRes.json();
+        const meta = clip?.metadata && typeof clip.metadata === 'object' ? clip.metadata : {};
+        if (!parsed.rawLyrics && typeof meta.prompt === 'string' && meta.prompt.trim()) {
+          parsed.rawLyrics = meta.prompt.trim();
+        }
+        if ((!parsed.title || parsed.title === 'Untitled Suno Track') && typeof clip?.title === 'string' && clip.title.trim()) {
+          parsed.title = clip.title.trim();
+        }
+        if ((!parsed.artist || parsed.artist === 'Suno Creator') && typeof clip?.display_name === 'string' && clip.display_name.trim()) {
+          parsed.artist = clip.display_name.trim();
+        }
+        if (!parsed.durationSec && typeof meta.duration === 'number' && Number.isFinite(meta.duration)) {
+          parsed.durationSec = meta.duration;
+        }
+        if (!parsed.styleTags && typeof meta.tags === 'string' && meta.tags.trim()) {
+          parsed.styleTags = meta.tags.trim();
+        }
+        if (!parsed.coverUrl && typeof clip?.image_large_url === 'string' && clip.image_large_url) {
+          parsed.coverUrl = clip.image_large_url;
+        }
+        const apiCands = collectAudioCandidates(clip, parsed.externalId, '', true);
+        const unencoded = apiCands
+          .filter((c) => !c.customEncoded && !c.url.endsWith('.m3u8'))
+          .map((c) => c.url);
+        if (unencoded.length > 0) {
+          parsed.remoteAudioCandidates = [...new Set([...unencoded, ...(parsed.remoteAudioCandidates || [])])];
+        }
+        const bestApi = pickBestAudioUrl(clip, parsed.externalId);
+        if (bestApi?.customEncoded) {
+          parsed.audioProtected = true;
+        }
+        parsed.hasRscClip = true;
+      }
+    } catch {
+      // ignore fallback enrichment errors
+    }
+  }
+  return parsed;
 }
 
 function guessAudioExt(url, contentType) {

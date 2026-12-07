@@ -102,6 +102,7 @@ export default function KaraokeStage({
   onSeekMs,
   onRunAiSync,
   onDownloadYtAudio = null,
+  onSaveMp3 = null,
   onAttachAudio,
   onOpenEdit,
   onOpenMood,
@@ -392,23 +393,49 @@ export default function KaraokeStage({
                   >
                     <Download size={13} />
                     {busyAction === 'yt-download'
-                      ? 'Downloading audio…'
-                      : 'Download Audio & Cover'}
+                      ? 'Downloading MP3…'
+                      : 'Download MP3 & Cover'}
                   </button>
                 )}
                 {!hasAudio && !isYouTubeSource && (
+                  <>
+                    {song?.source === 'suno' && onDownloadYtAudio && (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm"
+                        onClick={onDownloadYtAudio}
+                        disabled={busyAction === 'yt-download'}
+                        title="Check Music folder, Cloud DB, Drive backup & Suno CDN for MP3"
+                      >
+                        <Download size={13} />
+                        {busyAction === 'yt-download' ? 'Checking…' : 'Fetch MP3'}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={song?.source === 'suno' ? 'btn-accent btn-sm' : 'btn-ghost btn-sm'}
+                      onClick={onAttachAudio || onOpenEdit}
+                      disabled={busyAction === 'upload'}
+                    >
+                      <Upload size={13} />
+                      {busyAction === 'upload'
+                        ? 'Uploading…'
+                        : song?.source === 'suno'
+                          ? 'Attach MP3 (Syncs Everywhere)'
+                          : 'Attach Audio (MP3/WAV)'}
+                    </button>
+                  </>
+                )}
+                {hasAudio && onSaveMp3 && (
                   <button
                     type="button"
-                    className={song?.source === 'suno' ? 'btn-accent btn-sm' : 'btn-ghost btn-sm'}
-                    onClick={onAttachAudio || onOpenEdit}
-                    disabled={busyAction === 'upload'}
+                    className="btn-ghost btn-sm"
+                    onClick={onSaveMp3}
+                    disabled={busyAction === 'save-mp3'}
+                    title="Convert & save MP3 into Music/LyricStage and download file"
                   >
-                    <Upload size={13} />
-                    {busyAction === 'upload'
-                      ? 'Uploading…'
-                      : song?.source === 'suno'
-                        ? 'Attach MP3 for Sound & AI Sync'
-                        : 'Attach Audio (MP3/WAV)'}
+                    <Download size={13} />
+                    {busyAction === 'save-mp3' ? 'Saving MP3…' : 'Download MP3'}
                   </button>
                 )}
                 <button type="button" className="btn-ghost btn-sm" onClick={onOpenEdit}>

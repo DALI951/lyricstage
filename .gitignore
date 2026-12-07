@@ -8,3 +8,5 @@ Thumbs.db
 
 dist/
 release-stage/
+cloud/config.php
+cloud/storage/

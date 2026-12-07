@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../services/phone_media_bridge.dart';
 import '../services/sync_manager.dart';
 import '../services/updater_service.dart';
 
@@ -19,16 +20,25 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
   final _setupPinCtrl = TextEditingController();
   late final TextEditingController _repoCtrl;
   final _ghTokenCtrl = TextEditingController();
+  late final TextEditingController _dbUrlCtrl;
+  final _dbTokenCtrl = TextEditingController();
+  late final TextEditingController _driveUrlCtrl;
+  final _driveTokenCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
   final _geminiCtrl = TextEditingController();
 
   List<String> _extraLanUrls = const [];
   List<DiscoveredPc> _discoveredPcs = const [];
   bool _scanningLan = false;
+  bool _exportingMusic = false;
   String? _banner;
   bool _bannerOk = true;
   AppUpdateInfo? _upd;
   bool _checkingUpd = false;
+  bool _installingUpd = false;
+  double _updProgress = 0;
+  String _updLabel = '';
+  String? _downloadedApkPath;
 
   @override
   void initState() {
@@ -41,6 +51,14 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
           ? widget.sync.cloudRepo
           : 'DALI951/lyricstage-sync',
     );
+    _dbUrlCtrl = TextEditingController(
+      text: widget.sync.cloudDbUrl.isNotEmpty
+          ? widget.sync.cloudDbUrl
+          : 'https://modali.powerpme.com/lyricstage/api.php',
+    );
+    _driveUrlCtrl = TextEditingController(
+      text: widget.sync.driveBackupUrl,
+    );
   }
 
   @override
@@ -51,6 +69,10 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
     _setupPinCtrl.dispose();
     _repoCtrl.dispose();
     _ghTokenCtrl.dispose();
+    _dbUrlCtrl.dispose();
+    _dbTokenCtrl.dispose();
+    _driveUrlCtrl.dispose();
+    _driveTokenCtrl.dispose();
     _passCtrl.dispose();
     _geminiCtrl.dispose();
     super.dispose();
@@ -164,6 +186,208 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                   ),
                 ),
               ),
+
+            // 0) Primary Cloud Database & MP3 Storage (MySQL + PHP API — songs + MP3s anywhere!)
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.storage_rounded,
+                          size: 18, color: Color(0xFF6EE7B7)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Cloud Database & MP3 Storage',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      if (s.isCloudDbConfigured)
+                        const Chip(
+                          label: Text('Connected', style: TextStyle(fontSize: 10.5)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Stores all songs, lyrics, cover photos, and full MP3 files on your private MySQL + PHP server. Every downloaded MP3 is also saved to Music/LyricStage/. Auto-configured when you pair or paste a PC Setup Code!',
+                    style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _dbUrlCtrl,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Cloud DB API URL',
+                      hintText: 'https://modali.powerpme.com/lyricstage/api.php',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _dbTokenCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: s.hasCloudDbToken
+                          ? 'API Token (${s.cloudDbTokenMasked})'
+                          : 'API Token (lsdb_...)',
+                      hintText: s.hasCloudDbToken
+                          ? 'Leave blank to keep saved token'
+                          : 'Paste token from PC or use Setup Code',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.icon(
+                        onPressed: s.busy
+                            ? null
+                            : () async {
+                                try {
+                                  final r = await s.setupCloudDb(
+                                    url: _dbUrlCtrl.text,
+                                    token: _dbTokenCtrl.text,
+                                    enabled: true,
+                                  );
+                                  _dbTokenCtrl.clear();
+                                  _msg(r);
+                                } catch (e) {
+                                  _msg(e.toString().replaceFirst('Exception: ', ''),
+                                      ok: false);
+                                }
+                              },
+                        icon: const Icon(Icons.cloud_sync_rounded, size: 16),
+                        label: Text(s.isCloudDbConfigured
+                            ? 'Save & Sync MP3s'
+                            : 'Connect Cloud DB'),
+                      ),
+                      if (s.isCloudDbConfigured)
+                        OutlinedButton(
+                          onPressed: s.busy
+                              ? null
+                              : () async {
+                                  await s.setupCloudDb(
+                                      url: s.cloudDbUrl, token: '', enabled: false);
+                                  _msg('Cloud DB sync paused.');
+                                },
+                          child: const Text('Pause'),
+                        ),
+                      OutlinedButton.icon(
+                        onPressed: _exportingMusic
+                            ? null
+                            : () async {
+                                setState(() => _exportingMusic = true);
+                                try {
+                                  final n = await s.exportAllCachedToMusicFolder();
+                                  _msg('Saved $n track(s) into public Music/LyricStage/!');
+                                } finally {
+                                  if (mounted) setState(() => _exportingMusic = false);
+                                }
+                              },
+                        icon: const Icon(Icons.library_music_outlined, size: 15),
+                        label: Text(_exportingMusic
+                            ? 'Saving…'
+                            : 'Export All to Music/'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+
+            // 0b) Backup Plan: Google Drive Folder Web App (auto-fallback if DB offline!)
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.add_to_drive_rounded,
+                          size: 18, color: Color(0xFFFCD34D)),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Backup Plan: Google Drive Folder',
+                          style: TextStyle(fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      if (s.isDriveBackupConfigured)
+                        const Chip(
+                          label: Text('Fallback Ready', style: TextStyle(fontSize: 10.5)),
+                          visualDensity: VisualDensity.compact,
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Automatically reads/writes songs & MP3s via your Google Apps Script Web App if the primary Cloud DB is unreachable.',
+                    style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: _driveUrlCtrl,
+                    keyboardType: TextInputType.url,
+                    decoration: const InputDecoration(
+                      labelText: 'Apps Script Web App URL',
+                      hintText: 'https://script.google.com/macros/s/.../exec',
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: _driveTokenCtrl,
+                    obscureText: true,
+                    decoration: InputDecoration(
+                      labelText: s.hasDriveBackupToken
+                          ? 'Script Secret (${s.driveBackupTokenMasked})'
+                          : 'Apps Script Secret Token',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: s.busy
+                            ? null
+                            : () async {
+                                try {
+                                  final r = await s.setupDriveBackup(
+                                    url: _driveUrlCtrl.text,
+                                    token: _driveTokenCtrl.text,
+                                    enabled: true,
+                                  );
+                                  _driveTokenCtrl.clear();
+                                  _msg(r);
+                                } catch (e) {
+                                  _msg(e.toString().replaceFirst('Exception: ', ''),
+                                      ok: false);
+                                }
+                              },
+                        icon: const Icon(Icons.backup_rounded, size: 16),
+                        label: const Text('Save & Sync Drive'),
+                      ),
+                      if (s.isDriveBackupConfigured)
+                        OutlinedButton(
+                          onPressed: s.busy
+                              ? null
+                              : () async {
+                                  await s.setupDriveBackup(
+                                      url: s.driveBackupUrl,
+                                      token: '',
+                                      enabled: false);
+                                  _msg('Google Drive backup paused.');
+                                },
+                          child: const Text('Pause'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
 
             // 1) PC Wi-Fi Direct Pairing & Bidirectional MP3 Sync
             _card(
@@ -611,55 +835,134 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
               ),
             ),
 
-            // 4) Self-Updater (GitHub Releases)
+            // 4) Self-Updater (In-App APK Download + SHA-256 Verify + Native Installer)
             _card(
-              child: Row(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  const Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'LyricStage Android v${UpdaterService.currentVersion}',
-                          style: TextStyle(fontWeight: FontWeight.w800),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'LyricStage Android v${UpdaterService.currentVersion}',
+                              style: TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                            Text(
+                              'In-app APK updater (SHA-256 verified · GitHub Releases)',
+                              style: TextStyle(fontSize: 11.5, color: Color(0x99FFE0F0)),
+                            ),
+                          ],
                         ),
-                        Text(
-                          'Auto-updated via GitHub Releases & DaliHub',
-                          style: TextStyle(fontSize: 11.5, color: Color(0x99FFE0F0)),
-                        ),
-                      ],
-                    ),
+                      ),
+                      OutlinedButton(
+                        onPressed: (_checkingUpd || _installingUpd)
+                            ? null
+                            : () async {
+                                setState(() {
+                                  _checkingUpd = true;
+                                  _downloadedApkPath = null;
+                                });
+                                try {
+                                  final info = await UpdaterService.checkLatest();
+                                  setState(() => _upd = info);
+                                  _msg(info.hasUpdate
+                                      ? 'Update available: ${info.latestTag}!'
+                                      : 'You are on the latest release (${info.latestTag}).');
+                                } catch (e) {
+                                  _msg('Update check failed: $e', ok: false);
+                                } finally {
+                                  if (mounted) setState(() => _checkingUpd = false);
+                                }
+                              },
+                        child: Text(_checkingUpd ? 'Checking…' : 'Check'),
+                      ),
+                    ],
                   ),
-                  if (_upd?.hasUpdate == true)
-                    FilledButton(
-                      onPressed: () {
-                        final target =
-                            _upd!.apkUrl.isNotEmpty ? _upd!.apkUrl : _upd!.releaseUrl;
-                        launchUrl(Uri.parse(target),
-                            mode: LaunchMode.externalApplication);
-                      },
-                      child: Text('Get ${_upd!.latestTag}'),
-                    )
-                  else
-                    OutlinedButton(
-                      onPressed: _checkingUpd
-                          ? null
-                          : () async {
-                              setState(() => _checkingUpd = true);
-                              try {
-                                final info = await UpdaterService.checkLatest();
-                                setState(() => _upd = info);
-                                _msg(info.hasUpdate
-                                    ? 'Update available: ${info.latestTag}!'
-                                    : 'You are on the latest release (${info.latestTag}).');
-                              } catch (e) {
-                                _msg('Update check failed: $e', ok: false);
-                              } finally {
-                                if (mounted) setState(() => _checkingUpd = false);
+                  if (_upd?.hasUpdate == true) ...[
+                    const SizedBox(height: 10),
+                    if (_installingUpd) ...[
+                      Text(
+                        _updLabel.isNotEmpty ? _updLabel : 'Downloading update…',
+                        style: const TextStyle(fontSize: 12, color: Color(0xDDFFE0F0)),
+                      ),
+                      const SizedBox(height: 6),
+                      LinearProgressIndicator(
+                        value: _updProgress > 0 ? _updProgress : null,
+                        minHeight: 5,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ] else
+                      Row(
+                        children: [
+                          Expanded(
+                            child: FilledButton.icon(
+                              onPressed: () async {
+                                setState(() {
+                                  _installingUpd = true;
+                                  _updProgress = 0.02;
+                                  _updLabel = 'Preparing ${_upd!.latestTag}…';
+                                });
+                                try {
+                                  if (_downloadedApkPath != null) {
+                                    final st = await PhoneMediaBridge.installApk(
+                                        _downloadedApkPath!);
+                                    _msg(st == 'needs_permission'
+                                        ? 'Allow "Install unknown apps" for LyricStage in Settings, then tap Install again.'
+                                        : 'Android installer launched for ${_upd!.latestTag}!');
+                                  } else {
+                                    final res = await UpdaterService.downloadAndInstall(
+                                      _upd!,
+                                      onProgress: (p, label) {
+                                        if (mounted) {
+                                          setState(() {
+                                            _updProgress = p;
+                                            _updLabel = label;
+                                          });
+                                        }
+                                      },
+                                    );
+                                    _downloadedApkPath = res.apkPath;
+                                    _msg(res.status == 'needs_permission'
+                                        ? 'Enable "Install unknown apps" for LyricStage, then tap Install ${_upd!.latestTag} again.'
+                                        : 'Installer launched (${_upd!.latestTag}${res.verifiedSha256 ? ' · SHA-256 ✓' : ''})!');
+                                  }
+                                } catch (e) {
+                                  _msg(
+                                    'In-app install failed: ${e.toString().replaceFirst('Exception: ', '')}. Try "Browser" fallback.',
+                                    ok: false,
+                                  );
+                                } finally {
+                                  if (mounted) setState(() => _installingUpd = false);
+                                }
+                              },
+                              icon: const Icon(Icons.system_update_rounded, size: 17),
+                              label: Text(_downloadedApkPath != null
+                                  ? 'Install ${_upd!.latestTag}'
+                                  : 'Download & Install ${_upd!.latestTag}'),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          OutlinedButton(
+                            onPressed: () async {
+                              final target = _upd!.apkUrl.isNotEmpty
+                                  ? _upd!.apkUrl
+                                  : _upd!.releaseUrl;
+                              final ok = await launchUrl(
+                                Uri.parse(target),
+                                mode: LaunchMode.externalApplication,
+                              );
+                              if (!ok) {
+                                _msg('Could not open browser for $target', ok: false);
                               }
                             },
-                      child: Text(_checkingUpd ? 'Checking…' : 'Check Update'),
-                    ),
+                            child: const Text('Browser'),
+                          ),
+                        ],
+                      ),
+                  ],
                 ],
               ),
             ),

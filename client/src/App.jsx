@@ -1038,22 +1038,25 @@ export default function App() {
 
   const downloadYtAudio = useCallback(
     async (targetSong = activeSong, { autoPlay = false, startSec = 0, force = false } = {}) => {
-      if (!targetSong || targetSong.source !== 'youtube' || !targetSong.youtubeId) return;
+      if (!targetSong) return;
       if (busyAction === 'yt-download') return;
       setBusyAction('yt-download');
-      showToast(`Downloading audio & cover for “${targetSong.title}”…`, 'info', 0);
+      showToast(`Fetching MP3 & cover for “${targetSong.title}”…`, 'info', 0);
       try {
         const res = await api.downloadSongAudio(targetSong.id, force);
         if (res?.song) {
           applyUpdatedSong(res.song);
           await refreshLibrary();
-          const fmt = (res.audioFormat || 'audio').toUpperCase();
+          const fmt = (res.audioFormat || 'mp3').toUpperCase();
+          const where = res.musicPath ? ` → Music\\LyricStage` : '';
           showToast(
             res.fromCache
-              ? `Audio ready (${fmt})!`
-              : `Saved ${fmt} audio & cover for “${res.song.title}” — offline playback ready!`,
+              ? `Audio ready (${fmt})${where}!`
+              : res.recoveredFrom
+                ? `Loaded ${fmt} from ${res.recoveredFrom}${where}!`
+                : `Saved ${fmt} audio${where} — syncing to Cloud DB!`,
             'good',
-            3200
+            3600
           );
           if (autoPlay && res.song.audioUrl) {
             pendingAutoPlayRef.current = { songId: res.song.id, startSec };
@@ -1061,7 +1064,7 @@ export default function App() {
           }
         }
       } catch (err) {
-        showToast(err?.message || 'Could not download YouTube audio.', 'error', 5500);
+        showToast(err?.message || 'Could not download audio.', 'error', 6000);
       } finally {
         setBusyAction(null);
       }
@@ -1069,6 +1072,28 @@ export default function App() {
     [activeSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
   );
   downloadYtAudioRef.current = downloadYtAudio;
+
+  const saveAndDownloadMp3 = useCallback(
+    async (targetSong = activeSong) => {
+      if (!targetSong || busyAction === 'save-mp3') return;
+      setBusyAction('save-mp3');
+      showToast(`Saving MP3 to Music\\LyricStage for “${targetSong.title}”…`, 'info', 0);
+      try {
+        const saved = await api.saveSongToMusicFolder(targetSong.id);
+        if (saved?.song) applyUpdatedSong(saved.song);
+        showToast(
+          `Saved to ${saved.filePath || 'Music\\LyricStage'}!`,
+          'good',
+          3800
+        );
+      } catch (err) {
+        showToast(err?.message || 'Could not save MP3 to Music folder.', 'error', 5000);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [activeSong, busyAction, applyUpdatedSong, showToast]
+  );
 
   const ensureTrack = useCallback(
     async (trackKey, { targetSong = activeSong, force = false, setAs = 'primary' } = {}) => {
@@ -1942,6 +1967,18 @@ export default function App() {
             </button>
           )}
 
+          {updateInfo?.hasUpdate && (
+            <button
+              type="button"
+              className="btn-accent btn-xs"
+              onClick={() => setSettingsOpen(true)}
+              title={`Update available: ${updateInfo.latestTag}`}
+            >
+              <RefreshCw size={12} />
+              <span>Update {updateInfo.latestTag}</span>
+            </button>
+          )}
+
           <button
             type="button"
             className={`icon-btn ${settings && !settings.hasApiKey ? 'needs-key' : ''}`}
@@ -2010,6 +2047,7 @@ export default function App() {
               onSeekMs={handleStageSeekMs}
               onRunAiSync={() => runAiSync(activeSong)}
               onDownloadYtAudio={() => downloadYtAudio(activeSong)}
+              onSaveMp3={() => saveAndDownloadMp3(activeSong)}
               onAttachAudio={openQuickAudioPicker}
               onOpenEdit={() => setEditOpen(true)}
               onOpenMood={() => setMoodOpen(true)}

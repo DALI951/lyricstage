@@ -383,6 +383,66 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       assert.equal(ranked[0].name, 'Wi-Fi');
       assert.equal(ranked[0].url, 'http://10.235.107.40:4785');
       assert.equal(ranked[1].name, 'Ethernet');
+
+      // Windows release updater MUST pick windows-portable ZIP, never lyricstage-extension.zip!
+      const picked = srvMod.pickWindowsReleaseAsset([
+        { name: 'lyricstage-android-v2.3.0.apk', browser_download_url: 'https://x/a.apk' },
+        { name: 'lyricstage-extension.zip', browser_download_url: 'https://x/ext.zip' },
+        { name: 'lyricstage-windows-portable.zip', browser_download_url: 'https://x/win.zip' },
+        { name: 'lyricstage-windows-v2.3.0.zip', browser_download_url: 'https://x/winv.zip' },
+      ]);
+      assert.equal(picked?.name, 'lyricstage-windows-portable.zip');
+
+      // Music folder mirror + MP3 upgrade cleanup + auto-matching
+      const musicMod = await import('../server/lib/music-folder.js');
+      const mDir = path.join(tmpDir, 'MusicLS');
+      const m4aSrc = path.join(tmpDir, 'src.m4a');
+      const mp3Src = path.join(tmpDir, 'src.mp3');
+      fs.writeFileSync(m4aSrc, Buffer.concat([Buffer.from([0, 0, 0, 24, 0x66, 0x74, 0x79, 0x70, 0x4d, 0x34, 0x41, 0x20]), Buffer.alloc(4096)]));
+      fs.writeFileSync(mp3Src, Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00'), Buffer.alloc(4096)]));
+      const fakeSong = { id: 'yt_abc', source: 'youtube', youtubeId: '6COk1VYyIlY', title: 'Thorfinn: Não Tenho Inimigos?' };
+      const r1 = musicMod.mirrorAudioToMusicFolder(fakeSong, m4aSrc, mDir);
+      assert.ok(r1.fileName.endsWith('[6COk1VYyIlY].m4a'));
+      const r2 = musicMod.mirrorAudioToMusicFolder(fakeSong, mp3Src, mDir);
+      assert.ok(r2.fileName.endsWith('[6COk1VYyIlY].mp3'));
+      // Stale .m4a removed automatically when upgraded to .mp3
+      assert.equal(fs.existsSync(r1.filePath), false);
+      assert.equal(fs.existsSync(r2.filePath), true);
+      const matched = musicMod.findMatchingAudioInMusicFolder(fakeSong, mDir);
+      assert.equal(matched?.ext, '.mp3');
+
+      // Setup code v2 carries Cloud DB & Drive Backup credentials safely encrypted
+      cfgMod.writeSettings({
+        cloudDbEnabled: true,
+        cloudDbUrl: 'https://example.test/lyricstage/api.php',
+        cloudDbToken: 'lsdb_secret_token_test_123456',
+        driveBackupEnabled: true,
+        driveBackupUrl: 'https://script.google.com/macros/s/test/exec',
+        driveBackupToken: 'drv_secret_token_test_123456',
+      });
+      const sc2 = syncSvc.createEncryptedSetupCode({ pin: '112233' });
+      assert.equal(sc2.includesCloudDb, true);
+      assert.equal(sc2.includesDriveBackup, true);
+      assert.equal(sc2.setupCode.includes('lsdb_secret_token'), false);
+      const dec2 = syncSvc.decodeEncryptedSetupCode(sc2.setupCode, '112233');
+      assert.equal(dec2.cloudDb.url, 'https://example.test/lyricstage/api.php');
+      assert.equal(dec2.cloudDb.token, 'lsdb_secret_token_test_123456');
+      assert.equal(dec2.driveBackup.token, 'drv_secret_token_test_123456');
+
+      // Local Google Drive folder backup & restore fallback
+      const cms = await import('../server/lib/cloud-media-sync.js');
+      assert.equal(cms.normalizeCloudDbUrl('https://example.test/lyricstage/'), 'https://example.test/lyricstage/api.php');
+      const drvDir = path.join(tmpDir, 'GDriveBackup');
+      cfgMod.writeSettings({
+        driveBackupEnabled: true,
+        driveBackupDir: drvDir,
+        driveBackupUrl: '',
+        driveBackupToken: '',
+        musicFolderDir: mDir,
+      });
+      const bkRes = await cms.syncWithDriveBackup({ mirrorToMusic: false });
+      assert.equal(bkRes.ok, true);
+      assert.equal(fs.existsSync(path.join(drvDir, 'lyricstage-sync.json')), true);
     } finally {
       delete process.env.LYRICSTAGE_DATA_DIR;
       fs.rmSync(tmpDir, { recursive: true, force: true });

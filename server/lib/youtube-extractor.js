@@ -30,6 +30,7 @@ export function findFfmpegBinary() {
   if (process.platform === 'win32') {
     const candidates = [
       path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
+      path.join(os.homedir(), 'Tools', 'bin', 'ffmpeg.exe'),
       'C:\\ffmpeg\\bin\\ffmpeg.exe',
       'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe',
     ];
@@ -39,9 +40,118 @@ export function findFfmpegBinary() {
         return _cachedFfmpeg;
       }
     }
+    // Check Python imageio_ffmpeg bundled static binaries (e.g. %APPDATA%\Python\Python314\site-packages\imageio_ffmpeg\binaries\)
+    const pyBases = [
+      path.join(os.homedir(), 'AppData', 'Roaming', 'Python'),
+      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python'),
+    ];
+    for (const base of pyBases) {
+      if (!fs.existsSync(base)) continue;
+      try {
+        for (const ent of fs.readdirSync(base)) {
+          const binDir = path.join(base, ent, 'site-packages', 'imageio_ffmpeg', 'binaries');
+          if (!fs.existsSync(binDir)) continue;
+          const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
+          if (exe) {
+            _cachedFfmpeg = path.join(binDir, exe);
+            return _cachedFfmpeg;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+    // Check top-level C:\Python3*\Lib\site-packages\imageio_ffmpeg\binaries
+    try {
+      for (const ent of fs.readdirSync('C:\\')) {
+        if (!/^Python3\d+$/i.test(ent)) continue;
+        const binDir = path.join('C:\\', ent, 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries');
+        if (!fs.existsSync(binDir)) continue;
+        const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
+        if (exe) {
+          _cachedFfmpeg = path.join(binDir, exe);
+          return _cachedFfmpeg;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  } else {
+    // POSIX imageio_ffmpeg fallback via python3
+    try {
+      const pyBin = execFileSync(
+        'python3',
+        ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'],
+        { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }
+      ).trim();
+      if (pyBin && fs.existsSync(pyBin)) {
+        _cachedFfmpeg = pyBin;
+        return _cachedFfmpeg;
+      }
+    } catch {
+      // ignore
+    }
   }
   _cachedFfmpeg = null;
   return null;
+}
+
+/**
+ * Transcodes any ffmpeg-readable audio container (.m4a, .webm, .opus, .wav, .ogg, .mp4)
+ * into a standard high-quality VBR MP3 (ID3v2.3, LAME -q:a 2 ~190kbps).
+ */
+export async function convertAudioToMp3(
+  inputPath,
+  outputMp3Path,
+  { title = '', artist = '', timeoutMs = 120000 } = {}
+) {
+  const ffmpegBin = findFfmpegBinary();
+  if (!ffmpegBin) return null;
+  if (!inputPath || !fs.existsSync(inputPath)) return null;
+
+  const tmpOut = `${outputMp3Path}.${process.pid}.${Date.now()}.tmp.mp3`;
+  const args = [
+    '-y',
+    '-hide_banner',
+    '-loglevel',
+    'error',
+    '-i',
+    inputPath,
+    '-vn',
+    '-c:a',
+    'libmp3lame',
+    '-q:a',
+    '2',
+    '-id3v2_version',
+    '3',
+  ];
+  if (title) args.push('-metadata', `title=${String(title).slice(0, 180)}`);
+  if (artist) args.push('-metadata', `artist=${String(artist).slice(0, 140)}`);
+  args.push(tmpOut);
+
+  try {
+    await execFileAsync(ffmpegBin, args, { maxBuffer: 4 * 1024 * 1024, timeout: timeoutMs });
+    if (!fs.existsSync(tmpOut)) return null;
+    const st = fs.statSync(tmpOut);
+    if (st.size < 4096) {
+      try { fs.unlinkSync(tmpOut); } catch {}
+      return null;
+    }
+    if (fs.existsSync(outputMp3Path)) {
+      try { fs.unlinkSync(outputMp3Path); } catch {}
+    }
+    fs.renameSync(tmpOut, outputMp3Path);
+    return {
+      filePath: outputMp3Path,
+      fileName: path.basename(outputMp3Path),
+      ext: '.mp3',
+      mimeType: 'audio/mpeg',
+      sizeBytes: st.size,
+    };
+  } catch {
+    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch {}
+    return null;
+  }
 }
 
 const YT_AUDIO_MIME = {
@@ -600,20 +710,13 @@ export async function downloadYouTubeAudio(
       '--socket-timeout',
       '20',
       '--retries',
-      '2',
+      '3',
       '-o',
       outTemplate,
+      '-f',
+      'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best',
+      canonicalUrl,
     ];
-
-    if (ffmpegBin) {
-      args.push('-f', 'bestaudio/best', '--extract-audio', '--audio-format', 'mp3', '--audio-quality', '0');
-      if (ffmpegBin !== 'ffmpeg') {
-        args.push('--ffmpeg-location', path.dirname(ffmpegBin));
-      }
-    } else {
-      args.push('-f', 'bestaudio[ext=m4a]/bestaudio[ext=webm]/bestaudio/best');
-    }
-    args.push(canonicalUrl);
 
     try {
       await execFileAsync('yt-dlp', args, {
@@ -638,15 +741,27 @@ export async function downloadYouTubeAudio(
         throw e;
       }
 
-      const tempFull = path.join(mediaDir, picked);
-      const stat = fs.statSync(tempFull);
+      let tempFull = path.join(mediaDir, picked);
+      let stat = fs.statSync(tempFull);
       if (stat.size < 4096) {
         const e = new Error('Downloaded YouTube audio file was unexpectedly small.');
         e.code = 'YOUTUBE_AUDIO_EMPTY';
         throw e;
       }
 
-      const rawExt = path.extname(picked).toLowerCase();
+      let rawExt = path.extname(picked).toLowerCase();
+      // Directly transcode to genuine MP3 using ffmpeg (works even with imageio_ffmpeg's versioned filename!)
+      if (preferMp3 && ffmpegBin && rawExt !== '.mp3') {
+        const convertedPath = path.join(mediaDir, `${stamp}_conv.mp3`);
+        const conv = await convertAudioToMp3(tempFull, convertedPath, { timeoutMs });
+        if (conv && conv.sizeBytes >= 4096) {
+          try { fs.unlinkSync(tempFull); } catch {}
+          tempFull = convertedPath;
+          rawExt = '.mp3';
+          stat = fs.statSync(tempFull);
+        }
+      }
+
       const ext = YT_AUDIO_MIME[rawExt] ? rawExt : '.m4a';
       const fileName = `audio${ext}`;
       const finalFull = path.join(mediaDir, fileName);

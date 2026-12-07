@@ -30,7 +30,7 @@ class _LyricStageAppState extends State<LyricStageApp>
     with WidgetsBindingObserver {
   final LibraryRepository _repo = LibraryRepository();
   late final SyncManager _sync = SyncManager(_repo);
-  late final PlayerController _player = PlayerController(_repo);
+  late final PlayerController _player = PlayerController(_repo, sync: _sync);
   bool _ready = false;
 
   @override

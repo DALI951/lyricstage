@@ -6,6 +6,7 @@ import 'package:lyricstage_mobile/services/crypto_vault.dart';
 import 'package:lyricstage_mobile/services/library_repo.dart';
 import 'package:lyricstage_mobile/services/media_importer.dart';
 import 'package:lyricstage_mobile/services/sync_manager.dart';
+import 'package:lyricstage_mobile/services/updater_service.dart';
 
 void main() {
   test('CryptoVault AES-256-GCM round-trip and wrong passphrase rejection',
@@ -167,6 +168,32 @@ void main() {
     expect(
       () => SyncManager.decodeEncryptedSetupCode('ls-setup-v1:$unpadded', '000000'),
       throwsException,
+    );
+  });
+
+  test('UpdaterService semver, Cloud DB URL normalization & Music filenames', () {
+    expect(UpdaterService.compareSemver('v2.3.1', '2.3.0'), greaterThan(0));
+    expect(UpdaterService.compareSemver('v2.3.0', '2.3.0'), 0);
+    expect(UpdaterService.compareSemver('v2.2.9', '2.3.0'), lessThan(0));
+    expect(
+      SyncManager.normalizeCloudDbUrl('https://modali.powerpme.com/lyricstage/'),
+      'https://modali.powerpme.com/lyricstage/api.php',
+    );
+    expect(
+      SyncManager.normalizeCloudDbUrl('https://modali.powerpme.com/lyricstage/api.php?x=1'),
+      'https://modali.powerpme.com/lyricstage/api.php',
+    );
+    final ytSong = SongRecord(
+      id: 'yt_1',
+      source: 'youtube',
+      youtubeId: '6COk1VYyIlY',
+      title: 'Thorfinn: Test?',
+      createdAt: 1,
+      updatedAt: 1,
+    );
+    expect(
+      MediaImporter.safeMusicFilenameForSong(ytSong, '.mp3'),
+      'Thorfinn Test [6COk1VYyIlY].mp3',
     );
   });
 }
