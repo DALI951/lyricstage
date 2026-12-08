@@ -121,7 +121,17 @@ import {
 } from './lib/gemini-service.js';
 
 const execFileAsync = promisify(execFile);
-const APP_VERSION = '2.3.0';
+// Single source of truth: package.json. A hardcoded string here meant the app
+// reported itself as 2.3.0 forever and kept nagging "update to 2.4.1" while
+// already running 2.4.1 (fixed 2026-12-08).
+const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(ROOT_DIR, 'package.json'), 'utf8'));
+    return String(pkg.version || '').trim() || '0.0.0';
+  } catch {
+    return process.env.LYRICSTAGE_VERSION || '0.0.0';
+  }
+})();
 const GITHUB_REPO = 'DALI951/lyricstage';
 const DISCOVERY_PORT = 4786;
 const DISCOVERY_MAGIC = 'LYRICSTAGE_DISCOVER_V1';

@@ -84,7 +84,10 @@ jobs:
 
       - name: Build Android release APK
         working-directory: mobile
-        run: flutter build apk --release
+        run: |
+          APP_VERSION="$(grep '^version:' pubspec.yaml | sed 's/^version: *//; s/+.*$//' | tr -d '\r')"
+          echo "Building APK v$APP_VERSION"
+          flutter build apk --release --dart-define=APP_VERSION="$APP_VERSION"
 
       - name: Stage APK artifact
         run: |

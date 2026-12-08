@@ -1,9 +1,13 @@
 {
   "manifest_version": 3,
   "name": "LyricStage Sender — YouTube & Suno",
-  "version": "2.3.0",
+  "version": "2.4.2",
   "description": "One-click send any Suno AI song (auto-downloads MP3 & runs Gemini vocal sync) or YouTube video (real subtitles, clean video) directly to LyricStage on your PC.",
-  "permissions": ["activeTab", "storage", "notifications"],
+  "permissions": [
+    "activeTab",
+    "storage",
+    "notifications"
+  ],
   "host_permissions": [
     "http://127.0.0.1/*",
     "http://localhost/*",
@@ -40,8 +44,12 @@
         "https://www.suno.com/*",
         "https://suno.ai/*"
       ],
-      "js": ["content.js"],
-      "css": ["content.css"],
+      "js": [
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
       "run_at": "document_idle"
     }
   ]
