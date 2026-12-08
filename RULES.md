@@ -12,6 +12,7 @@ Monorepo: React/Vite client + Node server (`server/`), PHP/MySQL cloud API (`clo
 ## Conventions
 
 - Version lives in `package.json` (desktop/web), `mobile/pubspec.yaml` (`version: X.Y.Z+CODE`, code = 230/240/241…), and the window title in `client/index.html`. Bump all three together.
+- Never hardcode a version in code. `server/index.js` reads `APP_VERSION` from `package.json`; the APK gets it from `--dart-define=APP_VERSION` (set in `release.yml` from `pubspec.yaml`). `tests/version-consistency.test.js` fails the build if package.json / pubspec / extension manifest / `LS_CLOUD_VERSION` / title drift apart.
 - Library order is "most recently updated first" (`mobile/lib/services/library_repo.dart` `_sortSongs`); never derive playback order from it — use `PlaybackQueue` (`mobile/lib/services/playback_queue.dart`).
 - Play statistics must never touch `updatedAt` or re-sort (`recordPlay`).
 - Node is the only dependency-free tool here; use it for file edits (PowerShell 5.1 encodes UTF-8 with a BOM and mangles non-ASCII).
