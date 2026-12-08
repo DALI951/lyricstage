@@ -183,16 +183,6 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Rebuilds the queue from the current library order when the playing song
-  /// is not part of it (fresh play, playlist change, song deleted...).
-  void _rebuildQueue([String? currentId]) {
-    _queue.replace(
-      repo.songs.map((s) => s.id),
-      startId: currentId,
-      shuffle: shuffle,
-    );
-  }
-
   int _ensureQueueIndex(String? id) => _queue.syncTo(
         id,
         repo.songs.map((s) => s.id),
