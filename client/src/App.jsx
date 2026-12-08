@@ -38,6 +38,7 @@ import QueuePanel from './components/QueuePanel.jsx';
 import InsightsModal from './components/InsightsModal.jsx';
 import PosterModal from './components/PosterModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
+import LoginGate from './components/LoginGate.jsx';
 
 const FALLBACK_MOOD = {
   id: 'dreamy',
@@ -107,6 +108,9 @@ export default function App() {
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [posterOpen, setPosterOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [loginOpen, setLoginOpen] = useState(false);
+  const [authStatus, setAuthStatus] = useState(null);
+  const [authSyncEvent, setAuthSyncEvent] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [updateInfo, setUpdateInfo] = useState(null);
@@ -321,6 +325,17 @@ export default function App() {
           if (info?.ok) setUpdateInfo(info);
         }).catch(() => {});
 
+        // Check account sign-in status (opens LoginGate automatically on a fresh standalone install)
+        api.getAuthStatus(false).then(async (ast) => {
+          if (!ast?.ok) return;
+          setAuthStatus(ast);
+          if (ast.needsLogin) {
+            setLoginOpen(true);
+            const probed = await api.getAuthStatus(true).catch(() => null);
+            if (probed?.ok) setAuthStatus(probed);
+          }
+        }).catch(() => {});
+
         const savedId = (() => {
           try {
             return localStorage.getItem('lyricstage_last_song');
@@ -397,6 +412,46 @@ export default function App() {
         }
       } catch {
         // ignore malformed SSE event
+      }
+    });
+
+    es.addEventListener('auth-status', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        setAuthSyncEvent(data);
+        if (data.phase === 'ready') {
+          Promise.all([
+            api.getSettings().catch(() => null),
+            api.listSongs().catch(() => null),
+            api.listPlaylists().catch(() => null),
+            api.getAuthStatus(false).catch(() => null),
+          ]).then(([st, lib, pls, ast]) => {
+            if (st) setSettings(st);
+            if (lib?.songs) {
+              setSongs(lib.songs);
+              if (lib.songs.length > 0) {
+                setActiveSong((prev) => {
+                  if (prev) return prev;
+                  api.getSong(lib.songs[0].id).then(({ song }) => {
+                    if (song) {
+                      setActiveSong(song);
+                      setPlayingSong((cur) => cur || song);
+                      setDurationSec((d) => d || song.durationSec || 0);
+                    }
+                  }).catch(() => {});
+                  return prev;
+                });
+              }
+            }
+            if (pls?.playlists) setPlaylists(pls.playlists);
+            if (ast?.ok) setAuthStatus(ast);
+          });
+          showToast(data.message || 'Account synced!', 'good', 4200);
+        } else if (data.phase === 'error' && data.error) {
+          showToast(data.error, 'error', 5200);
+        }
+      } catch {
+        // ignore
       }
     });
 
@@ -2214,9 +2269,32 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onSaved={(updated) => setSettings(updated)}
         onUpdateChecked={(info) => setUpdateInfo(info)}
+        onOpenLogin={() => {
+          setSettingsOpen(false);
+          setAuthSyncEvent(null);
+          setLoginOpen(true);
+          api.getAuthStatus(true).then((ast) => ast?.ok && setAuthStatus(ast)).catch(() => {});
+        }}
         onLibraryRestored={(res) => {
           if (res?.songs) setSongs(res.songs);
           if (res?.playlists) setPlaylists(res.playlists);
+        }}
+      />
+
+      <LoginGate
+        open={loginOpen}
+        authStatus={authStatus}
+        syncEvent={authSyncEvent}
+        canDismiss={true}
+        onClose={() => {
+          setLoginOpen(false);
+          setAuthSyncEvent(null);
+        }}
+        onSignedIn={(res) => {
+          if (res?.settings) setSettings(res.settings);
+          if (res?.songs) setSongs(res.songs);
+          if (res?.playlists) setPlaylists(res.playlists);
+          api.getAuthStatus(false).then((ast) => ast?.ok && setAuthStatus(ast)).catch(() => {});
         }}
       />
 

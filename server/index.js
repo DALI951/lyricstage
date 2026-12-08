@@ -10,6 +10,8 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import {
   CLIENT_DIST_DIR,
+  DEFAULT_CLOUD_DB_URL,
+  DEFAULT_OWNER_EMAIL,
   DEFAULT_PORT,
   ROOT_DIR,
   ensureDataDirs,
@@ -22,6 +24,16 @@ import {
   sanitizeSettingsForClient,
   writeSettings,
 } from './lib/config.js';
+import {
+  completeGoogleAuthCallback,
+  createGoogleAuthStart,
+  fetchServerAuthConfig,
+  loginWithDirectToken,
+  loginWithPassword,
+  logoutLocalAccount,
+  publishAccountBundleToServer,
+  resolveServerUrl,
+} from './lib/auth-service.js';
 import {
   createPlaylist,
   createSongId,
@@ -2874,6 +2886,232 @@ app.post('/api/sync/all', requireLocalOnly, async (_req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Account Sign-In (Zero-Firebase Google OAuth 2.0 + Email/Password via PHP Server)
+// ---------------------------------------------------------------------------
+
+let _activeListenPort = DEFAULT_PORT;
+
+function triggerPostLoginFullSync(account) {
+  startCloudSyncLoop(notifyLibrarySynced);
+  broadcastSse('auth-status', {
+    phase: 'syncing',
+    account,
+    message: 'Connected! Syncing library, Drive & downloading all music...',
+  });
+  return syncAllCloudBackends({
+    onChanged: (info) => {
+      notifyLibrarySynced(info);
+      broadcastSse('auth-status', {
+        phase: 'syncing',
+        account,
+        message: 'Downloading songs & cover art from your server...',
+        songsCount: listSongs().length,
+      });
+    },
+    hydrateMedia: true,
+  })
+    .then((results) => {
+      const songs = listSongs();
+      const playlists = listPlaylists();
+      broadcastSse('auth-status', {
+        phase: 'ready',
+        account,
+        results,
+        songsCount: songs.length,
+        playlistsCount: playlists.length,
+        message: `All synced! ${songs.length} songs ready.`,
+      });
+      notifyLibrarySynced({ type: 'auth-sync-complete', songsCount: songs.length });
+      return results;
+    })
+    .catch((err) => {
+      broadcastSse('auth-status', {
+        phase: 'error',
+        account,
+        error: err?.message || 'Initial sync failed',
+      });
+      return null;
+    });
+}
+
+app.get('/api/auth/status', requireLocalOnly, async (req, res) => {
+  const st = readSettings();
+  const hasCloudDb = isCloudDbConfigured(st);
+  const songsCount = listSongs().length;
+  const signedIn = Boolean(hasCloudDb || st.accountEmail);
+  const needsLogin = !signedIn && songsCount === 0;
+  const serverUrl = resolveServerUrl(req.query.serverUrl || st.cloudDbUrl);
+
+  let serverConfig = null;
+  if (String(req.query.probe || '') === '1' || needsLogin) {
+    serverConfig = await fetchServerAuthConfig(serverUrl).catch((err) => ({
+      ok: false,
+      serverUrl,
+      error: err?.message || 'Could not reach server',
+    }));
+  }
+
+  return res.json({
+    ok: true,
+    signedIn,
+    needsLogin,
+    songsCount,
+    serverUrl,
+    defaultEmail: st.accountEmail || DEFAULT_OWNER_EMAIL,
+    account: signedIn
+      ? {
+          email: st.accountEmail || DEFAULT_OWNER_EMAIL,
+          name: st.accountName || st.accountEmail || DEFAULT_OWNER_EMAIL,
+          picture: st.accountPicture || '',
+          provider: st.accountProvider || (hasCloudDb ? 'token' : ''),
+          loggedInAt: st.accountLoggedInAt || 0,
+        }
+      : null,
+    serverConfig,
+  });
+});
+
+app.post('/api/auth/google/start', requireLocalOnly, async (req, res) => {
+  try {
+    const serverUrl = req.body?.serverUrl || readSettings().cloudDbUrl || DEFAULT_CLOUD_DB_URL;
+    const emailHint = req.body?.email || DEFAULT_OWNER_EMAIL;
+    const started = await createGoogleAuthStart({
+      serverUrl,
+      port: _activeListenPort,
+      emailHint,
+    });
+    return res.json(started);
+  } catch (err) {
+    return res.status(err?.code === 'GOOGLE_NOT_CONFIGURED' ? 400 : 500).json({
+      ok: false,
+      code: err?.code || 'GOOGLE_AUTH_ERROR',
+      error: err?.message || 'Could not start Google Sign-In.',
+    });
+  }
+});
+
+app.get('/api/auth/google/callback', async (req, res) => {
+  const escapeHtml = (s) =>
+    String(s || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+  const renderPage = (title, bodyText, ok) => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>${escapeHtml(title)}</title>
+<style>
+  body { margin:0; min-height:100vh; display:grid; place-items:center; background:#090a12; color:#f4f4fb; font-family:system-ui,-apple-system,sans-serif; }
+  .card { max-width:440px; padding:32px; border-radius:20px; background:rgba(255,255,255,0.06); border:1px solid rgba(255,255,255,0.12); text-align:center; }
+  h1 { margin:0 0 10px; font-size:22px; color:${ok ? '#7cf7c9' : '#ff7b9c'}; }
+  p { margin:0; opacity:0.85; line-height:1.5; font-size:14px; }
+</style></head><body><div class="card"><h1>${escapeHtml(title)}</h1><p>${escapeHtml(bodyText)}</p></div>
+${ok ? '<script>setTimeout(()=>window.close(), 1800);</script>' : ''}
+</body></html>`;
+
+  if (req.query.error) {
+    broadcastSse('auth-status', {
+      phase: 'error',
+      error: `Google sign-in cancelled: ${req.query.error}`,
+    });
+    return res
+      .status(400)
+      .type('html')
+      .send(renderPage('Google Sign-In Cancelled', String(req.query.error), false));
+  }
+
+  try {
+    const out = await completeGoogleAuthCallback({
+      code: req.query.code,
+      state: req.query.state,
+    });
+    triggerPostLoginFullSync(out.account);
+    try {
+      globalThis.__lyricstageOnAuthComplete?.(out.account);
+    } catch {
+      // ignore
+    }
+    return res
+      .status(200)
+      .type('html')
+      .send(
+        renderPage(
+          'Signed in to LyricStage!',
+          `Welcome back, ${out.account?.email || DEFAULT_OWNER_EMAIL}. Your music, Drive, and PHP cloud server are syncing now. You can close this tab.`,
+          true
+        )
+      );
+  } catch (err) {
+    broadcastSse('auth-status', {
+      phase: 'error',
+      error: err?.message || 'Google sign-in failed.',
+    });
+    return res
+      .status(401)
+      .type('html')
+      .send(renderPage('Sign-In Failed', err?.message || 'Unknown error', false));
+  }
+});
+
+app.post('/api/auth/login', requireLocalOnly, async (req, res) => {
+  res.locals.skipAutoSync = true;
+  try {
+    const { serverUrl, email, password, token } = req.body || {};
+    const out = token
+      ? await loginWithDirectToken({ serverUrl, token, email })
+      : await loginWithPassword({ serverUrl, email, password });
+
+    // Kick off full library + MP3 + Drive sync in background (client watches SSE or waits)
+    const syncPromise = triggerPostLoginFullSync(out.account);
+    if (req.body?.waitForSync) {
+      await syncPromise;
+    }
+    return res.json({
+      ok: true,
+      account: out.account,
+      settings: sanitizeSettingsForClient(readSettings()),
+      songs: listSongs(),
+      playlists: listPlaylists(),
+    });
+  } catch (err) {
+    return res.status(401).json({
+      ok: false,
+      error: err?.message || 'Login failed.',
+    });
+  }
+});
+
+app.post('/api/auth/publish-bundle', requireLocalOnly, async (req, res) => {
+  res.locals.skipAutoSync = true;
+  try {
+    const { password, ownerEmail, googleClientId, googleClientSecret } = req.body || {};
+    const result = await publishAccountBundleToServer({
+      password,
+      ownerEmail,
+      googleClientId,
+      googleClientSecret,
+    });
+    return res.json({
+      ok: true,
+      result,
+      settings: sanitizeSettingsForClient(readSettings()),
+    });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err?.message || 'Could not save account bundle to PHP server.',
+    });
+  }
+});
+
+app.post('/api/auth/logout', requireLocalOnly, (_req, res) => {
+  res.locals.skipAutoSync = true;
+  logoutLocalAccount();
+  return res.json({
+    ok: true,
+    settings: sanitizeSettingsForClient(readSettings()),
+  });
+});
+
+// ---------------------------------------------------------------------------
 // Production SPA static assets
 // ---------------------------------------------------------------------------
 
@@ -2892,7 +3130,9 @@ app.use((err, _req, res, _next) => {
   res.status(500).json({ error: err?.message || 'Unexpected server error.' });
 });
 
-export function startServer(port = DEFAULT_PORT) {
+export function startServer(port = DEFAULT_PORT, options = {}) {
+  _activeListenPort = Number(port) || DEFAULT_PORT;
+  const embedded = Boolean(options?.embedded);
   const lanEnabled = isLanModeEnabled();
   const host = lanEnabled ? '0.0.0.0' : '127.0.0.1';
   _lanListening = lanEnabled;
@@ -2906,13 +3146,13 @@ export function startServer(port = DEFAULT_PORT) {
   }, 5000);
 
   if (lanEnabled) {
-    startUdpDiscoveryResponder(port);
+    startUdpDiscoveryResponder(_activeListenPort);
   }
 
-  const srv = app.listen(port, host, () => {
-    console.log(`LyricStage v${APP_VERSION} listening at http://127.0.0.1:${port}`);
+  const srv = app.listen(_activeListenPort, host, () => {
+    console.log(`LyricStage v${APP_VERSION} listening at http://127.0.0.1:${_activeListenPort}`);
     if (host === '0.0.0.0') {
-      const ifaces = getLanInterfaces(port);
+      const ifaces = getLanInterfaces(_activeListenPort);
       if (ifaces.length) {
         console.log(
           `Phone / LAN Sync enabled (UDP discovery :${DISCOVERY_PORT}): ${ifaces
@@ -2937,12 +3177,19 @@ export function startServer(port = DEFAULT_PORT) {
     } catch {
       // ignore
     }
-    srv.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1000).unref();
+    if (!embedded) {
+      srv.close(() => process.exit(0));
+      setTimeout(() => process.exit(0), 1000).unref();
+    } else {
+      srv.close();
+    }
   };
 
-  process.once('SIGINT', gracefulShutdown);
-  process.once('SIGTERM', gracefulShutdown);
+  if (!embedded) {
+    process.once('SIGINT', gracefulShutdown);
+    process.once('SIGTERM', gracefulShutdown);
+  }
+  srv.gracefulShutdown = gracefulShutdown;
   return srv;
 }
 

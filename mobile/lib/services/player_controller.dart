@@ -7,6 +7,7 @@ import 'package:just_audio_background/just_audio_background.dart';
 import '../models/song.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
+import 'playback_queue.dart';
 import 'sync_manager.dart';
 
 enum RepeatModeKind { off, all, one }
@@ -36,6 +37,17 @@ class PlayerController extends ChangeNotifier {
   String? _viewedSongId;
   String? _playingSongId;
   String? _playRecordedForId;
+
+  /// Explicit playback queue.
+  ///
+  /// "Next" must NEVER be derived from `repo.songs` indexes: that list is
+  /// re-sorted by `updatedAt` while you listen, so the playing song keeps
+  /// jumping to index 0 and Next ping-pongs between two tracks (fixed here).
+  final PlaybackQueue _queue = PlaybackQueue();
+  bool _advancing = false;
+
+  List<String> get queue => _queue.ids;
+  int get queueIndex => _queue.index;
 
   bool isPlaying = false;
   bool loadingAudio = false;
@@ -171,6 +183,45 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Rebuilds the queue from the current library order when the playing song
+  /// is not part of it (fresh play, playlist change, song deleted...).
+  void _rebuildQueue([String? currentId]) {
+    _queue.replace(
+      repo.songs.map((s) => s.id),
+      startId: currentId,
+      shuffle: shuffle,
+    );
+  }
+
+  int _ensureQueueIndex(String? id) => _queue.syncTo(
+        id,
+        repo.songs.map((s) => s.id),
+        shuffle: shuffle,
+      );
+
+  /// Explicitly replaces the queue (playlist "play all", filtered view...).
+  void setQueue(Iterable<String> songIds, {String? startId}) {
+    final known = repo.songs.map((s) => s.id).toSet();
+    _queue.replace(
+      songIds.where(known.contains),
+      startId: startId,
+      shuffle: shuffle,
+    );
+    notifyListeners();
+  }
+
+  /// Serialises track changes so a manual Next racing the "completed" event
+  /// can never advance twice.
+  Future<void> _guardedAdvance(Future<void> Function() body) async {
+    if (_advancing) return;
+    _advancing = true;
+    try {
+      await body();
+    } finally {
+      _advancing = false;
+    }
+  }
+
   /// Single-tap browsing: shows the song on Stage WITHOUT stopping what's playing!
   void viewSong(String id) {
     final s = repo.getById(id);
@@ -180,6 +231,7 @@ class PlayerController extends ChangeNotifier {
     secondaryTrack = 'none';
     if (!isPlaying && _playingSongId != s.id) {
       _playingSongId = s.id;
+      _ensureQueueIndex(s.id);
       currentSec = 0;
       durationSec = s.durationSec;
       _isBpmTimer = false;
@@ -199,7 +251,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   /// Explicitly stops the old track and starts playing `id` (optionally from `startSec`).
-  Future<void> playSong(String id, {double startSec = 0}) async {
+  Future<void> playSong(String id, {double startSec = 0, bool forceRestart = false}) async {
     final initialSong = repo.getById(id);
     if (initialSong == null) return;
     var song = initialSong;
@@ -207,8 +259,9 @@ class PlayerController extends ChangeNotifier {
     needsAudioFile = false;
     final clampedStart = max(0.0, startSec);
 
-    if (_playingSongId == song.id && (isPlaying || _audio.duration != null)) {
+    if (!forceRestart && _playingSongId == song.id && (isPlaying || _audio.duration != null)) {
       _viewedSongId = song.id;
+      _ensureQueueIndex(song.id);
       if (clampedStart > 0) await seekTo(clampedStart);
       if (!isPlaying) await togglePlay();
       notifyListeners();
@@ -222,6 +275,7 @@ class PlayerController extends ChangeNotifier {
     _isBpmTimer = false;
     _viewedSongId = song.id;
     _playingSongId = song.id;
+    _ensureQueueIndex(song.id);
     _playRecordedForId = null;
     currentSec = clampedStart;
     durationSec = song.durationSec;
@@ -480,42 +534,50 @@ class PlayerController extends ChangeNotifier {
       await seekTo(0);
       return;
     }
-    final list = repo.songs;
-    if (list.isEmpty) return;
-    final idx = list.indexWhere((s) => s.id == playingSong?.id);
-    if (idx > 0) {
-      await playSong(list[idx - 1].id);
-    }
+    await _guardedAdvance(_advancePrevious);
   }
 
-  Future<void> playNext() async {
-    final list = repo.songs;
-    if (list.isEmpty) return;
+  Future<void> _advancePrevious() async {
     final curId = playingSong?.id;
-    if (shuffle && list.length > 1) {
-      final pool = list.where((s) => s.id != curId).toList();
-      final pick = pool[Random().nextInt(pool.length)];
-      await playSong(pick.id);
+    _ensureQueueIndex(curId);
+    if (_queue.isEmpty) return;
+    final prev = _queue.previousId(repeatAll: repeatMode == RepeatModeKind.all);
+    if (prev != null) {
+      await playSong(prev);
       return;
     }
-    final idx = list.indexWhere((s) => s.id == curId);
-    if (idx >= 0 && idx < list.length - 1) {
-      await playSong(list[idx + 1].id);
-    } else if (repeatMode == RepeatModeKind.all) {
-      await playSong(list.first.id);
+    // First track: restart it instead of silently doing nothing.
+    if (curId != null) await seekTo(0);
+  }
+
+  Future<void> playNext() => _guardedAdvance(_advanceNext);
+
+  Future<void> _advanceNext() async {
+    final curId = playingSong?.id;
+    _ensureQueueIndex(curId);
+    if (_queue.isEmpty) return;
+    if (shuffle) {
+      final pick = _queue.randomOtherId();
+      if (pick != null) await playSong(pick);
+      return;
     }
+    final next = _queue.nextId(repeatAll: repeatMode == RepeatModeKind.all);
+    if (next != null) await playSong(next);
   }
 
   Future<void> _handleTrackEnded() async {
     if (repeatMode == RepeatModeKind.one && playingSong != null) {
-      await seekTo(0);
-      await playSong(playingSong!.id, startSec: 0);
+      // `forceRestart` because a completed player would otherwise fall into the
+      // "already loaded" early-return of playSong and stay silent.
+      await playSong(playingSong!.id, startSec: 0, forceRestart: true);
       return;
     }
-    final list = repo.songs;
-    final idx = list.indexWhere((s) => s.id == playingSong?.id);
-    if (shuffle || repeatMode == RepeatModeKind.all || (idx >= 0 && idx < list.length - 1)) {
-      await playNext();
+    _ensureQueueIndex(playingSong?.id);
+    final hasNext = shuffle
+        ? _queue.length > 1
+        : _queue.nextId() != null;
+    if (hasNext || repeatMode == RepeatModeKind.all) {
+      await _guardedAdvance(_advanceNext);
     } else {
       isPlaying = false;
       notifyListeners();
@@ -523,6 +585,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> stopIfDeleted(String songId) async {
+    _queue.remove(songId);
     if (_playingSongId == songId) {
       await ytBridge.pause?.call();
       await _audio.stop();

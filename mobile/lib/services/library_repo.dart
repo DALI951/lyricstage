@@ -349,13 +349,20 @@ class LibraryRepository extends ChangeNotifier {
     await upsertSong(cur.copyWith(favorite: !cur.favorite));
   }
 
+  /// Increments play statistics ONLY.
+  ///
+  /// Play counts must never bump `updatedAt` or re-sort the library: doing that
+  /// moved the currently playing song to index 0 on every play, which made
+  /// `playNext()` ping-pong between the same two tracks (fixed 2026-12-08).
   Future<void> recordPlay(String songId) async {
-    final cur = getById(songId);
-    if (cur == null) return;
-    await upsertSong(cur.copyWith(
-      playCount: cur.playCount + 1,
+    final idx = _songs.indexWhere((s) => s.id == songId);
+    if (idx < 0) return;
+    _songs[idx] = _songs[idx].copyWith(
+      playCount: _songs[idx].playCount + 1,
       lastPlayedAt: DateTime.now().millisecondsSinceEpoch,
-    ));
+    );
+    await _save();
+    notifyListeners();
   }
 
   Future<void> adjustSyncOffset(String songId, int nextOffsetMs) async {

@@ -592,6 +592,179 @@ function ls_cleanup_stale_tmp(): void
 }
 
 // ---------------------------------------------------------------------------
+// Account Auth & Encrypted Connection Bundle (Zero-Firebase Google OAuth + Email/Password)
+// ---------------------------------------------------------------------------
+
+function ls_meta_get(PDO $pdo, string $key): ?string
+{
+    $st = $pdo->prepare('SELECT meta_value FROM ls_meta WHERE meta_key = ?');
+    $st->execute([$key]);
+    $row = $st->fetch();
+    return $row ? (string)$row['meta_value'] : null;
+}
+
+function ls_meta_set(PDO $pdo, string $key, string $val): void
+{
+    $now = ls_now_ms();
+    $st = $pdo->prepare("
+        INSERT INTO ls_meta (meta_key, meta_value, updated_at)
+        VALUES (?, ?, ?)
+        ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value), updated_at = VALUES(updated_at)
+    ");
+    $st->execute([$key, $val, $now]);
+}
+
+function ls_account_key(): string
+{
+    $cfg = ls_cfg();
+    $secret = trim((string)($cfg['accountSecret'] ?? ''));
+    if ($secret !== '' && $secret !== 'REPLACE_WITH_64_HEX_RANDOM_SECRET') {
+        return hash('sha256', 'ls-acct-v1|' . $secret, true);
+    }
+    $fallback = (string)($cfg['tokenHash'] ?? '') . '|' . (string)($cfg['db']['pass'] ?? '');
+    return hash('sha256', 'ls-acct-fallback-v1|' . $fallback, true);
+}
+
+function ls_seal_json(array $data): string
+{
+    $key = ls_account_key();
+    $iv = random_bytes(12);
+    $tag = '';
+    $plain = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    $cipher = openssl_encrypt($plain, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+    if ($cipher === false) {
+        throw new RuntimeException('Failed to encrypt account bundle.');
+    }
+    return json_encode([
+        'v' => 1,
+        'iv' => base64_encode($iv),
+        'tag' => base64_encode($tag),
+        'ct' => base64_encode($cipher),
+    ], JSON_UNESCAPED_SLASHES);
+}
+
+function ls_unseal_json(?string $raw): ?array
+{
+    if (!$raw) return null;
+    $env = json_decode($raw, true);
+    if (!is_array($env) || empty($env['iv']) || empty($env['tag']) || empty($env['ct'])) {
+        return null;
+    }
+    $key = ls_account_key();
+    $iv = base64_decode((string)$env['iv'], true);
+    $tag = base64_decode((string)$env['tag'], true);
+    $ct = base64_decode((string)$env['ct'], true);
+    if ($iv === false || $tag === false || $ct === false) return null;
+    $plain = openssl_decrypt($ct, 'aes-256-gcm', $key, OPENSSL_RAW_DATA, $iv, $tag);
+    if ($plain === false) return null;
+    $decoded = json_decode($plain, true);
+    return is_array($decoded) ? $decoded : null;
+}
+
+function ls_owner_email(PDO $pdo): string
+{
+    $metaEmail = trim((string)(ls_meta_get($pdo, 'owner_email') ?? ''));
+    if ($metaEmail !== '') return strtolower($metaEmail);
+    $cfgEmail = trim((string)(ls_cfg()['ownerEmail'] ?? ''));
+    return strtolower($cfgEmail !== '' ? $cfgEmail : 'minod9349@gmail.com');
+}
+
+function ls_mask_email(string $email): string
+{
+    $parts = explode('@', $email, 2);
+    if (count($parts) !== 2) return '***';
+    $u = $parts[0];
+    $prefix = substr($u, 0, min(2, strlen($u)));
+    return $prefix . str_repeat('*', max(2, strlen($u) - strlen($prefix))) . '@' . $parts[1];
+}
+
+function ls_google_oauth_cfg(PDO $pdo): array
+{
+    $cfg = ls_cfg();
+    $stored = ls_unseal_json(ls_meta_get($pdo, 'google_oauth_enc')) ?: [];
+    $clientId = trim((string)($stored['clientId'] ?? $cfg['googleClientId'] ?? ''));
+    $clientSecret = trim((string)($stored['clientSecret'] ?? $cfg['googleClientSecret'] ?? ''));
+    return ['clientId' => $clientId, 'clientSecret' => $clientSecret];
+}
+
+function ls_http_request(string $url, string $method = 'GET', ?string $body = null, array $headers = []): array
+{
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt($ch, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 8);
+        curl_setopt($ch, CURLOPT_CUSTOMREQUEST, $method);
+        if ($body !== null) {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
+        }
+        if (!empty($headers)) {
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        }
+        $resp = curl_exec($ch);
+        $status = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+        if ($resp === false) {
+            throw new RuntimeException('Upstream HTTP request failed: ' . $err);
+        }
+        return ['status' => $status, 'body' => (string)$resp];
+    }
+
+    $opts = [
+        'http' => [
+            'method' => $method,
+            'timeout' => 15,
+            'ignore_errors' => true,
+            'header' => implode("\r\n", $headers),
+        ],
+    ];
+    if ($body !== null) {
+        $opts['http']['content'] = $body;
+    }
+    $ctx = stream_context_create($opts);
+    $resp = @file_get_contents($url, false, $ctx);
+    if ($resp === false) {
+        throw new RuntimeException('Upstream HTTP request failed.');
+    }
+    $status = 200;
+    if (!empty($http_response_header[0]) && preg_match('/\s(\d{3})\s/', $http_response_header[0], $m)) {
+        $status = (int)$m[1];
+    }
+    return ['status' => $status, 'body' => (string)$resp];
+}
+
+function ls_verify_google_id_token(string $idToken, string $expectedClientId = ''): array
+{
+    $idToken = trim($idToken);
+    if ($idToken === '' || substr_count($idToken, '.') !== 2) {
+        ls_json(400, ['ok' => false, 'error' => 'Invalid Google ID token format.']);
+    }
+    $res = ls_http_request('https://oauth2.googleapis.com/tokeninfo?id_token=' . rawurlencode($idToken), 'GET');
+    $claims = json_decode($res['body'], true);
+    if ($res['status'] !== 200 || !is_array($claims) || empty($claims['email'])) {
+        ls_json(401, ['ok' => false, 'error' => 'Google rejected the sign-in token. Please try signing in again.']);
+    }
+    $verified = ($claims['email_verified'] ?? '') === true || ($claims['email_verified'] ?? '') === 'true';
+    if (!$verified) {
+        ls_json(401, ['ok' => false, 'error' => 'Google account email is not verified.']);
+    }
+    if ($expectedClientId !== '' && (($claims['aud'] ?? '') !== $expectedClientId)) {
+        ls_json(401, ['ok' => false, 'error' => 'Google token audience mismatch.']);
+    }
+    $exp = (int)($claims['exp'] ?? 0);
+    if ($exp > 0 && $exp < time() - 30) {
+        ls_json(401, ['ok' => false, 'error' => 'Google sign-in token expired.']);
+    }
+    return [
+        'email' => strtolower(trim((string)$claims['email'])),
+        'name' => trim((string)($claims['name'] ?? '')),
+        'picture' => trim((string)($claims['picture'] ?? '')),
+        'sub' => trim((string)($claims['sub'] ?? '')),
+    ];
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
@@ -605,6 +778,143 @@ try {
             'app' => 'LyricStage Cloud',
             'version' => LS_CLOUD_VERSION,
             'serverTimeMs' => ls_now_ms(),
+        ]);
+    }
+
+    if ($action === 'auth_config') {
+        $pdo = ls_db();
+        $owner = ls_owner_email($pdo);
+        $gCfg = ls_google_oauth_cfg($pdo);
+        $pwHash = ls_meta_get($pdo, 'account_password_hash') ?: (string)(ls_cfg()['accountPasswordHash'] ?? '');
+        $hasBundle = ls_meta_get($pdo, 'account_bundle_enc') !== null;
+        ls_json(200, [
+            'ok' => true,
+            'ownerEmailHint' => ls_mask_email($owner),
+            'googleEnabled' => $gCfg['clientId'] !== '',
+            'googleClientId' => $gCfg['clientId'],
+            'passwordEnabled' => $pwHash !== '',
+            'hasProfileBundle' => $hasBundle,
+        ]);
+    }
+
+    if ($action === 'google_exchange' && $method === 'POST') {
+        $pdo = ls_db();
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        if (!is_array($body)) {
+            ls_json(400, ['ok' => false, 'error' => 'Invalid JSON payload.']);
+        }
+        $code = trim((string)($body['code'] ?? ''));
+        $codeVerifier = trim((string)($body['codeVerifier'] ?? ''));
+        $redirectUri = trim((string)($body['redirectUri'] ?? ''));
+        if ($code === '' || $redirectUri === '') {
+            ls_json(400, ['ok' => false, 'error' => 'Missing OAuth code or redirectUri.']);
+        }
+        $gCfg = ls_google_oauth_cfg($pdo);
+        if ($gCfg['clientId'] === '') {
+            ls_json(400, ['ok' => false, 'error' => 'Google OAuth Client ID is not configured on this server yet.']);
+        }
+        $form = [
+            'grant_type' => 'authorization_code',
+            'code' => $code,
+            'client_id' => $gCfg['clientId'],
+            'redirect_uri' => $redirectUri,
+        ];
+        if ($gCfg['clientSecret'] !== '') {
+            $form['client_secret'] = $gCfg['clientSecret'];
+        }
+        if ($codeVerifier !== '') {
+            $form['code_verifier'] = $codeVerifier;
+        }
+        $tokRes = ls_http_request(
+            'https://oauth2.googleapis.com/token',
+            'POST',
+            http_build_query($form),
+            ['Content-Type: application/x-www-form-urlencoded']
+        );
+        $tokJson = json_decode($tokRes['body'], true);
+        if ($tokRes['status'] !== 200 || !is_array($tokJson) || empty($tokJson['id_token'])) {
+            $gErr = is_array($tokJson) ? (string)($tokJson['error_description'] ?? $tokJson['error'] ?? 'Token exchange failed') : 'Token exchange failed';
+            ls_json(401, ['ok' => false, 'error' => 'Google sign-in failed: ' . $gErr]);
+        }
+        $claims = ls_verify_google_id_token((string)$tokJson['id_token'], $gCfg['clientId']);
+        $owner = ls_owner_email($pdo);
+        if ($claims['email'] !== $owner) {
+            usleep(400000);
+            ls_json(403, ['ok' => false, 'error' => 'This Google account (' . $claims['email'] . ') is not authorized for this LyricStage library.']);
+        }
+        $bundle = ls_unseal_json(ls_meta_get($pdo, 'account_bundle_enc'));
+        if (!$bundle || empty($bundle['cloudDbToken'])) {
+            ls_json(404, ['ok' => false, 'error' => 'Account verified, but no synced connection bundle is stored on the server yet.']);
+        }
+        ls_json(200, [
+            'ok' => true,
+            'account' => [
+                'email' => $claims['email'],
+                'name' => $claims['name'] ?: $claims['email'],
+                'picture' => $claims['picture'],
+                'provider' => 'google',
+            ],
+            'bundle' => $bundle,
+        ]);
+    }
+
+    if ($action === 'google_login' && $method === 'POST') {
+        $pdo = ls_db();
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        $idToken = is_array($body) ? trim((string)($body['idToken'] ?? '')) : '';
+        $gCfg = ls_google_oauth_cfg($pdo);
+        $claims = ls_verify_google_id_token($idToken, $gCfg['clientId']);
+        $owner = ls_owner_email($pdo);
+        if ($claims['email'] !== $owner) {
+            usleep(400000);
+            ls_json(403, ['ok' => false, 'error' => 'This Google account (' . $claims['email'] . ') is not authorized for this LyricStage library.']);
+        }
+        $bundle = ls_unseal_json(ls_meta_get($pdo, 'account_bundle_enc'));
+        if (!$bundle || empty($bundle['cloudDbToken'])) {
+            ls_json(404, ['ok' => false, 'error' => 'Account verified, but no synced connection bundle is stored on the server yet.']);
+        }
+        ls_json(200, [
+            'ok' => true,
+            'account' => [
+                'email' => $claims['email'],
+                'name' => $claims['name'] ?: $claims['email'],
+                'picture' => $claims['picture'],
+                'provider' => 'google',
+            ],
+            'bundle' => $bundle,
+        ]);
+    }
+
+    if ($action === 'account_login' && $method === 'POST') {
+        $pdo = ls_db();
+        $body = json_decode((string)file_get_contents('php://input'), true);
+        if (!is_array($body)) {
+            ls_json(400, ['ok' => false, 'error' => 'Invalid JSON payload.']);
+        }
+        $email = strtolower(trim((string)($body['email'] ?? '')));
+        $password = (string)($body['password'] ?? '');
+        $owner = ls_owner_email($pdo);
+        $pwHash = ls_meta_get($pdo, 'account_password_hash') ?: (string)(ls_cfg()['accountPasswordHash'] ?? '');
+        if ($pwHash === '') {
+            ls_json(400, ['ok' => false, 'error' => 'Account password login is not configured yet.']);
+        }
+        if ($email !== $owner || !password_verify($password, $pwHash)) {
+            usleep(450000);
+            ls_json(401, ['ok' => false, 'error' => 'Invalid email or password.']);
+        }
+        $bundle = ls_unseal_json(ls_meta_get($pdo, 'account_bundle_enc'));
+        if (!$bundle || empty($bundle['cloudDbToken'])) {
+            ls_json(404, ['ok' => false, 'error' => 'Login succeeded, but no synced connection bundle is stored on the server yet.']);
+        }
+        ls_json(200, [
+            'ok' => true,
+            'account' => [
+                'email' => $owner,
+                'name' => (string)($bundle['accountName'] ?? $owner),
+                'picture' => (string)($bundle['accountPicture'] ?? ''),
+                'provider' => 'password',
+            ],
+            'bundle' => $bundle,
         ]);
     }
 
@@ -1200,6 +1510,53 @@ try {
             $st->execute([json_encode($env, JSON_UNESCAPED_SLASHES), $now]);
             ls_json(200, ['ok' => true, 'updatedAt' => $now]);
         }
+    }
+
+    if ($action === 'save_account_bundle' && $method === 'POST') {
+        $raw = (string)file_get_contents('php://input');
+        $body = json_decode($raw, true);
+        if (!is_array($body)) {
+            ls_json(400, ['ok' => false, 'error' => 'Invalid JSON payload.']);
+        }
+        $saved = [];
+        if (isset($body['ownerEmail']) && is_string($body['ownerEmail'])) {
+            $em = strtolower(trim($body['ownerEmail']));
+            if ($em !== '' && str_contains($em, '@')) {
+                ls_meta_set($pdo, 'owner_email', $em);
+                $saved[] = 'ownerEmail';
+            }
+        }
+        if (isset($body['password']) && is_string($body['password']) && strlen($body['password']) >= 4) {
+            $hash = password_hash($body['password'], PASSWORD_DEFAULT);
+            ls_meta_set($pdo, 'account_password_hash', $hash);
+            $saved[] = 'password';
+        }
+        if (array_key_exists('googleClientId', $body) || array_key_exists('googleClientSecret', $body)) {
+            $cur = ls_google_oauth_cfg($pdo);
+            $newCid = array_key_exists('googleClientId', $body)
+                ? trim((string)$body['googleClientId'])
+                : $cur['clientId'];
+            $newSec = array_key_exists('googleClientSecret', $body)
+                ? trim((string)$body['googleClientSecret'])
+                : $cur['clientSecret'];
+            ls_meta_set($pdo, 'google_oauth_enc', ls_seal_json([
+                'clientId' => $newCid,
+                'clientSecret' => $newSec,
+            ]));
+            $saved[] = 'googleOAuth';
+        }
+        if (isset($body['bundle']) && is_array($body['bundle'])) {
+            ls_meta_set($pdo, 'account_bundle_enc', ls_seal_json($body['bundle']));
+            $saved[] = 'bundle';
+        }
+        ls_json(200, [
+            'ok' => true,
+            'saved' => $saved,
+            'ownerEmail' => ls_owner_email($pdo),
+            'googleEnabled' => ls_google_oauth_cfg($pdo)['clientId'] !== '',
+            'passwordEnabled' => (ls_meta_get($pdo, 'account_password_hash') ?: '') !== '',
+            'hasProfileBundle' => ls_meta_get($pdo, 'account_bundle_enc') !== null,
+        ]);
     }
 
     ls_json(404, ['ok' => false, 'error' => "Unknown action '{$action}'."]);

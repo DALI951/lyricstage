@@ -26,37 +26,16 @@ jobs:
       - run: npm ci
       - run: npm test
       - run: npm run build
+      - run: npm run build:desktop
 
-      - name: Package portable Windows ZIP & standalone Extension ZIP
+      - name: Package standalone Windows EXE, portable ZIP & Extension ZIP
         shell: pwsh
         run: |
-          $stage = "release-stage\LyricStage"
-          New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item "server" "$stage\server" -Recurse
-          Copy-Item "scripts" "$stage\scripts" -Recurse
-          Copy-Item "extension" "$stage\extension" -Recurse
-          if (Test-Path "cloud") {
-            Copy-Item "cloud" "$stage\cloud" -Recurse
-            Remove-Item "$stage\cloud\config.php" -Force -ErrorAction SilentlyContinue
-            Remove-Item "$stage\cloud\storage" -Recurse -Force -ErrorAction SilentlyContinue
-          }
-          New-Item -ItemType Directory -Force -Path "$stage\client" | Out-Null
-          Copy-Item "client\dist" "$stage\client\dist" -Recurse
-          Copy-Item "package.json", "package-lock.json", "README.md", "Launch LyricStage.bat", "Launch LyricStage (Phone LAN).bat", "Allow Windows Firewall (LAN Sync).bat" "$stage\"
-          if (Test-Path "AI_HANDOFF_PROMPT.md") {
-            Copy-Item "AI_HANDOFF_PROMPT.md" "$stage\"
-          }
-          Push-Location $stage
-          npm ci --omit=dev
-          Pop-Location
-
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $tag = $env:GITHUB_REF_NAME
-          Compress-Archive -Path "release-stage\LyricStage\*" -DestinationPath "dist\lyricstage-windows-portable.zip" -Force
-          Compress-Archive -Path "extension\*" -DestinationPath "dist\lyricstage-extension.zip" -Force
-          if ($tag -like "v*") {
-            Copy-Item "dist\lyricstage-windows-portable.zip" "dist\lyricstage-windows-$tag.zip" -Force
+          Get-ChildItem "dist-desktop\*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "dist\" -Force
           }
+          Compress-Archive -Path "extension\*" -DestinationPath "dist\lyricstage-extension.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:

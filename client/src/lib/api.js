@@ -234,6 +234,22 @@ export const api = {
   pullEncryptedKeyVault: (passphrase) =>
     requestJson('/api/sync/cloud/decrypt-key', { method: 'POST', body: JSON.stringify({ passphrase }) }),
 
+  // Account Sign-In (Zero-Firebase Google OAuth 2.0 + Email/Password via PHP Server)
+  getAuthStatus: (probe = false, serverUrl = '') => {
+    const q = new URLSearchParams();
+    if (probe) q.set('probe', '1');
+    if (serverUrl) q.set('serverUrl', serverUrl);
+    const qs = q.toString();
+    return requestJson(`/api/auth/status${qs ? `?${qs}` : ''}`);
+  },
+  startGoogleAuth: (payload = {}) =>
+    requestJson('/api/auth/google/start', { method: 'POST', body: JSON.stringify(payload) }),
+  loginWithAccount: (payload) =>
+    requestJson('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  publishAccountBundle: (payload = {}) =>
+    requestJson('/api/auth/publish-bundle', { method: 'POST', body: JSON.stringify(payload) }),
+  logoutAccount: () => requestJson('/api/auth/logout', { method: 'POST' }),
+
   exportUrl: (id, { format = 'lrc', track = 'original', secondary = 'none' } = {}) =>
     `/api/songs/${encodeURIComponent(id)}/export?format=${encodeURIComponent(format)}&track=${encodeURIComponent(track)}&secondary=${encodeURIComponent(secondary)}`,
 };

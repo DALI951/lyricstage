@@ -125,6 +125,7 @@ def main() -> int:
         "        'charset' => 'utf8mb4',\n"
         "    ],\n"
         f"    'tokenHash'     => {php_str(token_hash)},\n"
+        f"    'ownerEmail'    => {php_str(os.environ.get('LYRICSTAGE_OWNER_EMAIL', 'minod9349@gmail.com'))},\n"
         "    'maxAudioBytes' => 80 * 1024 * 1024,\n"
         "    'maxCoverBytes' => 12 * 1024 * 1024,\n"
         "    'maxChunkBytes' => 8 * 1024 * 1024,\n"

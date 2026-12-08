@@ -23,7 +23,7 @@ import {
 } from 'lucide-react';
 import { api } from '../lib/api.js';
 
-export default function SettingsModal({ open, settings, updateInfo, onClose, onSaved, onLibraryRestored, onUpdateChecked }) {
+export default function SettingsModal({ open, settings, updateInfo, onClose, onSaved, onLibraryRestored, onUpdateChecked, onOpenLogin }) {
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [model, setModel] = useState(settings?.model || 'gemini-3.5-flash-lite');
   const [customLang, setCustomLang] = useState(settings?.customLang || 'ar');
@@ -61,6 +61,12 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [cloudBusy, setCloudBusy] = useState(false);
   const [vaultPass, setVaultPass] = useState('');
   const [vaultBusy, setVaultBusy] = useState(false);
+  const [acctEmail, setAcctEmail] = useState(settings?.accountEmail || 'minod9349@gmail.com');
+  const [acctPassword, setAcctPassword] = useState('');
+  const [acctGoogleClientId, setAcctGoogleClientId] = useState('');
+  const [acctGoogleClientSecret, setAcctGoogleClientSecret] = useState('');
+  const [acctBusy, setAcctBusy] = useState(false);
+  const [acctServerInfo, setAcctServerInfo] = useState(null);
   const [status, setStatus] = useState(null);
   const restoreInputRef = useRef(null);
 
@@ -82,7 +88,18 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setDriveDir(settings.driveBackupDir || '');
       setDriveUrl(settings.driveBackupUrl || '');
       setDriveToken('');
+      setAcctEmail(settings.accountEmail || 'minod9349@gmail.com');
+      setAcctPassword('');
+      setAcctGoogleClientSecret('');
       setStatus(null);
+      api.getAuthStatus(true).then((ast) => {
+        if (ast?.ok) {
+          setAcctServerInfo(ast.serverConfig || null);
+          if (ast.serverConfig?.googleClientId) {
+            setAcctGoogleClientId(ast.serverConfig.googleClientId);
+          }
+        }
+      }).catch(() => {});
       api.networkInfo().then((ni) => {
         setNetInfo(ni);
         if (ni?.lanUrls?.[0]) setSelectedLanUrl((prev) => (prev && ni.lanUrls.includes(prev) ? prev : ni.lanUrls[0]));
@@ -494,6 +511,43 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     }
   };
 
+  const handlePublishAccountBundle = async () => {
+    setAcctBusy(true);
+    setStatus(null);
+    try {
+      const payload = { ownerEmail: acctEmail.trim() || 'minod9349@gmail.com' };
+      if (acctPassword.trim().length >= 4) payload.password = acctPassword.trim();
+      if (acctGoogleClientId.trim()) payload.googleClientId = acctGoogleClientId.trim();
+      if (acctGoogleClientSecret.trim()) payload.googleClientSecret = acctGoogleClientSecret.trim();
+      const res = await api.publishAccountBundle(payload);
+      if (res?.settings) onSaved?.(res.settings);
+      setAcctPassword('');
+      setAcctGoogleClientSecret('');
+      setAcctServerInfo(res?.result || null);
+      setStatus({
+        ok: true,
+        message: 'Account bundle saved & encrypted on your PHP server! Any new PC can now sign in and restore all music, Drive & keys automatically.',
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not save account bundle.' });
+    } finally {
+      setAcctBusy(false);
+    }
+  };
+
+  const handleLogoutAccount = async () => {
+    setAcctBusy(true);
+    try {
+      const res = await api.logoutAccount();
+      if (res?.settings) onSaved?.(res.settings);
+      setStatus({ ok: true, message: 'Signed out locally. Your cloud library on the PHP server is untouched.' });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Sign-out failed.' });
+    } finally {
+      setAcctBusy(false);
+    }
+  };
+
   const lanState = netInfo || syncInfo;
   const lanLoaded = Boolean(lanState);
   const lanActive = Boolean(lanState?.lanEnabled);
@@ -506,7 +560,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div>
-            <h2>Settings · LyricStage v2.3</h2>
+            <h2>Settings · LyricStage v2.4</h2>
             <p className="modal-sub">BYOK Gemini engine, Cloud DB MP3 storage, Google Drive backup, Music folder &amp; updates</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
@@ -515,6 +569,84 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
         </div>
 
         <div className="modal-body">
+          <div className="settings-section">
+            <div className="label-row">
+              <label className="field-label">
+                <Lock size={13} style={{ marginRight: 6, verticalAlign: '-2px' }} />
+                Standalone Account &amp; Google Sign-In (Zero Firebase)
+              </label>
+              <span className="key-badge">
+                {settings?.accountEmail || 'minod9349@gmail.com'}
+                {acctServerInfo?.googleEnabled ? ' · Google OAuth Ready' : ''}
+              </span>
+            </div>
+            <p className="field-hint" style={{ marginTop: 2, marginBottom: 10 }}>
+              Backs up your PHP server token, Google Drive connection, Gemini key, and GitHub sync
+              encrypted on your PHP server so logging in on any new PC downloads everything automatically.
+            </p>
+            <div className="key-input-row" style={{ marginBottom: 8 }}>
+              <input
+                type="email"
+                value={acctEmail}
+                onChange={(e) => setAcctEmail(e.target.value)}
+                placeholder="minod9349@gmail.com"
+              />
+              <input
+                type="password"
+                value={acctPassword}
+                onChange={(e) => setAcctPassword(e.target.value)}
+                placeholder={
+                  acctServerInfo?.passwordEnabled
+                    ? 'New login password (optional)'
+                    : 'Set login password (4+ chars)'
+                }
+                autoComplete="new-password"
+              />
+            </div>
+            <div className="key-input-row" style={{ marginBottom: 8 }}>
+              <input
+                type="text"
+                value={acctGoogleClientId}
+                onChange={(e) => setAcctGoogleClientId(e.target.value)}
+                placeholder="Optional: Google OAuth Desktop Client ID (.apps.googleusercontent.com)"
+              />
+              <input
+                type="password"
+                value={acctGoogleClientSecret}
+                onChange={(e) => setAcctGoogleClientSecret(e.target.value)}
+                placeholder="Optional: Google OAuth Client Secret"
+                autoComplete="off"
+              />
+            </div>
+            <div className="btn-row" style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+              <button
+                type="button"
+                className="btn-accent"
+                onClick={handlePublishAccountBundle}
+                disabled={acctBusy || !settings?.hasCloudDbToken}
+              >
+                {acctBusy ? <Loader2 size={14} className="spin" /> : <Upload size={14} />}
+                <span>Save Account Bundle to PHP Server</span>
+              </button>
+              {onOpenLogin && (
+                <button type="button" className="btn-ghost" onClick={onOpenLogin}>
+                  <Cloud size={14} />
+                  <span>Open Sign-In Screen</span>
+                </button>
+              )}
+              {settings?.accountEmail && (
+                <button
+                  type="button"
+                  className="btn-ghost"
+                  onClick={handleLogoutAccount}
+                  disabled={acctBusy}
+                >
+                  Sign Out
+                </button>
+              )}
+            </div>
+          </div>
+
           <div className="settings-section">
             <div className="label-row">
               <label className="field-label" htmlFor="ls-api-key">

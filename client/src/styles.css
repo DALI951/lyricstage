@@ -2782,6 +2782,7 @@ kbd {
 }
 
 .modal-body input[type="text"],
+.modal-body input[type="email"],
 .modal-body input[type="url"],
 .modal-body input[type="password"],
 .modal-body input[type="number"],
@@ -3601,4 +3602,297 @@ kbd {
 @media (max-width: 820px) {
   .hide-compact { display: none !important; }
   .poster-layout { grid-template-columns: 1fr; overflow-y: auto; }
+}
+
+/* ---------------------------------------------------------------------------
+   Standalone Account Sign-In Gate (Zero-Firebase Google OAuth + Email/Password)
+   --------------------------------------------------------------------------- */
+.login-gate-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: radial-gradient(circle at 20% 20%, rgba(139, 92, 246, 0.24), rgba(9, 10, 18, 0.92) 60%);
+  backdrop-filter: blur(22px);
+}
+
+.login-gate-card {
+  position: relative;
+  width: 100%;
+  max-width: 460px;
+  padding: 28px;
+  border-radius: 22px;
+  background: rgba(20, 16, 30, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 28px 80px rgba(0, 0, 0, 0.58);
+  color: #f6f4ff;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.login-gate-close {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.05);
+  color: rgba(255, 255, 255, 0.78);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+}
+
+.login-gate-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.login-gate-brand {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding-right: 26px;
+}
+
+.login-gate-logo {
+  flex: 0 0 50px;
+  height: 50px;
+  border-radius: 15px;
+  background: linear-gradient(135deg, #ff6eb4, #8b5cf6);
+  display: grid;
+  place-items: center;
+  color: #fff;
+  box-shadow: 0 10px 28px rgba(255, 110, 180, 0.35);
+}
+
+.login-gate-brand h2 {
+  margin: 0 0 4px;
+  font-size: 20px;
+  font-weight: 700;
+}
+
+.login-gate-brand p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: rgba(240, 236, 255, 0.72);
+}
+
+.login-gate-google-btn {
+  width: 100%;
+  height: 46px;
+  border-radius: 13px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: #ffffff;
+  color: #161822;
+  font-size: 14px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  transition: transform 0.14s ease, box-shadow 0.14s ease;
+}
+
+.login-gate-google-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 10px 24px rgba(255, 255, 255, 0.18);
+}
+
+.login-gate-google-btn:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.login-gate-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(139, 92, 246, 0.14);
+  border: 1px solid rgba(167, 139, 250, 0.28);
+  font-size: 12px;
+  line-height: 1.45;
+  color: rgba(236, 230, 255, 0.86);
+}
+
+.login-gate-divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.45);
+}
+
+.login-gate-divider::before,
+.login-gate-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.login-gate-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.login-gate-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.login-gate-field span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(240, 236, 255, 0.78);
+}
+
+.login-gate-field input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 42px;
+  padding: 0 13px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #fff;
+  font-size: 14px;
+}
+
+.login-gate-field input:focus {
+  outline: none;
+  border-color: #ff8cc6;
+  background: rgba(255, 255, 255, 0.09);
+}
+
+.login-gate-primary {
+  width: 100%;
+  height: 44px;
+  border-radius: 12px;
+  border: none;
+  background: linear-gradient(135deg, #ff6eb4, #8b5cf6);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.login-gate-primary:disabled {
+  opacity: 0.7;
+  cursor: wait;
+}
+
+.login-gate-error {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(244, 63, 94, 0.16);
+  border: 1px solid rgba(244, 63, 94, 0.4);
+  color: #ffb4c2;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.login-gate-info {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(52, 211, 153, 0.14);
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  color: #a7f3d0;
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+.login-gate-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.login-gate-link {
+  background: transparent;
+  border: none;
+  color: rgba(235, 230, 255, 0.7);
+  font-size: 12.5px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  padding: 4px 0;
+}
+
+.login-gate-link:hover {
+  color: #fff;
+}
+
+.login-gate-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.login-gate-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12.5px;
+  color: rgba(240, 236, 255, 0.8);
+  cursor: pointer;
+}
+
+.login-gate-sync-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 12px;
+  padding: 14px 8px 4px;
+}
+
+.login-gate-sync-icon {
+  color: #7cf7c9;
+}
+
+.login-gate-sync-box h3 {
+  margin: 0;
+  font-size: 18px;
+}
+
+.login-gate-sync-box p {
+  margin: 0;
+  font-size: 13px;
+  color: rgba(240, 236, 255, 0.76);
+}
+
+.login-gate-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(124, 247, 201, 0.14);
+  border: 1px solid rgba(124, 247, 201, 0.34);
+  color: #9ff7d6;
+  font-size: 12.5px;
+  font-weight: 600;
 }

@@ -7,6 +7,7 @@ data/
 Thumbs.db
 
 dist/
+dist-desktop/
 release-stage/
 cloud/config.php
 cloud/storage/

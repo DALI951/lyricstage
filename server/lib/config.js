@@ -15,6 +15,8 @@ export const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
 export const SYNC_DEVICES_PATH = path.join(DATA_DIR, 'sync-devices.json');
 export const CLIENT_DIST_DIR = path.join(ROOT_DIR, 'client', 'dist');
 export const DEFAULT_PORT = Number(process.env.PORT) || 4785;
+export const DEFAULT_CLOUD_DB_URL = 'https://modali.powerpme.com/lyricstage/api.php';
+export const DEFAULT_OWNER_EMAIL = 'minod9349@gmail.com';
 
 export const GEMINI_MODELS = [
   {
@@ -115,6 +117,13 @@ export const DEFAULT_SETTINGS = {
   cloudSyncIntervalMin: 5,
   cloudSyncLastAt: 0,
   cloudSyncLastStatus: '',
+  // Account sign-in metadata (zero-Firebase Google OAuth / Email+Password via PHP server)
+  accountEmail: '',
+  accountName: '',
+  accountPicture: '',
+  accountProvider: '',
+  accountLoggedInAt: 0,
+  lanModeEnabled: false,
 };
 
 export function ensureDataDirs() {
