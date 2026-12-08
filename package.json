@@ -13,8 +13,8 @@
     "start:lan": "node -e \"process.env.LYRICSTAGE_LAN='1'; import('./server/index.js')\"",
     "launch": "node scripts/launch.mjs",
     "desktop": "npm run build && electron .",
-    "build:desktop": "vite build --config client/vite.config.js && electron-builder --win nsis portable",
-    "build:desktop:portable": "vite build --config client/vite.config.js && electron-builder --win portable",
+    "build:desktop": "vite build --config client/vite.config.js && electron-builder --win nsis portable --publish never",
+    "build:desktop:portable": "vite build --config client/vite.config.js && electron-builder --win portable --publish never",
     "test": "node --test tests/*.test.js"
   },
   "build": {
