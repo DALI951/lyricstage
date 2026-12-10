@@ -6,7 +6,7 @@ Monorepo: React/Vite client + Node server (`server/`), PHP/MySQL cloud API (`clo
 
 - Install / test / build (repo root, PowerShell): `npm ci` → `npm test` → `npm run build`
 - Desktop installer + portable: `npm run build:desktop` (output `dist-desktop/`, `--publish never`)
-- Mobile (needs a Flutter 3.47.5 SDK, not installed on this PC): `cd mobile` → `flutter pub get` → `flutter analyze --no-fatal-infos` → `flutter test` → `flutter build apk --release`
+- Mobile (Flutter 3.47.5 SDK at `C:\Users\Dali\Tools\flutter-sdk\flutter\bin\flutter.bat` — NOT on PATH, call it by full path; CI uses the same version): `cd mobile` → `flutter pub get` → `flutter analyze --no-fatal-infos` → `flutter test` → `flutter build apk --release`
 - Release = push tag `vX.Y.Z` → `.github/workflows/release.yml` runs both jobs and publishes the GitHub release (Setup exe, Portable exe, extension zip, APK, SHA256SUMS).
 
 ## Conventions
@@ -29,3 +29,6 @@ Monorepo: React/Vite client + Node server (`server/`), PHP/MySQL cloud API (`clo
 - 2026-12-08 — mobile Next/Prev bug root-caused to `recordPlay` bumping `updatedAt` (playing song jumped to index 0 → "next" was always index 1). Fixed with a queue snapshot; regression test `mobile/test/player_queue_test.dart`.
 - 2026-12-08 — `build:desktop` passes `--publish never` (electron-builder otherwise demands `GH_TOKEN` on CI).
 - 2026-12-08 — v2.4.1 shipped only to fix the stale "v2.2" window title.
+- 2026-12-10 — phone karaoke parity: `mobile/lib/services/karaoke_schedule.dart` is a port of the PC `client/src/lib/karaoke.js` engine (`buildWordSchedule` / `getWordState`). Every cue now gets a word timeline by interpolating across the vocal window (weights = length + punctuation pause) unless the cue carries real Gemini `words`. `LyricCue` now keeps `vocalStartMs` / `vocalEndMs` / `beats` so word timing matches the PC instead of drifting into trailing silence. `mobile/lib/widgets/karaoke_line.dart` renders it (lit / mid-sweep / dim + glow).
+- 2026-12-10 — word timelines are cached per (song, track, cue count) in `_HomeScreenState._schedules`; the lyric list rebuilds on every 55 ms clock tick, so per-tick tokenization is banned.
+- 2026-12-10 — phone gained the PC "paste" import: `mobile/lib/services/lyric_parser.dart` (port of `server/lib/lyric-block-parser.js`) + `MediaImporter.importPastedLyrics` + a Lyrics tab in `AddSongSheet`, with `detectSongLink` auto-switching to the Suno/YouTube tab (PC `handleSmartChange` parity).

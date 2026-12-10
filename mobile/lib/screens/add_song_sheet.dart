@@ -2,10 +2,15 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import '../models/song.dart';
 import '../services/library_repo.dart';
+import '../services/lyric_parser.dart';
 import '../services/media_importer.dart';
 import '../services/phone_media_bridge.dart';
 import '../services/sync_manager.dart';
 
+/// Add-a-song sheet — phone parity with the PC `AddSongModal`:
+/// Suno link, YouTube link, pasted lyric block (with optional audio) and a
+/// plain MP3 file. Pasting any Suno/YouTube link into ANY field jumps straight
+/// to the matching tab, exactly like the PC app.
 class AddSongSheet extends StatefulWidget {
   final LibraryRepository repo;
   final SyncManager sync;
@@ -23,19 +28,33 @@ class AddSongSheet extends StatefulWidget {
 }
 
 class _AddSongSheetState extends State<AddSongSheet> {
-  int _tab = 0; // 0 = Suno, 1 = YouTube, 2 = Local MP3
+  static const int _tabSuno = 0;
+  static const int _tabYouTube = 1;
+  static const int _tabLyrics = 2;
+  static const int _tabFile = 3;
+
+  int _tab = _tabSuno;
   final _sunoUrlCtrl = TextEditingController();
   final _sunoLyricsCtrl = TextEditingController();
   final _ytUrlCtrl = TextEditingController();
+
+  // Pasted-lyrics tab
+  final _lyricsCtrl = TextEditingController();
+  final _pasteTitleCtrl = TextEditingController();
+  final _pasteArtistCtrl = TextEditingController();
+  final _pasteStyleCtrl = TextEditingController();
+  File? _pasteAudio;
+
+  // Local MP3 tab
   final _localTitleCtrl = TextEditingController();
   final _localArtistCtrl = TextEditingController();
   final _localLyricsCtrl = TextEditingController();
+  File? _pickedFile;
+  String _pickedName = '';
 
   bool _autoSync = true;
   bool _ytImportCaptions = true;
   bool _ytDownloadMusic = true;
-  File? _pickedFile;
-  String _pickedName = '';
   bool _busy = false;
   String _progress = '';
   String? _error;
@@ -45,24 +64,54 @@ class _AddSongSheetState extends State<AddSongSheet> {
     _sunoUrlCtrl.dispose();
     _sunoLyricsCtrl.dispose();
     _ytUrlCtrl.dispose();
+    _lyricsCtrl.dispose();
+    _pasteTitleCtrl.dispose();
+    _pasteArtistCtrl.dispose();
+    _pasteStyleCtrl.dispose();
     _localTitleCtrl.dispose();
     _localArtistCtrl.dispose();
     _localLyricsCtrl.dispose();
     super.dispose();
   }
 
-  Future<void> _pickAudio() async {
-    final picked = await PhoneMediaBridge.pickSingleAudioFile();
-    if (picked != null && mounted) {
+  /// PC `handleSmartChange` parity: a Suno/YouTube link pasted into any field
+  /// auto-switches the sheet to that tab instead of failing the import.
+  bool _smartRoute(String value, int sourceTab) {
+    final link = detectSongLink(value);
+    if (link == null) return false;
+    if (link.kind == 'suno' && sourceTab != _tabSuno) {
       setState(() {
+        _tab = _tabSuno;
+        _sunoUrlCtrl.text = link.url;
+        _error = null;
+      });
+      return true;
+    }
+    if (link.kind == 'youtube' && sourceTab != _tabYouTube) {
+      setState(() {
+        _tab = _tabYouTube;
+        _ytUrlCtrl.text = link.url;
+        _error = null;
+      });
+      return true;
+    }
+    return false;
+  }
+
+  Future<void> _pickAudio({required bool forPaste}) async {
+    final picked = await PhoneMediaBridge.pickSingleAudioFile();
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (forPaste) {
+        _pasteAudio = picked.file;
+      } else {
         _pickedFile = picked.file;
         _pickedName = picked.name;
         if (_localTitleCtrl.text.trim().isEmpty) {
-          _localTitleCtrl.text =
-              _pickedName.replaceAll(RegExp(r'\.[^.]+$'), '');
+          _localTitleCtrl.text = picked.name.replaceAll(RegExp(r'\.[^.]+$'), '');
         }
-      });
-    }
+      }
+    });
   }
 
   Future<void> _submit() async {
@@ -73,7 +122,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
     });
     try {
       SongRecord song;
-      if (_tab == 0) {
+      if (_tab == _tabSuno) {
         song = await MediaImporter.importSunoUrl(
           url: _sunoUrlCtrl.text,
           repo: widget.repo,
@@ -84,7 +133,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
           fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
-      } else if (_tab == 1) {
+      } else if (_tab == _tabYouTube) {
         song = await MediaImporter.importYouTubeUrl(
           url: _ytUrlCtrl.text,
           repo: widget.repo,
@@ -94,6 +143,20 @@ class _AddSongSheetState extends State<AddSongSheet> {
           model: widget.sync.geminiModel,
           autoSyncIfNoCaptions: _autoSync,
           fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+          onProgress: (m) => mounted ? setState(() => _progress = m) : null,
+        );
+      } else if (_tab == _tabLyrics) {
+        song = await MediaImporter.importPastedLyrics(
+          rawLyrics: _lyricsCtrl.text,
+          repo: widget.repo,
+          title: _pasteTitleCtrl.text,
+          artist: _pasteArtistCtrl.text,
+          styleTags: _pasteStyleCtrl.text,
+          audioFile: _pasteAudio,
+          audioDisplayName: _pasteAudio?.path.split(RegExp(r'[\\/]')).last ?? '',
+          apiKey: widget.sync.geminiApiKey,
+          model: widget.sync.geminiModel,
+          autoSync: _autoSync,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       } else {
@@ -122,6 +185,13 @@ class _AddSongSheetState extends State<AddSongSheet> {
     }
   }
 
+  String get _actionLabel => switch (_tab) {
+        _tabSuno => 'Import Suno Song',
+        _tabYouTube => 'Import YouTube Video',
+        _tabLyrics => 'Save Pasted Song',
+        _ => 'Import & Save MP3',
+      };
+
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
@@ -138,24 +208,28 @@ class _AddSongSheetState extends State<AddSongSheet> {
             ),
             const SizedBox(height: 4),
             const Text(
-              'Saves downloaded audio to Music/LyricStage/ & syncs MP3s to your Cloud DB.',
+              'Paste a Suno/YouTube link, a full lyrics block, or pick a local file — same as the PC app.',
               style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
             ),
             const SizedBox(height: 14),
-            SegmentedButton<int>(
-              segments: const [
-                ButtonSegment(value: 0, label: Text('Suno')),
-                ButtonSegment(value: 1, label: Text('YouTube')),
-                ButtonSegment(value: 2, label: Text('MP3 File')),
-              ],
-              selected: {_tab},
-              onSelectionChanged: (s) => setState(() {
-                _tab = s.first;
-                _error = null;
-              }),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: SegmentedButton<int>(
+                segments: const [
+                  ButtonSegment(value: _tabSuno, label: Text('Suno')),
+                  ButtonSegment(value: _tabYouTube, label: Text('YouTube')),
+                  ButtonSegment(value: _tabLyrics, label: Text('Lyrics')),
+                  ButtonSegment(value: _tabFile, label: Text('MP3')),
+                ],
+                selected: {_tab},
+                onSelectionChanged: (s) => setState(() {
+                  _tab = s.first;
+                  _error = null;
+                }),
+              ),
             ),
             const SizedBox(height: 14),
-            if (_tab == 0) ...[
+            if (_tab == _tabSuno) ...[
               TextField(
                 controller: _sunoUrlCtrl,
                 decoration: const InputDecoration(
@@ -163,6 +237,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
                   hintText: 'https://suno.com/song/...',
                 ),
                 keyboardType: TextInputType.url,
+                onChanged: (v) => _smartRoute(v, _tabSuno),
               ),
               const SizedBox(height: 10),
               TextField(
@@ -172,6 +247,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
                   labelText: 'Optional Lyrics Override',
                   hintText: 'Leave blank to auto-extract from Suno',
                 ),
+                onChanged: (v) => _smartRoute(v, _tabSuno),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -180,12 +256,12 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 title: const Text('Auto-download MP3 & AI-sync vocals'),
                 subtitle: Text(
                   widget.sync.hasApiKey
-                      ? 'Uses Gemini key synced from PC (runs once)'
-                      : 'Pair with PC to sync Gemini key for AI sync',
+                      ? 'Uses the Gemini key synced from your PC (runs once)'
+                      : 'Add a Gemini key in Sync to let the phone AI-sync vocals',
                   style: const TextStyle(fontSize: 11.5),
                 ),
               ),
-            ] else if (_tab == 1) ...[
+            ] else if (_tab == _tabYouTube) ...[
               TextField(
                 controller: _ytUrlCtrl,
                 decoration: const InputDecoration(
@@ -193,6 +269,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
                   hintText: 'https://www.youtube.com/watch?v=...',
                 ),
                 keyboardType: TextInputType.url,
+                onChanged: (v) => _smartRoute(v, _tabYouTube),
               ),
               const SizedBox(height: 8),
               SwitchListTile(
@@ -201,7 +278,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 onChanged: (v) => setState(() => _ytDownloadMusic = v),
                 title: const Text('Save audio-only + cover photo'),
                 subtitle: const Text(
-                  'Installs M4A audio to Music/LyricStage/ for offline & screen-off playback (zero video, never pushed to Git).',
+                  'Installs M4A audio to Music/LyricStage/ for offline & screen-off playback.',
                   style: TextStyle(fontSize: 11.5),
                 ),
               ),
@@ -211,13 +288,68 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 onChanged: (v) => setState(() => _ytImportCaptions = v),
                 title: const Text('Import native YouTube subtitles first'),
                 subtitle: const Text(
-                  'Uses YouTube captions first (AI scans audio only if none exist). Video stays subtitle-free.',
+                  'Uses YouTube captions first (AI scans audio only if none exist).',
                   style: TextStyle(fontSize: 11.5),
+                ),
+              ),
+            ] else if (_tab == _tabLyrics) ...[
+              TextField(
+                controller: _lyricsCtrl,
+                maxLines: 8,
+                minLines: 4,
+                keyboardType: TextInputType.multiline,
+                decoration: const InputDecoration(
+                  labelText: 'Song header & lyrics block',
+                  hintText:
+                      '"Song Title" — dreamy synthpop, 92 bpm\n[Verse]\nFirst line\nSecond line',
+                  alignLabelWithHint: true,
+                ),
+                onChanged: (v) => _smartRoute(v, _tabLyrics),
+              ),
+              const SizedBox(height: 10),
+              OutlinedButton.icon(
+                onPressed: _busy ? null : () => _pickAudio(forPaste: true),
+                icon: const Icon(Icons.audio_file),
+                label: Text(_pasteAudio == null
+                    ? 'Attach audio (optional)'
+                    : _pasteAudio!.path.split(RegExp(r'[\\/]')).last),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: _pasteTitleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Title override (optional)',
+                  hintText: 'Auto-detected from the first line',
+                ),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _pasteArtistCtrl,
+                decoration: const InputDecoration(labelText: 'Artist (optional)'),
+              ),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _pasteStyleCtrl,
+                decoration: const InputDecoration(
+                  labelText: 'Extra style / mood tags (optional)',
+                  hintText: 'e.g. calm, rain, acoustic',
+                ),
+              ),
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                value: _autoSync,
+                onChanged: (v) => setState(() => _autoSync = v),
+                title: const Text('AI-sync word timings once audio is attached'),
+                subtitle: Text(
+                  widget.sync.hasApiKey
+                      ? 'Uses the Gemini key synced from your PC'
+                      : 'Without a Gemini key the lyrics stay BPM-timed',
+                  style: const TextStyle(fontSize: 11.5),
                 ),
               ),
             ] else ...[
               OutlinedButton.icon(
-                onPressed: _busy ? null : _pickAudio,
+                onPressed: _busy ? null : () => _pickAudio(forPaste: false),
                 icon: const Icon(Icons.audio_file),
                 label: Text(_pickedName.isEmpty
                     ? 'Choose MP3 / M4A / WAV / FLAC'
@@ -238,8 +370,9 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 controller: _localLyricsCtrl,
                 maxLines: 3,
                 decoration: const InputDecoration(
-                  labelText: 'Lyrics (optional — AI transcribes if blank)',
+                  labelText: 'Lyrics block (optional — AI transcribes if blank)',
                 ),
+                onChanged: (v) => _smartRoute(v, _tabFile),
               ),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
@@ -262,7 +395,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.add_circle_outline),
-              label: Text(_busy ? _progress : 'Import & Save'),
+              label: Text(_busy ? _progress : _actionLabel),
               style: FilledButton.styleFrom(
                 padding: const EdgeInsets.symmetric(vertical: 14),
               ),

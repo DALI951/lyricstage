@@ -5,10 +5,12 @@ import '../models/song.dart';
 import '../services/gemini_client.dart';
 import '../services/library_repo.dart';
 import '../services/media_importer.dart';
+import '../services/karaoke_schedule.dart';
 import '../services/phone_media_bridge.dart';
 import '../services/player_controller.dart';
 import '../services/sync_manager.dart';
 import '../services/updater_service.dart';
+import '../widgets/karaoke_line.dart';
 import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
 import 'scan_phone_screen.dart';
@@ -1278,6 +1280,7 @@ class _HomeScreenState extends State<HomeScreen> {
                             ),
                             Expanded(
                               child: _buildLyricLine(
+                                song: song,
                                 cue: cue,
                                 text: text,
                                 isActive: isActive,
@@ -1298,6 +1301,7 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildLyricLine({
+    required SongRecord song,
     required LyricCue cue,
     required String text,
     required bool isActive,
@@ -1305,51 +1309,36 @@ class _HomeScreenState extends State<HomeScreen> {
     required int nowMs,
     required SongPalette pal,
   }) {
-    if (isActive &&
-        widget.player.primaryTrack == 'original' &&
-        cue.words != null &&
-        cue.words!.isNotEmpty) {
-      return RichText(
-        text: TextSpan(
-          style: const TextStyle(
-            fontSize: 20,
-            fontWeight: FontWeight.w800,
-            height: 1.32,
-          ),
-          children: [
-            for (var i = 0; i < cue.words!.length; i++)
-              TextSpan(
-                text: i + 1 < cue.words!.length
-                    ? '${cue.words![i].text} '
-                    : cue.words![i].text,
-                style: TextStyle(
-                  color: nowMs >= cue.words![i].startMs
-                      ? pal.lit
-                      : Colors.white.withValues(alpha: 0.42),
-                  shadows: nowMs >= cue.words![i].startMs
-                      ? [Shadow(color: pal.accent.withValues(alpha: 0.6), blurRadius: 12)]
-                      : null,
-                ),
-              ),
-          ],
-        ),
-      );
-    }
+    final schedule = _scheduleFor(song, cue, text);
+    return KaraokeLine(
+      schedule: schedule,
+      nowMs: nowMs,
+      isActive: isActive && widget.player.isViewingPlaying,
+      isPast: isPast,
+      fontSize: 20,
+      litColor: pal.lit,
+      glowColor: pal.accent,
+    );
+  }
 
-    return Text(
-      text,
-      style: TextStyle(
-        fontSize: isActive ? 20 : 16.5,
-        fontWeight: isActive ? FontWeight.w800 : FontWeight.w600,
-        height: 1.32,
-        color: isActive
-            ? pal.lit
-            : isPast
-                ? Colors.white.withValues(alpha: 0.46)
-                : Colors.white.withValues(alpha: 0.72),
-        shadows: isActive
-            ? [Shadow(color: pal.accent.withValues(alpha: 0.55), blurRadius: 14)]
-            : null,
+  /// Word timelines are cached for the WHOLE song + selected track: the lyric
+  /// list rebuilds every ~55 ms while a song plays, so re-tokenizing ~100 lines
+  /// on every tick would burn battery and drop frames.
+  String _scheduleOwner = '';
+  Map<int, KaraokeSchedule> _schedules = {};
+
+  KaraokeSchedule _scheduleFor(SongRecord song, LyricCue cue, String text) {
+    final owner = '${song.id}|${widget.player.primaryTrack}|${song.cues.length}';
+    if (owner != _scheduleOwner) {
+      _scheduleOwner = owner;
+      _schedules = {};
+    }
+    return _schedules.putIfAbsent(
+      cue.id,
+      () => buildWordSchedule(
+        cue: cue,
+        displayText: text,
+        isOriginalTrack: widget.player.primaryTrack == 'original',
       ),
     );
   }

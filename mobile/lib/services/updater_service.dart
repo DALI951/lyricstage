@@ -36,7 +36,7 @@ class UpdaterService {
   /// while already running 2.4.1 (fixed 2026-12-08).
   static const String currentVersion = String.fromEnvironment(
     'APP_VERSION',
-    defaultValue: '2.4.2',
+    defaultValue: '2.4.4',
   );
   static const String githubRepo = 'DALI951/lyricstage';
 

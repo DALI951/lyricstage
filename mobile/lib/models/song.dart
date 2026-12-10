@@ -52,6 +52,23 @@ class WordSpan {
       };
 }
 
+/// One vocal beat point (`{timeMs, progress}`) shipped by the PC aligner.
+/// The karaoke sweeper interpolates word times along this curve so ad-libs and
+/// held notes stay locked to the real vocals instead of a straight ramp.
+class BeatPoint {
+  final int timeMs;
+  final double progress;
+
+  const BeatPoint({required this.timeMs, required this.progress});
+
+  factory BeatPoint.fromJson(Map<String, dynamic> j) => BeatPoint(
+        timeMs: ((j['timeMs'] as num?) ?? 0).round(),
+        progress: ((j['progress'] as num?) ?? 0).toDouble(),
+      );
+
+  Map<String, dynamic> toJson() => {'timeMs': timeMs, 'progress': progress};
+}
+
 class LyricCue {
   final int id;
   final String text;
@@ -61,6 +78,13 @@ class LyricCue {
   final int endMs;
   final List<WordSpan>? words;
 
+  /// Real vocal window inside the cue (PC `vocalStartMs` / `vocalEndMs`).
+  /// Without these the phone spreads words across the whole cue including the
+  /// trailing silence, which is why karaoke always felt late on Android.
+  final int vocalStartMs;
+  final int vocalEndMs;
+  final List<BeatPoint>? beats;
+
   const LyricCue({
     required this.id,
     required this.text,
@@ -69,6 +93,9 @@ class LyricCue {
     required this.startMs,
     required this.endMs,
     this.words,
+    this.vocalStartMs = -1,
+    this.vocalEndMs = -1,
+    this.beats,
   });
 
   factory LyricCue.fromJson(Map<String, dynamic> j, [int fallbackId = 0]) {
@@ -80,6 +107,14 @@ class LyricCue {
           .map((w) => WordSpan.fromJson(Map<String, dynamic>.from(w)))
           .toList();
     }
+    final rawBeats = j['beats'];
+    List<BeatPoint>? parsedBeats;
+    if (rawBeats is List && rawBeats.isNotEmpty) {
+      parsedBeats = rawBeats
+          .whereType<Map>()
+          .map((b) => BeatPoint.fromJson(Map<String, dynamic>.from(b)))
+          .toList();
+    }
     return LyricCue(
       id: (j['id'] is num) ? (j['id'] as num).toInt() : fallbackId,
       text: (j['text'] ?? '').toString(),
@@ -88,6 +123,9 @@ class LyricCue {
       startMs: ((j['startMs'] as num?) ?? 0).round(),
       endMs: ((j['endMs'] as num?) ?? 0).round(),
       words: parsedWords,
+      vocalStartMs: ((j['vocalStartMs'] as num?) ?? -1).round(),
+      vocalEndMs: ((j['vocalEndMs'] as num?) ?? -1).round(),
+      beats: parsedBeats,
     );
   }
 
@@ -98,8 +136,10 @@ class LyricCue {
         'intensity': intensity,
         'startMs': startMs,
         'endMs': endMs,
-        'vocalStartMs': startMs,
-        'vocalEndMs': endMs,
+        'vocalStartMs': vocalStartMs >= startMs ? vocalStartMs : startMs,
+        'vocalEndMs': vocalEndMs > startMs ? vocalEndMs : endMs,
+        if (beats != null && beats!.isNotEmpty)
+          'beats': beats!.map((b) => b.toJson()).toList(),
         if (words != null && words!.isNotEmpty)
           'words': words!.map((w) => w.toJson()).toList(),
       };

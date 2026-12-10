@@ -5,6 +5,7 @@ import 'package:youtube_explode_dart/youtube_explode_dart.dart';
 import '../models/song.dart';
 import 'gemini_client.dart';
 import 'library_repo.dart';
+import 'lyric_parser.dart';
 import 'phone_media_bridge.dart';
 
 final RegExp _uuidRe = RegExp(
@@ -1409,6 +1410,121 @@ class MediaImporter {
         } catch (_) {}
       }
     }
+    return repo.upsertSong(song);
+  }
+
+  /// PC-parity "Paste lyrics" import: builds a full song from a pasted lyric
+  /// block (`"Title" — dreamy synthpop, 92 bpm` + `[Verse]` …) with optional
+  /// audio/cover attachment. Works with no API key and no PC connection.
+  static Future<SongRecord> importPastedLyrics({
+    required String rawLyrics,
+    required LibraryRepository repo,
+    String title = '',
+    String artist = '',
+    String styleTags = '',
+    File? audioFile,
+    String audioDisplayName = '',
+    double durationSecHint = 0,
+    String apiKey = '',
+    String model = 'gemini-3.5-flash-lite',
+    bool autoSync = true,
+    void Function(String msg)? onProgress,
+  }) async {
+    if (rawLyrics.trim().isEmpty && audioFile == null) {
+      throw Exception('Paste your lyrics block (or attach an audio file) first.');
+    }
+
+    final parsed = parseLyricBlock(
+      rawLyrics,
+      title: title,
+      artist: artist,
+      styleTags: styleTags,
+      durationSec: durationSecHint > 0 ? durationSecHint : null,
+    );
+
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final id = LibraryRepository.createId('paste');
+    final hasAudio = audioFile != null;
+
+    var song = SongRecord(
+      id: id,
+      source: 'paste',
+      title: parsed.title,
+      artist: parsed.artist,
+      styleTags: parsed.styleTags,
+      displayTags: parsed.displayTags,
+      bpm: parsed.bpm,
+      durationSec: parsed.durationSec,
+      rawLyrics: parsed.rawLyrics,
+      cues: parsed.cues,
+      timingSource: parsed.cues.isNotEmpty ? 'bpm' : 'none',
+      audioMime: 'audio/mpeg',
+      audioSource: hasAudio ? 'upload' : '',
+      needsLanAudioTransfer: hasAudio,
+      createdAt: now,
+      updatedAt: now,
+    );
+    await repo.upsertSong(song, triggerSync: false);
+
+    if (hasAudio) {
+      final name = audioDisplayName.trim().isNotEmpty
+          ? audioDisplayName.trim()
+          : audioFile.path.split(RegExp(r'[\\/]')).last;
+      final extMatch =
+          RegExp(r'\.([a-z0-9]+)$', caseSensitive: false).firstMatch(name);
+      final ext =
+          extMatch != null ? '.${extMatch.group(1)!.toLowerCase()}' : '.mp3';
+      final mime = ext == '.m4a'
+          ? 'audio/mp4'
+          : ext == '.wav'
+              ? 'audio/wav'
+              : ext == '.ogg'
+                  ? 'audio/ogg'
+                  : ext == '.flac'
+                      ? 'audio/flac'
+                      : 'audio/mpeg';
+      onProgress?.call('Saving audio to local storage…');
+      try {
+        final bytes = await audioFile.readAsBytes();
+        final saved = await repo.saveLocalAudioBytes(
+          id,
+          bytes,
+          ext: ext,
+          mime: mime,
+          audioSource: 'upload',
+        );
+        if (saved != null) song = saved;
+      } catch (_) {}
+    }
+
+    if (hasAudio && autoSync && apiKey.isNotEmpty) {
+      final cachedFile = repo.getAudioFile(song);
+      if (cachedFile != null) {
+        onProgress?.call('Syncing word timings with Gemini AI…');
+        try {
+          final synced = await GeminiClient.syncAudioLyrics(
+            apiKey: apiKey,
+            model: model,
+            audioFile: cachedFile,
+            mimeType: song.audioMime,
+            title: song.title,
+            rawLyrics: song.rawLyrics,
+          );
+          if (synced.isNotEmpty) {
+            song = song.copyWith(
+              cues: synced,
+              timingSource: 'ai-line',
+              syncConfidence: 0.88,
+              syncModel: model,
+            );
+          }
+        } catch (_) {
+          // Keep the BPM-timed cues when Gemini is unavailable.
+        }
+      }
+    }
+
+    onProgress?.call('Saving song…');
     return repo.upsertSong(song);
   }
 }
