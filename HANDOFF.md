@@ -4,6 +4,7 @@ _Updated 2026-12-10_
 
 ## State
 
+- **v2.4.5 shipped on top of v2.4.4** — adds the auto-scroll fix (sung line centred, not pinned to the top) and makes all four Add-Song import modes visible as chips (the fourth one could scroll out of view).
 - **RELEASED: v2.4.4** — https://github.com/DALI951/lyricstage/releases/tag/v2.4.4 (CI run `48656263685`, all jobs green; main CI `48655217607` green too).
   - Assets: `lyricstage-android-v2.4.4.apk` (66.7 MB, sha256 `543dc69a…3695`, versionCode 244), `LyricStage-Setup-2.4.4.exe`, `LyricStage-Portable-2.4.4.exe`, `lyricstage-extension.zip`, `SHA256SUMS.txt`.
 - `npm test`: 23/23 pass. `flutter analyze`: clean. `flutter test`: 40/40 pass.
@@ -24,7 +25,7 @@ _Updated 2026-12-10_
 
 ## Next
 
-- Install `lyricstage-android-v2.4.4.apk` on the phone and confirm karaoke highlights word-by-word on a plain `ai-line` song (most of the library) and on a `paste`-imported song.
+- Install `lyricstage-android-v2.4.5.apk` on the phone (v2.4.2 has NO Lyrics tab and the old top-pinned scroll — nothing to see until the new APK is installed).
 - Optional polish: PC's horizontal "silk" gradient sweep (`--kw-p`) vs the phone's per-word colour lerp — visually close, not identical.
 - `AI_HANDOFF_PROMPT.md` still says v2.1.0 — refresh or delete.
 - Playlist "play all" still doesn't call `PlayerController.setQueue` (queue falls back to library order).

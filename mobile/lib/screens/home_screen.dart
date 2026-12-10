@@ -11,6 +11,7 @@ import '../services/player_controller.dart';
 import '../services/sync_manager.dart';
 import '../services/updater_service.dart';
 import '../widgets/karaoke_line.dart';
+import '../widgets/lyric_auto_scroller.dart';
 import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
 import 'scan_phone_screen.dart';
@@ -50,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
   final ScrollController _lyricsScroll = ScrollController();
   int _lastScrolledCue = -99;
+  String _scrollSongId = '';
 
   @override
   void initState() {
@@ -989,18 +991,19 @@ class _HomeScreenState extends State<HomeScreen> {
         ? findActiveCueIndex(song.cues, nowMs)
         : (activeIdx: -1, nextIdx: -1);
 
+    // Switching songs must re-centre even if both start on the same cue index.
+    if (_scrollSongId != song.id) {
+      _scrollSongId = song.id;
+      _lastScrolledCue = -99;
+    }
+
     if (isViewingPlaying &&
         idxInfo.activeIdx >= 0 &&
-        idxInfo.activeIdx != _lastScrolledCue &&
-        _lyricsScroll.hasClients) {
+        idxInfo.activeIdx != _lastScrolledCue) {
       _lastScrolledCue = idxInfo.activeIdx;
-      final target = (idxInfo.activeIdx * 62.0 - 110.0)
-          .clamp(0.0, _lyricsScroll.position.maxScrollExtent);
-      _lyricsScroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 280),
-        curve: Curves.easeOut,
-      );
+      // Defer: we are inside build(), the scroll view has not laid out yet.
+      WidgetsBinding.instance
+          .addPostFrameCallback((_) => _lyricsFocus.focus(idxInfo.activeIdx));
     }
 
     return Column(
@@ -1245,6 +1248,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     final text =
                         song.resolveTrackText(cue, widget.player.primaryTrack);
                     return InkWell(
+                      key: _lyricsFocus.keyFor(song.id, i),
                       borderRadius: BorderRadius.circular(12),
                       onTap: () {
                         final targetSec =
@@ -1342,6 +1346,9 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+
+  /// Keeps the line being sung in the MIDDLE of the lyric view.
+  late final LyricAutoScroller _lyricsFocus = LyricAutoScroller(_lyricsScroll);
 
   /// THE single sound & playback control deck across the entire Android app.
   Widget _buildSinglePlayerDock(SongPalette pal, SongRecord deck) {

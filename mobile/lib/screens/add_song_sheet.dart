@@ -185,6 +185,29 @@ class _AddSongSheetState extends State<AddSongSheet> {
     }
   }
 
+  Widget _tabChip(int value, String label, IconData icon) {
+    final selected = _tab == value;
+    return ChoiceChip(
+      selected: selected,
+      showCheckmark: false,
+      avatar: Icon(
+        icon,
+        size: 16,
+        color: selected ? const Color(0xFF2A0A1C) : const Color(0xFFE9B8D4),
+      ),
+      label: Text(label),
+      labelStyle: TextStyle(
+        fontSize: 12.5,
+        fontWeight: selected ? FontWeight.w800 : FontWeight.w600,
+        color: selected ? const Color(0xFF2A0A1C) : const Color(0xFFE9B8D4),
+      ),
+      onSelected: (_) => setState(() {
+        _tab = value;
+        _error = null;
+      }),
+    );
+  }
+
   String get _actionLabel => switch (_tab) {
         _tabSuno => 'Import Suno Song',
         _tabYouTube => 'Import YouTube Video',
@@ -212,21 +235,17 @@ class _AddSongSheetState extends State<AddSongSheet> {
               style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
             ),
             const SizedBox(height: 14),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: SegmentedButton<int>(
-                segments: const [
-                  ButtonSegment(value: _tabSuno, label: Text('Suno')),
-                  ButtonSegment(value: _tabYouTube, label: Text('YouTube')),
-                  ButtonSegment(value: _tabLyrics, label: Text('Lyrics')),
-                  ButtonSegment(value: _tabFile, label: Text('MP3')),
-                ],
-                selected: {_tab},
-                onSelectionChanged: (s) => setState(() {
-                  _tab = s.first;
-                  _error = null;
-                }),
-              ),
+            // All import modes must be visible at once — a horizontal
+            // SegmentedButton used to scroll the "Lyrics" tab off-screen.
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _tabChip(_tabSuno, 'Suno link', Icons.auto_awesome),
+                _tabChip(_tabYouTube, 'YouTube link', Icons.smart_display),
+                _tabChip(_tabLyrics, 'Paste lyrics', Icons.content_paste),
+                _tabChip(_tabFile, 'MP3 file', Icons.audio_file),
+              ],
             ),
             const SizedBox(height: 14),
             if (_tab == _tabSuno) ...[
