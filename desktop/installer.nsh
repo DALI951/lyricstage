@@ -157,8 +157,7 @@ Function StrStr
   Exch $R1
 FunctionEnd
 
-!macro _LS_StrRep un
-Function ${un}StrRep
+Function StrRep
   Exch $R4 ; replacement
   Exch
   Exch $R3 ; needle
@@ -195,9 +194,44 @@ Function ${un}StrRep
   Pop $R3
   Exch $R1
 FunctionEnd
-!macroend
-!insertmacro _LS_StrRep ""
-!insertmacro _LS_StrRep "un."
+
+Function un.StrRep
+  Exch $R4 ; replacement
+  Exch
+  Exch $R3 ; needle
+  Exch 2
+  Exch $R1 ; haystack
+  Push $R2
+  Push $R5
+  Push $R6
+  Push $R7
+  Push $R8
+  StrCpy $R2 ""
+  StrLen $R5 $R3
+  StrCmp $R5 0 done
+  StrCpy $R7 0
+  loop:
+    StrCpy $R6 $R1 $R5 $R7
+    StrCmp $R6 "" done
+    StrCmp $R6 $R3 0 +5
+      StrCpy $R2 "$R2$R4"
+      IntOp $R7 $R7 + $R5
+      Goto loop
+    StrCpy $R8 $R1 1 $R7
+    StrCpy $R2 "$R2$R8"
+    IntOp $R7 $R7 + 1
+    Goto loop
+  done:
+  StrCpy $R1 "$R2$R1" "" $R7
+  Pop $R8
+  Pop $R7
+  Pop $R6
+  Pop $R5
+  Pop $R2
+  Pop $R4
+  Pop $R3
+  Exch $R1
+FunctionEnd
 
 Function EnsureYtDlp
   ; Skip if yt-dlp already exists (do not touch existing installs)
