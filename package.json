@@ -1,6 +1,6 @@
 {
   "name": "lyricstage",
-  "version": "2.4.5",
+  "version": "2.4.7",
   "description": "Mood-adaptive karaoke & lyric studio for Suno AI links, YouTube videos, and local audio with real-time vocal remover, 5-band EQ, English translation, phonetic sing-along subtitles, HD lyric posters, and AI song insights.",
   "main": "desktop/main.cjs",
   "type": "module",
@@ -62,7 +62,12 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "LyricStage",
-      "artifactName": "LyricStage-Setup-${version}.exe"
+      "artifactName": "LyricStage-Setup-${version}.exe",
+      "include": "desktop/installer.nsh",
+      "deleteAppDataOnUninstall": false,
+      "perMachine": false,
+      "allowElevation": true,
+      "runAfterFinish": true
     },
     "portable": {
       "artifactName": "LyricStage-Portable-${version}.exe"

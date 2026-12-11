@@ -15,8 +15,8 @@ export const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
 export const SYNC_DEVICES_PATH = path.join(DATA_DIR, 'sync-devices.json');
 export const CLIENT_DIST_DIR = path.join(ROOT_DIR, 'client', 'dist');
 export const DEFAULT_PORT = Number(process.env.PORT) || 4785;
-export const DEFAULT_CLOUD_DB_URL = 'https://modali.powerpme.com/lyricstage/api.php';
-export const DEFAULT_OWNER_EMAIL = 'minod9349@gmail.com';
+export const DEFAULT_CLOUD_DB_URL = '';
+export const DEFAULT_OWNER_EMAIL = '';
 
 export const GEMINI_MODELS = [
   {
@@ -111,7 +111,7 @@ export const DEFAULT_SETTINGS = {
   syncDeviceId: '',
   syncDeviceName: '',
   cloudSyncEnabled: false,
-  cloudSyncRepo: 'DALI951/lyricstage-sync', // STRICTLY PRIVATE!
+  cloudSyncRepo: '', // optional private sync repo (owner-configured)
   cloudSyncToken: '', // GitHub PAT with repo scope (stored strictly locally)
   cloudSyncBranch: 'main',
   cloudSyncIntervalMin: 5,

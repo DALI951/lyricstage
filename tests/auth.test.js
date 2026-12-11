@@ -73,7 +73,8 @@ test('Google OAuth PKCE start + callback applies full connection bundle', async 
   );
   assert.equal(started.ok, true);
   assert.ok(started.authUrl.includes('accounts.google.com/o/oauth2/v2/auth'));
-  assert.ok(started.authUrl.includes('login_hint=minod9349%40gmail.com'));
+  // No personal default email should be forced; login_hint may be absent/empty.
+  assert.ok(!started.authUrl.includes('minod9349'));
   assert.ok(started.authUrl.includes('code_challenge_method=S256'));
 
   const done = await completeGoogleAuthCallback(

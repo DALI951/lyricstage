@@ -61,7 +61,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [cloudBusy, setCloudBusy] = useState(false);
   const [vaultPass, setVaultPass] = useState('');
   const [vaultBusy, setVaultBusy] = useState(false);
-  const [acctEmail, setAcctEmail] = useState(settings?.accountEmail || 'minod9349@gmail.com');
+  const [acctEmail, setAcctEmail] = useState(settings?.accountEmail || '');
   const [acctPassword, setAcctPassword] = useState('');
   const [acctGoogleClientId, setAcctGoogleClientId] = useState('');
   const [acctGoogleClientSecret, setAcctGoogleClientSecret] = useState('');
@@ -88,7 +88,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setDriveDir(settings.driveBackupDir || '');
       setDriveUrl(settings.driveBackupUrl || '');
       setDriveToken('');
-      setAcctEmail(settings.accountEmail || 'minod9349@gmail.com');
+      setAcctEmail(settings.accountEmail || '');
       setAcctPassword('');
       setAcctGoogleClientSecret('');
       setStatus(null);
@@ -576,7 +576,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 Standalone Account &amp; Google Sign-In (Zero Firebase)
               </label>
               <span className="key-badge">
-                {settings?.accountEmail || 'minod9349@gmail.com'}
+                {settings?.accountEmail || 'No account connected'}
                 {acctServerInfo?.googleEnabled ? ' · Google OAuth Ready' : ''}
               </span>
             </div>
@@ -589,7 +589,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 type="email"
                 value={acctEmail}
                 onChange={(e) => setAcctEmail(e.target.value)}
-                placeholder="minod9349@gmail.com"
+                placeholder="you@example.com"
               />
               <input
                 type="password"

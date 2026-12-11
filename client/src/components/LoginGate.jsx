@@ -46,10 +46,8 @@ export default function LoginGate({
   onClose,
   onSignedIn,
 }) {
-  const [serverUrl, setServerUrl] = useState(
-    authStatus?.serverUrl || 'https://modali.powerpme.com/lyricstage/api.php'
-  );
-  const [email, setEmail] = useState(authStatus?.defaultEmail || 'minod9349@gmail.com');
+  const [serverUrl, setServerUrl] = useState(authStatus?.serverUrl || '');
+  const [email, setEmail] = useState(authStatus?.defaultEmail || '');
   const [password, setPassword] = useState('');
   const [directToken, setDirectToken] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
@@ -220,7 +218,7 @@ export default function LoginGate({
                   type="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
-                  placeholder="minod9349@gmail.com"
+                  placeholder="you@example.com"
                   required
                 />
               </label>
@@ -275,13 +273,18 @@ export default function LoginGate({
                 {showAdvanced ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                 Server &amp; Token Options
               </button>
-
-              {canDismiss && (
-                <button type="button" className="login-gate-link" onClick={onClose}>
-                  Use Offline / Skip
-                </button>
-              )}
             </div>
+
+            {canDismiss && (
+              <button
+                type="button"
+                className="login-gate-primary"
+                style={{ marginTop: 12, width: '100%', justifyContent: 'center' }}
+                onClick={onClose}
+              >
+                Continue without account
+              </button>
+            )}
 
             {showAdvanced && (
               <div className="login-gate-advanced">
@@ -293,7 +296,7 @@ export default function LoginGate({
                     type="url"
                     value={serverUrl}
                     onChange={(e) => setServerUrl(e.target.value)}
-                    placeholder="https://modali.powerpme.com/lyricstage/api.php"
+                    placeholder="https://your-server.example.com/lyricstage/api.php"
                   />
                 </label>
                 <label className="login-gate-toggle">

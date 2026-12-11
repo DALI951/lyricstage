@@ -325,15 +325,9 @@ export default function App() {
           if (info?.ok) setUpdateInfo(info);
         }).catch(() => {});
 
-        // Check account sign-in status (opens LoginGate automatically on a fresh standalone install)
-        api.getAuthStatus(false).then(async (ast) => {
-          if (!ast?.ok) return;
-          setAuthStatus(ast);
-          if (ast.needsLogin) {
-            setLoginOpen(true);
-            const probed = await api.getAuthStatus(true).catch(() => null);
-            if (probed?.ok) setAuthStatus(probed);
-          }
+        // Account sign-in is optional. Probe status in background (no forced gate).
+        api.getAuthStatus(true).then((ast) => {
+          if (ast?.ok) setAuthStatus(ast);
         }).catch(() => {});
 
         const savedId = (() => {

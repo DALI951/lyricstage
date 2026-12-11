@@ -11,89 +11,92 @@ const subtitleParser = require('./vendor/subtitle-parser.cjs');
 const trackSelector = require('./vendor/track-selector.cjs');
 
 let _cachedFfmpeg = undefined;
+let _cachedYtDlp = undefined;
 const _inflightAudioDownloads = new Map();
+
+function findBinaryOnPathOrCommon(name, extraCandidates = []) {
+  const envKey = name.toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_PATH';
+  const envPath = String(process.env[envKey] || (name === 'ffmpeg' ? process.env.FFMPEG_PATH : process.env.YTDLP_PATH || process.env.YT_DLP_PATH) || '').trim();
+  if (envPath && fs.existsSync(envPath)) return envPath;
+  try {
+    execFileSync(process.platform === 'win32' ? 'where' : 'which', [name], { stdio: 'ignore', timeout: 3000 });
+    return name;
+  } catch {
+    // not on PATH
+  }
+  for (const c of extraCandidates) {
+    try { if (c && fs.existsSync(c)) return c; } catch {}
+  }
+  return null;
+}
 
 export function findFfmpegBinary() {
   if (_cachedFfmpeg !== undefined) return _cachedFfmpeg;
   const envPath = String(process.env.FFMPEG_PATH || '').trim();
-  if (envPath && fs.existsSync(envPath)) {
-    _cachedFfmpeg = envPath;
-    return _cachedFfmpeg;
+  if (envPath && fs.existsSync(envPath)) { _cachedFfmpeg = envPath; return _cachedFfmpeg; }
+  const candidates = [
+    path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
+    path.join(os.homedir(), 'Tools', 'bin', 'ffmpeg.exe'),
+    'C:\\ffmpeg\\bin\\ffmpeg.exe',
+    'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe',
+  ];
+  const pyRoots = [
+    path.join(os.homedir(), 'AppData', 'Roaming', 'Python'),
+    path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python'),
+  ];
+  for (const base of pyRoots) {
+    try {
+      if (!fs.existsSync(base)) continue;
+      for (const ent of fs.readdirSync(base)) {
+        const binDir = path.join(base, ent, 'site-packages', 'imageio_ffmpeg', 'binaries');
+        if (fs.existsSync(binDir)) {
+          const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
+          if (exe) candidates.push(path.join(binDir, exe));
+        }
+      }
+    } catch {}
   }
   try {
-    execFileSync('ffmpeg', ['-version'], { stdio: 'ignore', timeout: 3000 });
-    _cachedFfmpeg = 'ffmpeg';
-    return _cachedFfmpeg;
-  } catch {
-    // not on PATH
-  }
-  if (process.platform === 'win32') {
-    const candidates = [
-      path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
-      path.join(os.homedir(), 'Tools', 'bin', 'ffmpeg.exe'),
-      'C:\\ffmpeg\\bin\\ffmpeg.exe',
-      'C:\\ProgramData\\chocolatey\\bin\\ffmpeg.exe',
-    ];
-    for (const c of candidates) {
-      if (fs.existsSync(c)) {
-        _cachedFfmpeg = c;
-        return _cachedFfmpeg;
-      }
-    }
-    // Check Python imageio_ffmpeg bundled static binaries (e.g. %APPDATA%\Python\Python314\site-packages\imageio_ffmpeg\binaries\)
-    const pyBases = [
-      path.join(os.homedir(), 'AppData', 'Roaming', 'Python'),
-      path.join(os.homedir(), 'AppData', 'Local', 'Programs', 'Python'),
-    ];
-    for (const base of pyBases) {
-      if (!fs.existsSync(base)) continue;
+    for (const ent of fs.readdirSync('C:\\')) {
+      if (!/^Python3/i.test(ent)) continue;
       try {
-        for (const ent of fs.readdirSync(base)) {
-          const binDir = path.join(base, ent, 'site-packages', 'imageio_ffmpeg', 'binaries');
-          if (!fs.existsSync(binDir)) continue;
-          const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
-          if (exe) {
-            _cachedFfmpeg = path.join(binDir, exe);
-            return _cachedFfmpeg;
-          }
-        }
-      } catch {
-        // ignore
-      }
-    }
-    // Check top-level C:\Python3*\Lib\site-packages\imageio_ffmpeg\binaries
-    try {
-      for (const ent of fs.readdirSync('C:\\')) {
-        if (!/^Python3\d+$/i.test(ent)) continue;
         const binDir = path.join('C:\\', ent, 'Lib', 'site-packages', 'imageio_ffmpeg', 'binaries');
-        if (!fs.existsSync(binDir)) continue;
-        const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
-        if (exe) {
-          _cachedFfmpeg = path.join(binDir, exe);
-          return _cachedFfmpeg;
+        if (fs.existsSync(binDir)) {
+          const exe = fs.readdirSync(binDir).find((f) => /^ffmpeg.*\.exe$/i.test(f));
+          if (exe) candidates.push(path.join(binDir, exe));
         }
-      }
-    } catch {
-      // ignore
+      } catch {}
     }
-  } else {
-    // POSIX imageio_ffmpeg fallback via python3
-    try {
-      const pyBin = execFileSync(
-        'python3',
-        ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'],
-        { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] }
-      ).trim();
-      if (pyBin && fs.existsSync(pyBin)) {
-        _cachedFfmpeg = pyBin;
-        return _cachedFfmpeg;
-      }
-    } catch {
-      // ignore
+  } catch {}
+  try {
+    const pyBin = execFileSync('python3', ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 }).trim();
+    if (pyBin && fs.existsSync(pyBin)) candidates.push(pyBin);
+  } catch {}
+  _cachedFfmpeg = findBinaryOnPathOrCommon('ffmpeg', candidates);
+  return _cachedFfmpeg;
+}
+
+export function findYtDlpBinary() {
+  if (_cachedYtDlp !== undefined) return _cachedYtDlp;
+  const envPath = String(process.env.YTDLP_PATH || process.env.YT_DLP_PATH || '').trim();
+  if (envPath && fs.existsSync(envPath)) { _cachedYtDlp = envPath; return _cachedYtDlp; }
+  const candidates = [
+    path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python314', 'Scripts', 'yt-dlp.exe'),
+    path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python313', 'Scripts', 'yt-dlp.exe'),
+    path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python312', 'Scripts', 'yt-dlp.exe'),
+    path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'yt-dlp.exe'),
+    path.join(os.homedir(), 'scoop', 'shims', 'yt-dlp.exe'),
+    'C:\\ProgramData\\chocolatey\\bin\\yt-dlp.exe',
+    path.join(process.env.LOCALAPPDATA || '', 'Programs', 'yt-dlp', 'yt-dlp.exe'),
+  ];
+  try {
+    const pyBase = path.join(os.homedir(), 'AppData', 'Roaming', 'Python');
+    if (fs.existsSync(pyBase)) {
+      for (const ent of fs.readdirSync(pyBase)) candidates.push(path.join(pyBase, ent, 'Scripts', 'yt-dlp.exe'));
     }
-  }
-  _cachedFfmpeg = null;
-  return null;
+  } catch {}
+  _cachedYtDlp = findBinaryOnPathOrCommon('yt-dlp', candidates);
+  return _cachedYtDlp;
 }
 
 /**
@@ -472,8 +475,14 @@ export async function inspectYouTubeVideo(rawUrl, preferredLang = 'auto') {
   const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
   let info;
   try {
+    const ytDlp = findYtDlpBinary();
+    if (!ytDlp) {
+      const e = new Error('yt-dlp is not installed. Install it (pip install -U yt-dlp) or place yt-dlp.exe on PATH.');
+      e.code = 'YTDLP_MISSING';
+      throw e;
+    }
     const { stdout } = await execFileAsync(
-      'yt-dlp',
+      ytDlp,
       [
         '--dump-single-json',
         '--skip-download',
@@ -495,8 +504,8 @@ export async function inspectYouTubeVideo(rawUrl, preferredLang = 'auto') {
       e.code = 'YOUTUBE_PRIVATE';
       throw e;
     }
-    if (/ENOENT/i.test(stderr)) {
-      const e = new Error('yt-dlp is not installed on PATH.');
+    if (/ENOENT/i.test(stderr) || err?.code === 'YTDLP_MISSING') {
+      const e = new Error('yt-dlp is not installed. Install it (pip install -U yt-dlp) or place yt-dlp.exe on PATH.');
       e.code = 'YTDLP_MISSING';
       throw e;
     }
@@ -719,7 +728,13 @@ export async function downloadYouTubeAudio(
     ];
 
     try {
-      await execFileAsync('yt-dlp', args, {
+      const ytDlp = findYtDlpBinary();
+      if (!ytDlp) {
+        const e = new Error('yt-dlp is not installed. Install it (pip install -U yt-dlp) or place yt-dlp.exe on PATH.');
+        e.code = 'YTDLP_MISSING';
+        throw e;
+      }
+      await execFileAsync(ytDlp, args, {
         maxBuffer: 10 * 1024 * 1024,
         timeout: timeoutMs,
       });
@@ -794,8 +809,8 @@ export async function downloadYouTubeAudio(
       };
     } catch (err) {
       const stderr = String(err?.stderr || err?.message || '');
-      if (/ENOENT/i.test(stderr)) {
-        const e = new Error('yt-dlp is not installed on PATH.');
+      if (/ENOENT/i.test(stderr) || err?.code === 'YTDLP_MISSING') {
+        const e = new Error('yt-dlp is not installed. Install it (pip install -U yt-dlp) or place yt-dlp.exe on PATH.');
         e.code = 'YTDLP_MISSING';
         throw e;
       }

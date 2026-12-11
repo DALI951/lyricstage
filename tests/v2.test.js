@@ -384,14 +384,24 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       assert.equal(ranked[0].url, 'http://10.235.107.40:4785');
       assert.equal(ranked[1].name, 'Ethernet');
 
-      // Windows release updater MUST pick windows-portable ZIP, never lyricstage-extension.zip!
+      // Windows release updater picks best Windows asset (Setup exe > Portable exe > portable zip), never extension/apk.
       const picked = srvMod.pickWindowsReleaseAsset([
         { name: 'lyricstage-android-v2.3.0.apk', browser_download_url: 'https://x/a.apk' },
         { name: 'lyricstage-extension.zip', browser_download_url: 'https://x/ext.zip' },
         { name: 'lyricstage-windows-portable.zip', browser_download_url: 'https://x/win.zip' },
         { name: 'lyricstage-windows-v2.3.0.zip', browser_download_url: 'https://x/winv.zip' },
       ]);
-      assert.equal(picked?.name, 'lyricstage-windows-portable.zip');
+      assert.equal(picked?.asset?.name, 'lyricstage-windows-portable.zip');
+      assert.equal(picked?.kind, 'zip');
+
+      // Prefers Setup installer when present (in-place upgrade, keeps user data)
+      const pickedSetup = srvMod.pickWindowsReleaseAsset([
+        { name: 'LyricStage-Portable-2.5.0.exe', browser_download_url: 'https://x/portable.exe' },
+        { name: 'LyricStage-Setup-2.5.0.exe', browser_download_url: 'https://x/setup.exe' },
+        { name: 'lyricstage-extension.zip', browser_download_url: 'https://x/ext.zip' },
+      ]);
+      assert.equal(pickedSetup?.asset?.name, 'LyricStage-Setup-2.5.0.exe');
+      assert.equal(pickedSetup?.kind, 'setup-exe');
 
       // Music folder mirror + MP3 upgrade cleanup + auto-matching
       const musicMod = await import('../server/lib/music-folder.js');

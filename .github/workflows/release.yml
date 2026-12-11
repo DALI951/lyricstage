@@ -37,6 +37,23 @@ jobs:
           }
           Compress-Archive -Path "extension\*" -DestinationPath "dist\lyricstage-extension.zip" -Force
 
+          # Legacy portable ZIP (source-layout) so older in-app updaters (<=2.4.5) can self-update.
+          # Must have server/index.js at ZIP ROOT (old updater checks for it there). Preserves user data/ on target.
+          $stage = "dist-portable"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          foreach ($d in @('server','scripts','extension','cloud','client')) {
+            if (Test-Path $d) { Copy-Item $d "$stage/$d" -Recurse -Force }
+          }
+          # ensure built client dist is included
+          if (Test-Path 'client/dist') {
+            New-Item -ItemType Directory -Force -Path "$stage/client" | Out-Null
+            Copy-Item 'client/dist' "$stage/client/dist" -Recurse -Force
+          }
+          foreach ($f in @('package.json','package-lock.json','README.md','AGENTS.md','RULES.md','HANDOFF.md')) {
+            if (Test-Path $f) { Copy-Item $f "$stage/" -Force }
+          }
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist/lyricstage-windows-portable.zip" -Force
+
       - uses: actions/upload-artifact@v4
         with:
           name: lyricstage-windows

@@ -9,6 +9,11 @@ import {
   resolveDriveBackupToken,
   writeSettings,
 } from './config.js';
+
+function hasRealServerUrl(url) {
+  const s = String(url || '').trim();
+  return Boolean(s) && !/your-server|example.com/i.test(s);
+}
 import { normalizeCloudDbUrl } from './cloud-media-sync.js';
 
 const _pendingGoogleOAuth = new Map();
@@ -34,7 +39,8 @@ function cleanupExpiredOAuth() {
 export function resolveServerUrl(rawUrl) {
   const st = readSettings();
   const candidate = String(rawUrl || st.cloudDbUrl || DEFAULT_CLOUD_DB_URL).trim();
-  return normalizeCloudDbUrl(candidate) || DEFAULT_CLOUD_DB_URL;
+  const normalized = normalizeCloudDbUrl(candidate);
+  return normalized || '';
 }
 
 export async function fetchServerAuthConfig(rawServerUrl, fetchImpl = fetch) {

@@ -458,16 +458,12 @@ app.get('/api/network-info', (_req, res) => {
 
 export function pickWindowsReleaseAsset(assets) {
   const list = Array.isArray(assets) ? assets : [];
-  return (
-    list.find((a) => /^lyricstage-windows-portable\.zip$/i.test(a?.name || '')) ||
-    list.find((a) => /windows/i.test(a?.name || '') && /\.(zip|exe)$/i.test(a?.name || '')) ||
-    list.find(
-      (a) =>
-        /\.(zip|exe)$/i.test(a?.name || '') &&
-        !/extension|android|apk|source/i.test(a?.name || '')
-    ) ||
-    null
-  );
+  // Prefer Setup installer (in-place upgrade preserves %APPDATA%\LyricStage data), then portable exe, then zip.
+  const setup = list.find((a) => /^LyricStage-Setup-.*\.exe$/i.test(a?.name || ''));
+  const portableExe = list.find((a) => /^LyricStage-Portable-.*\.exe$/i.test(a?.name || ''));
+  const portableZip = list.find((a) => /^lyricstage-windows-portable\.zip$/i.test(a?.name || ''));
+  const anyWin = list.find((a) => /windows|lyricstage/i.test(a?.name || '') && /\.(zip|exe)$/i.test(a?.name || '') && !/extension|android|apk|source/i.test(a?.name || ''));
+  return { asset: setup || portableExe || portableZip || anyWin || null, kind: setup ? 'setup-exe' : (portableExe ? 'portable-exe' : (portableZip ? 'zip' : (anyWin ? 'file' : 'none'))) };
 }
 
 async function fetchLatestGitHubRelease() {
@@ -522,7 +518,8 @@ app.get('/api/update/check', async (req, res) => {
     }
     const tag = String(j.tag_name || `v${APP_VERSION}`);
     const assets = Array.isArray(j.assets) ? j.assets : [];
-    const winAsset = pickWindowsReleaseAsset(assets);
+    const winPick = pickWindowsReleaseAsset(assets);
+    const winAsset = winPick.asset;
     const apkAsset =
       assets.find((a) => /^lyricstage-android\.apk$/i.test(a?.name || '')) ||
       assets.find((a) => /\.apk$/i.test(a?.name || '')) ||
@@ -537,6 +534,7 @@ app.get('/api/update/check', async (req, res) => {
       releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases`,
       downloadUrl: winAsset?.browser_download_url || j.html_url || '',
       assetName: winAsset?.name || '',
+      assetKind: winPick.kind,
       assetSizeBytes: Number(winAsset?.size) || 0,
       apkUrl: apkAsset?.browser_download_url || '',
       checksumUrl: sumAsset?.browser_download_url || '',
@@ -558,15 +556,16 @@ app.get('/api/update/check', async (req, res) => {
   }
 });
 
-// One-click Windows portable in-place self-updater (verifies SHA-256 & strictly preserves data/!)
+// One-click Windows self-updater (verifies SHA-256 & preserves data in %APPDATA%\LyricStage).
+// Supports: Setup .exe (runs installer; our NSIS hook removes old version, keeps user data) and legacy portable ZIP.
 app.post('/api/update/install', requireLocalOnly, async (req, res) => {
   res.locals.skipAutoSync = true;
   if (process.platform !== 'win32') {
-    return res.status(400).json({ error: 'In-place ZIP self-update is supported on Windows portable installs only.' });
+    return res.status(400).json({ error: 'In-app self-update is supported on Windows only. Download the latest release from GitHub.' });
   }
   if (fs.existsSync(path.join(ROOT_DIR, '.git')) && !req.body?.allowDevRepo) {
     return res.status(400).json({
-      error: 'Running inside a Git developer checkout — use `git pull` instead (or update your portable install).',
+      error: 'Running inside a Git developer checkout ? use git pull instead (or update your installed/portable build).',
     });
   }
   try {
@@ -580,32 +579,34 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       return res.json({ ok: true, alreadyLatest: true, message: `Already running latest release (${tag}).` });
     }
     const assets = Array.isArray(j.assets) ? j.assets : [];
-    const winAsset = pickWindowsReleaseAsset(assets);
+    const winPick = pickWindowsReleaseAsset(assets);
+    const winAsset = winPick.asset;
     if (!winAsset?.browser_download_url) {
-      return res.status(404).json({ error: `Release ${tag} has no Windows portable ZIP asset.` });
+      return res.status(404).json({ error: `Release ${tag} has no Windows install asset. Open the release page to download manually.`, releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases` });
     }
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lyricstage-upd-'));
-    const zipPath = path.join(tmpRoot, 'update.zip');
+    const isExe = /.exe$/i.test(String(winAsset.name || ''));
+    const downloadPath = path.join(tmpRoot, isExe ? String(winAsset.name) : 'update.zip');
     const stageDir = path.join(tmpRoot, 'stage');
     fs.mkdirSync(stageDir, { recursive: true });
 
     const dlRes = await fetch(winAsset.browser_download_url, {
       redirect: 'follow',
       headers: { 'User-Agent': `LyricStage-Updater/${APP_VERSION}` },
-      signal: AbortSignal.timeout(120000),
+      signal: AbortSignal.timeout(300000),
     });
     if (!dlRes.ok) {
-      return res.status(502).json({ error: `Could not download ${winAsset.name} (HTTP ${dlRes.status}).` });
+      return res.status(502).json({ error: `Could not download ${winAsset.name} (HTTP ${dlRes.status}).`, releaseUrl: j.html_url || '' });
     }
-    const zipBuf = Buffer.from(await dlRes.arrayBuffer());
-    if (zipBuf.length < 10000) {
-      return res.status(502).json({ error: 'Downloaded update archive was unexpectedly small.' });
+    const dlBuf = Buffer.from(await dlRes.arrayBuffer());
+    if (dlBuf.length < 10000) {
+      return res.status(502).json({ error: 'Downloaded update file was unexpectedly small.' });
     }
-    fs.writeFileSync(zipPath, zipBuf);
+    fs.writeFileSync(downloadPath, dlBuf);
 
     // Verify SHA-256 against SHA256SUMS.txt when available on the release
-    const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
+    const sumAsset = assets.find((a) => /^SHA256SUMS.txt$/i.test(a?.name || ''));
     let verifiedSha256 = false;
     if (sumAsset?.browser_download_url) {
       const sr = await fetch(sumAsset.browser_download_url, {
@@ -620,66 +621,90 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
           .find((l) => l.trim().endsWith(` ${winAsset.name}`) || l.trim().endsWith(`*${winAsset.name}`));
         if (line) {
           const expected = line.trim().split(/\s+/)[0].toLowerCase();
-          const actual = crypto.createHash('sha256').update(zipBuf).digest('hex').toLowerCase();
+          const actual = crypto.createHash('sha256').update(dlBuf).digest('hex').toLowerCase();
           if (/^[0-9a-f]{64}$/.test(expected) && expected !== actual) {
             fs.rmSync(tmpRoot, { recursive: true, force: true });
-            return res.status(502).json({ error: 'SHA-256 verification failed for update ZIP — aborted safely.' });
+            return res.status(502).json({ error: 'SHA-256 verification failed for update - aborted safely.' });
           }
           verifiedSha256 = true;
         }
       }
     }
 
-    // Extract ZIP using PowerShell Expand-Archive
+    if (isExe) {
+      // Setup/portable exe: launch it. For Setup exe our NSIS hook uninstalls the old version (keeps %APPDATA%LyricStage data) then installs new.
+      const isSetup = /Setup/i.test(String(winAsset.name || ''));
+      const child = spawn(downloadPath, [], { detached: true, stdio: 'ignore', cwd: tmpRoot });
+      child.unref();
+      res.json({
+        ok: true,
+        restarting: isSetup,
+        latestTag: tag,
+        assetName: winAsset.name,
+        verifiedSha256,
+        message: isSetup
+          ? `Downloaded ${tag} installer (your library/data in %APPDATA%\\LyricStage is preserved). The installer will replace the old version ? finish the installer, then reopen LyricStage.`
+          : `Downloaded ${tag} (${winAsset.name}). Launched the new version ? you can close this window.`,
+      });
+      // Give the installer time to start, then quit this app so the installer can replace files.
+      setTimeout(() => {
+        flushPendingCloudSync().catch(() => {}).finally(() => {
+          process.exit(0);
+        });
+      }, 1500);
+      return;
+    }
+
+    // Legacy ZIP (portable source layout)
     await execFileAsync(
       'powershell.exe',
       [
         '-NoProfile',
         '-NonInteractive',
         '-Command',
-        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${stageDir.replace(/'/g, "''")}' -Force`,
+        `Expand-Archive -LiteralPath '${downloadPath.replace(/'/g, "''")}' -DestinationPath '${stageDir.replace(/'/g, "''")}' -Force`,
       ],
       { timeout: 120000 }
     );
 
     if (!fs.existsSync(path.join(stageDir, 'server', 'index.js'))) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
-      return res.status(502).json({ error: 'Update archive is missing server/index.js — aborted safely.' });
+      return res.status(502).json({ error: 'Update archive is missing server/index.js ? aborted safely. Download the installer from the release page instead.', releaseUrl: j.html_url || '' });
     }
 
     const psScript = path.join(tmpRoot, 'apply-update.ps1');
     const port = Number(process.env.PORT) || DEFAULT_PORT;
-    const esc = (s) => String(s).replace(/'/g, "''");
+    const esc2 = (x) => String(x).replace(/'/g, "''");
     const scriptBody = [
-      `$ErrorActionPreference = 'SilentlyContinue'`,
+      "$ErrorActionPreference = 'SilentlyContinue'",
       `$targetPid = ${process.pid}`,
-      `$stage = '${esc(stageDir)}'`,
-      `$dest = '${esc(ROOT_DIR)}'`,
-      `for ($i = 0; $i -lt 40; $i++) {`,
-      `  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }`,
-      `  Start-Sleep -Milliseconds 250`,
-      `}`,
-      `foreach ($dir in @('server','scripts','extension','cloud','node_modules')) {`,
-      `  $srcD = Join-Path $stage $dir`,
-      `  if (Test-Path $srcD) {`,
-      `    $dstD = Join-Path $dest $dir`,
-      `    New-Item -ItemType Directory -Force -Path $dstD | Out-Null`,
-      `    robocopy $srcD $dstD /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null`,
-      `  }`,
-      `}`,
-      `$srcDist = Join-Path $stage 'client\\dist'`,
-      `if (Test-Path $srcDist) {`,
-      `  $dstDist = Join-Path $dest 'client\\dist'`,
-      `  New-Item -ItemType Directory -Force -Path $dstDist | Out-Null`,
-      `  robocopy $srcDist $dstDist /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null`,
-      `}`,
-      `Get-ChildItem -LiteralPath $stage -File | ForEach-Object {`,
-      `  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dest $_.Name) -Force`,
-      `}`,
+      `$stage = '${esc2(stageDir)}'`,
+      `$dest = '${esc2(ROOT_DIR)}'`,
+      "for ($i = 0; $i -lt 40; $i++) {",
+      "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+      "  Start-Sleep -Milliseconds 250",
+      "}",
+      "foreach ($dir in @('server','scripts','extension','cloud','node_modules')) {",
+      "  $srcD = Join-Path $stage $dir",
+      "  if (Test-Path $srcD) {",
+      "    $dstD = Join-Path $dest $dir",
+      "    New-Item -ItemType Directory -Force -Path $dstD | Out-Null",
+      "    robocopy $srcD $dstD /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null",
+      "  }",
+      "}",
+      "$srcDist = Join-Path $stage 'client\dist'",
+      "if (Test-Path $srcDist) {",
+      "  $dstDist = Join-Path $dest 'client\dist'",
+      "  New-Item -ItemType Directory -Force -Path $dstDist | Out-Null",
+      "  robocopy $srcDist $dstDist /MIR /R:3 /W:1 /NFL /NDL /NJH /NJS | Out-Null",
+      "}",
+      "Get-ChildItem -LiteralPath $stage -File | ForEach-Object {",
+      "  Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dest $_.Name) -Force",
+      "}",
       `$env:PORT = '${port}'`,
-      `Start-Process -FilePath '${esc(process.execPath)}' -ArgumentList @((Join-Path $dest 'server\\index.js')) -WorkingDirectory $dest -WindowStyle Hidden`,
-      `Start-Sleep -Seconds 2`,
-      `Remove-Item -LiteralPath '${esc(tmpRoot)}' -Recurse -Force`,
+      `Start-Process -FilePath '${esc2(process.execPath)}' -ArgumentList @((Join-Path $dest 'server\index.js')) -WorkingDirectory $dest -WindowStyle Hidden`,
+      "Start-Sleep -Seconds 2",
+      `Remove-Item -LiteralPath '${esc2(tmpRoot)}' -Recurse -Force`,
     ].join('\r\n');
     fs.writeFileSync(psScript, scriptBody, 'utf8');
 
@@ -696,14 +721,14 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       latestTag: tag,
       assetName: winAsset.name,
       verifiedSha256,
-      message: `Installing ${tag} (your data/ folder is preserved). Reloading in a few seconds…`,
+      message: `Installing ${tag} (your data/ folder is preserved). Reloading in a few seconds?`,
     });
 
     setTimeout(() => {
       flushPendingCloudSync().catch(() => {}).finally(() => process.exit(0));
     }, 650);
   } catch (err) {
-    return res.status(500).json({ error: err?.message || 'Could not install update.' });
+    return res.status(500).json({ error: err?.message || 'Could not install update.', releaseUrl: `https://github.com/${GITHUB_REPO}/releases` });
   }
 });
 
@@ -2950,10 +2975,11 @@ app.get('/api/auth/status', requireLocalOnly, async (req, res) => {
   const songsCount = listSongs().length;
   const signedIn = Boolean(hasCloudDb || st.accountEmail);
   const needsLogin = !signedIn && songsCount === 0;
-  const serverUrl = resolveServerUrl(req.query.serverUrl || st.cloudDbUrl);
+  const serverUrl = resolveServerUrl(req.query.serverUrl || st.cloudDbUrl || DEFAULT_CLOUD_DB_URL);
 
   let serverConfig = null;
-  if (String(req.query.probe || '') === '1' || needsLogin) {
+  const canProbe = Boolean(serverUrl) && !/example.com|your-server/i.test(serverUrl);
+  if (canProbe && (String(req.query.probe || '') === '1' || needsLogin)) {
     serverConfig = await fetchServerAuthConfig(serverUrl).catch((err) => ({
       ok: false,
       serverUrl,
@@ -2984,6 +3010,9 @@ app.get('/api/auth/status', requireLocalOnly, async (req, res) => {
 app.post('/api/auth/google/start', requireLocalOnly, async (req, res) => {
   try {
     const serverUrl = req.body?.serverUrl || readSettings().cloudDbUrl || DEFAULT_CLOUD_DB_URL;
+    if (!serverUrl || /example\.com|your-server/i.test(serverUrl)) {
+      return res.status(400).json({ ok: false, code: 'NO_SERVER', error: 'No cloud server configured. Use the app offline, or set a Cloud Server URL in Settings/Sign in.' });
+    }
     const emailHint = req.body?.email || DEFAULT_OWNER_EMAIL;
     const started = await createGoogleAuthStart({
       serverUrl,

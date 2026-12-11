@@ -105,6 +105,29 @@ async function ensureEmbeddedServer() {
     process.env.FFMPEG_PATH = bundledFfmpeg;
   }
 
+  // Make bundled/shimmed tools discoverable for the embedded server (YouTube import etc.)
+  try {
+    const extra = [];
+    const binDir = path.join(path.dirname(process.execPath), 'bin');
+    if (fs.existsSync(binDir)) extra.push(binDir);
+    const resDirBin = path.join(process.resourcesPath || '', 'bin');
+    if (process.resourcesPath && fs.existsSync(resDirBin)) extra.push(resDirBin);
+    const wingetLinks = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links');
+    if (fs.existsSync(wingetLinks)) extra.push(wingetLinks);
+    const pyScripts = path.join(process.env.APPDATA || '', 'Python');
+    if (fs.existsSync(pyScripts)) {
+      for (const ent of fs.readdirSync(pyScripts)) {
+        const sdir = path.join(pyScripts, ent, 'Scripts');
+        if (fs.existsSync(sdir)) extra.push(sdir);
+      }
+    }
+    if (extra.length) {
+      const cur = process.env.PATH || '';
+      const add = extra.filter((p) => !cur.toLowerCase().includes(p.toLowerCase()));
+      if (add.length) process.env.PATH = add.join(path.delimiter) + path.delimiter + cur;
+    }
+  } catch {}
+
   // Bring desktop window to front as soon as Google OAuth callback finishes in system browser
   globalThis.__lyricstageOnAuthComplete = () => {
     setTimeout(() => focusMainWindow(), 250);
