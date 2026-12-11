@@ -31,13 +31,21 @@
   Push "$INSTDIR"
   Call AddToUserPath
 
-  ; Ensure bundled ffmpeg is available as a stable shim (ffmpeg-static is unpacked by electron-builder)
+  ; Ensure ffmpeg is available (bundled). We do NOT overwrite an existing system ffmpeg.
   CreateDirectory "$INSTDIR\bin"
+  nsExec::ExecToStack 'where.exe ffmpeg.exe'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" ffmpeg_sys
+  ; no system ffmpeg found - install bundled shim
   IfFileExists "$INSTDIR\resources\app.asar.unpacked\node_modules\ffmpeg-static\ffmpeg.exe" 0 +3
     CopyFiles /SILENT "$INSTDIR\resources\app.asar.unpacked\node_modules\ffmpeg-static\ffmpeg.exe" "$INSTDIR\bin\ffmpeg.exe"
     Goto ffmpeg_done
   IfFileExists "$INSTDIR\resources\node_modules\ffmpeg-static\ffmpeg.exe" 0 ffmpeg_done
     CopyFiles /SILENT "$INSTDIR\resources\node_modules\ffmpeg-static\ffmpeg.exe" "$INSTDIR\bin\ffmpeg.exe"
+  Goto ffmpeg_done
+  ffmpeg_sys:
+    DetailPrint "ffmpeg already present on system - keeping existing install."
   ffmpeg_done:
 
   ; Install yt-dlp if missing (needed for YouTube import). Do NOT delete existing yt-dlp installs.
@@ -200,12 +208,33 @@ FunctionEnd
 
 Function EnsureYtDlp
   ; Skip if yt-dlp already exists (do not touch existing installs)
-  IfFileExists "$INSTDIR\bin\yt-dlp.exe" done
+  IfFileExists "$INSTDIR\bin\yt-dlp.exe" yt_exists
+  nsExec::ExecToStack 'where.exe yt-dlp.exe'
+  Pop $0
+  Pop $1
+  StrCmp $0 "0" yt_exists 0
   nsExec::ExecToStack 'where.exe yt-dlp'
   Pop $0
-  StrCmp $0 "0" done
-  ; Best-effort: tell user how to install yt-dlp (auto-download omitted to keep installer reliable/offline-safe)
-  DetailPrint "yt-dlp not found (needed for YouTube import). Install with: pip install -U yt-dlp  OR place yt-dlp.exe in $INSTDIR\bin"
+  Pop $1
+  StrCmp $0 "0" yt_exists 0
+
+  ; Not found - ask user before installing (never install silently when already present)
+  MessageBox MB_YESNO|MB_ICONQUESTION "LyricStage needs yt-dlp for YouTube import.$\n$\nyt-dlp was NOT found on this PC.$\n$\nDownload and install yt-dlp now? (recommended)$\nChoose No to skip (you can install it later).$\n$\nIf yt-dlp is already installed in a custom location, choose No." /SD IDNO IDNO yt_skip
+  DetailPrint "Downloading yt-dlp.exe (user approved)..."
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri ''https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'' -OutFile ''$INSTDIR\bin\yt-dlp.exe'' -UseBasicParsing; exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }"'
+  Pop $0
+  StrCmp $0 "0" yt_done yt_dl_fail
+  yt_dl_fail:
+    DetailPrint "yt-dlp download failed (offline/blocked). Install later: pip install -U yt-dlp or place yt-dlp.exe in $INSTDIR\bin"
+    Goto done
+  yt_exists:
+    DetailPrint "yt-dlp already present - skipping (not reinstalled)."
+    Goto done
+  yt_done:
+    DetailPrint "yt-dlp installed to $INSTDIR\bin\yt-dlp.exe"
+    Goto done
+  yt_skip:
+    DetailPrint "yt-dlp install skipped by user."
   done:
 FunctionEnd
 
