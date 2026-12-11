@@ -2,13 +2,6 @@
 ; Goals: detect existing install and remove old version cleanly (keep user data),
 ; add LyricStage + bundled tools to PATH. User data is in %APPDATA%\LyricStage (kept).
 
-!ifndef HWND_BROADCAST
-!define HWND_BROADCAST 0xFFFF
-!endif
-!ifndef WM_WININICHANGE
-!define WM_WININICHANGE 0x001A
-!endif
-
 !macro customInit
   ; If an existing install is present, uninstall it silently before installing the new version.
   ; User data lives in %APPDATA%\LyricStage (app.getPath userData), NOT in $INSTDIR, so it is preserved.
