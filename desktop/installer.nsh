@@ -158,7 +158,7 @@ Function StrStr
 FunctionEnd
 
 !macro _LS_StrRep un
-Function ${'${un}'}StrRep
+Function ${un}StrRep
   Exch $R4 ; replacement
   Exch
   Exch $R3 ; needle
