@@ -22,7 +22,7 @@
 
 !macro customInstall
   ; Add install dir to user PATH (idempotent, user-level). Keeps existing PATH entries.
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); $d=''$INSTDIR''; if([string]::IsNullOrEmpty($p)){ [Environment]::SetEnvironmentVariable(''Path'',$d,''User'') } elseif($p -notlike ''*''+$d+''*''){ [Environment]::SetEnvironmentVariable(''Path'',($p.TrimEnd('';'')+'';''+$d),''User'') }"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); $$d=''$INSTDIR''; if([string]::IsNullOrEmpty($$p)){ [Environment]::SetEnvironmentVariable(''Path'',$$d,''User'') } elseif($$p -notlike ''*''+$$d+''*''){ [Environment]::SetEnvironmentVariable(''Path'',($$p.TrimEnd('';'')+'';''+$$d),''User'') }"'
   ; Also add bin dir for bundled ffmpeg shim
   CreateDirectory "$INSTDIR\bin"
   IfFileExists "$INSTDIR\resources\app.asar.unpacked\node_modules\ffmpeg-static\ffmpeg.exe" 0 +3
@@ -31,7 +31,7 @@
   IfFileExists "$INSTDIR\resources\node_modules\ffmpeg-static\ffmpeg.exe" 0 ffmpeg_done
     CopyFiles /SILENT "$INSTDIR\resources\node_modules\ffmpeg-static\ffmpeg.exe" "$INSTDIR\bin\ffmpeg.exe"
   ffmpeg_done:
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); $d=''$INSTDIR\bin''; if([string]::IsNullOrEmpty($p)){ [Environment]::SetEnvironmentVariable(''Path'',$d,''User'') } elseif($p -notlike ''*''+$d+''*''){ [Environment]::SetEnvironmentVariable(''Path'',($p.TrimEnd('';'')+'';''+$d),''User'') }"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); $$d=''$INSTDIR\bin''; if([string]::IsNullOrEmpty($$p)){ [Environment]::SetEnvironmentVariable(''Path'',$$d,''User'') } elseif($$p -notlike ''*''+$$d+''*''){ [Environment]::SetEnvironmentVariable(''Path'',($$p.TrimEnd('';'')+'';''+$$d),''User'') }"'
 
   ; yt-dlp: do NOT reinstall if already present. Ask only if missing.
   IfFileExists "$INSTDIR\bin\yt-dlp.exe" yt_done
@@ -63,6 +63,6 @@
 
 !macro customUnInstall
   ; Remove only LyricStage PATH entries we added; NEVER delete user data or unrelated tools.
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); if($p){ $parts=$p.Split('';'') | Where-Object { $_ -and $_ -ne ''$INSTDIR'' -and $_ -ne ''$INSTDIR\bin'' }; [Environment]::SetEnvironmentVariable(''Path'',($parts -join '';''),''User'') }"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); if($$p){ $$parts=$$p.Split('';'') | Where-Object { $$_ -and $$_ -ne ''$INSTDIR'' -and $$_ -ne ''$INSTDIR\bin'' }; [Environment]::SetEnvironmentVariable(''Path'',($$parts -join '';''),''User'') }"'
   DetailPrint "LyricStage program removed. Your library/data were kept in %APPDATA%\LyricStage."
 !macroend
