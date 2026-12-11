@@ -204,13 +204,8 @@ Function EnsureYtDlp
   nsExec::ExecToStack 'where.exe yt-dlp'
   Pop $0
   StrCmp $0 "0" done
-  ; Try to download yt-dlp.exe (official) into $INSTDIR\bin
-  DetailPrint "yt-dlp not found. Downloading yt-dlp.exe (required for YouTube import)..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -Uri ''https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'' -OutFile ''$INSTDIR\bin\yt-dlp.exe'' -UseBasicParsing; exit 0 } catch { exit 1 }"'
-  Pop $0
-  StrCmp $0 "0" 0 +2
-    Goto done
-  DetailPrint "yt-dlp auto-download failed (no internet or blocked). You can install it later with: pip install -U yt-dlp"
+  ; Best-effort: tell user how to install yt-dlp (auto-download omitted to keep installer reliable/offline-safe)
+  DetailPrint "yt-dlp not found (needed for YouTube import). Install with: pip install -U yt-dlp  OR place yt-dlp.exe in $INSTDIR\bin"
   done:
 FunctionEnd
 
