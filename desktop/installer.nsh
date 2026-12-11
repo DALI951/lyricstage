@@ -221,7 +221,7 @@ Function EnsureYtDlp
   ; Not found - ask user before installing (never install silently when already present)
   MessageBox MB_YESNO|MB_ICONQUESTION "LyricStage needs yt-dlp for YouTube import.$\n$\nyt-dlp was NOT found on this PC.$\n$\nDownload and install yt-dlp now? (recommended)$\nChoose No to skip (you can install it later).$\n$\nIf yt-dlp is already installed in a custom location, choose No." /SD IDNO IDNO yt_skip
   DetailPrint "Downloading yt-dlp.exe (user approved)..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri ''https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'' -OutFile ''$INSTDIR\bin\yt-dlp.exe'' -UseBasicParsing; exit 0 } catch { Write-Host $_.Exception.Message; exit 1 }"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -Uri ''https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'' -OutFile ''$INSTDIR\bin\yt-dlp.exe'' -UseBasicParsing; exit 0 } catch { exit 1 }"'
   Pop $0
   StrCmp $0 "0" yt_done yt_dl_fail
   yt_dl_fail:
