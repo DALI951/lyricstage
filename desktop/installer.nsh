@@ -92,7 +92,7 @@ Function AddToUserPath
   StrCpy $1 "$1;$0"
   write:
     WriteRegExpandStr HKCU "Environment" "Path" "$1"
-    SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+    SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
   done:
   Pop $3
   Pop $2
@@ -124,7 +124,7 @@ Function un.RemoveFromUserPath
   StrCmp $2 ";" 0 +2
     StrCpy $3 $3 -1
   WriteRegExpandStr HKCU "Environment" "Path" "$3"
-  SendMessage ${HWND_BROADCAST} ${WM_WININICHANGE} 0 "STR:Environment" /TIMEOUT=5000
+  SendMessage 0xFFFF 0x001A 0 "STR:Environment" /TIMEOUT=5000
   Pop $4
   Pop $3
   Pop $2
