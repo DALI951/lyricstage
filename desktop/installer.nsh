@@ -206,7 +206,7 @@ Function EnsureYtDlp
   StrCmp $0 "0" done
   ; Try to download yt-dlp.exe (official) into $INSTDIR\bin
   DetailPrint "yt-dlp not found. Downloading yt-dlp.exe (required for YouTube import)..."
-  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { $u=\"https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe\"; $d=\"$INSTDIR\bin\yt-dlp.exe\"; Invoke-WebRequest -Uri $u -OutFile $d -UseBasicParsing; exit 0 } catch { exit 1 }"'
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "try { Invoke-WebRequest -Uri ''https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe'' -OutFile ''$INSTDIR\bin\yt-dlp.exe'' -UseBasicParsing; exit 0 } catch { exit 1 }"'
   Pop $0
   StrCmp $0 "0" 0 +2
     Goto done
