@@ -47,6 +47,7 @@ const DIRECT_COPY = [
   'client/src/lib/qr-svg.js',
   'client/src/lib/recorder.js',
   'server/lib/library-store.js',
+  'server/lib/update-downloader.js',
   'desktop/main.cjs',
   'desktop/preload.cjs',
   'extension/background.js',
@@ -57,6 +58,7 @@ const DIRECT_COPY = [
   'extension/popup.js',
   'mobile/lib/screens/add_song_sheet.dart',
   'mobile/lib/screens/edit_song_screen.dart',
+  'mobile/android/app/src/main/res/xml/file_paths.xml',
   'tests/v26-upgrades.test.js',
   'mobile/test/v26_upgrades_test.dart',
 ];
@@ -111,6 +113,44 @@ for (const rel of DIRECT_COPY) {
     );
   fs.writeFileSync(path.join(TARGET, 'mobile/lib/screens/home_screen.dart'), src, 'utf8');
   copied++;
+}
+
+// Sync Android background playback & native resumable updater files (rewriting package/channel/repo IDs)
+{
+  let ms = fs.readFileSync(path.join(ROOT, 'mobile/lib/services/media_session.dart'), 'utf8');
+  ms = ms.replaceAll('dev.dali951.lyricstage.audio', 'app.lyricstage.users.audio');
+  fs.writeFileSync(path.join(TARGET, 'mobile/lib/services/media_session.dart'), ms, 'utf8');
+  copied++;
+
+  let pmb = fs.readFileSync(path.join(ROOT, 'mobile/lib/services/phone_media_bridge.dart'), 'utf8');
+  pmb = pmb.replaceAll('dev.dali951.lyricstage/media_store', 'app.lyricstage.users/media_store');
+  fs.writeFileSync(path.join(TARGET, 'mobile/lib/services/phone_media_bridge.dart'), pmb, 'utf8');
+  copied++;
+
+  const targetUpdPath = path.join(TARGET, 'mobile/lib/services/updater_service.dart');
+  const existingUsersUpd = fs.readFileSync(targetUpdPath, 'utf8');
+  const verMatch = /defaultValue:\s*'([^']+)'/.exec(existingUsersUpd);
+  const usersVer = verMatch ? verMatch[1] : '1.1.1';
+  let upd = fs.readFileSync(path.join(ROOT, 'mobile/lib/services/updater_service.dart'), 'utf8');
+  upd = upd
+    .replace("static const String githubRepo = 'DALI951/lyricstage';", "static const String githubRepo = 'DALI951/lyricstageusers';")
+    .replace(/defaultValue:\s*'[^']+'/, `defaultValue: '${usersVer}'`);
+  fs.writeFileSync(targetUpdPath, upd, 'utf8');
+  copied++;
+
+  for (const ktName of ['UpdateDownloadService.kt', 'UpdateInstallReceiver.kt']) {
+    let kt = fs.readFileSync(
+      path.join(ROOT, 'mobile/android/app/src/main/kotlin/dev/dali951/lyricstage_mobile', ktName),
+      'utf8'
+    );
+    kt = kt.replace('package dev.dali951.lyricstage_mobile', 'package app.lyricstage.users');
+    fs.writeFileSync(
+      path.join(TARGET, 'mobile/android/app/src/main/kotlin/app/lyricstage/users', ktName),
+      kt,
+      'utf8'
+    );
+    copied++;
+  }
 }
 
 console.log(`Synced ${copied} shared feature files into ${TARGET}`);
