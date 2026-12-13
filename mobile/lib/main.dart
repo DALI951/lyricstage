@@ -1,26 +1,24 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:just_audio_background/just_audio_background.dart';
 import 'screens/home_screen.dart';
 import 'screens/onboarding_pair_screen.dart';
 import 'services/library_repo.dart';
+import 'services/media_session.dart';
 import 'services/phone_media_bridge.dart';
 import 'services/player_controller.dart';
 import 'services/sync_manager.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'dev.dali951.lyricstage.audio',
-    androidNotificationChannelName: 'LyricStage Background Playback',
-    androidNotificationOngoing: true,
-    androidStopForegroundOnPause: true,
-  );
-  runApp(const LyricStageApp());
+  // One media session for the whole app (notification + lock screen + buttons).
+  final audio = await LyricStageAudioHandler.start();
+  runApp(LyricStageApp(audio: audio));
 }
 
 class LyricStageApp extends StatefulWidget {
-  const LyricStageApp({super.key});
+  final LyricStageAudioHandler audio;
+
+  const LyricStageApp({super.key, required this.audio});
 
   @override
   State<LyricStageApp> createState() => _LyricStageAppState();
@@ -30,7 +28,12 @@ class _LyricStageAppState extends State<LyricStageApp>
     with WidgetsBindingObserver {
   final LibraryRepository _repo = LibraryRepository();
   late final SyncManager _sync = SyncManager(_repo);
-  late final PlayerController _player = PlayerController(_repo, sync: _sync);
+  late final PlayerController _player = PlayerController(
+    _repo,
+    sync: _sync,
+    audio: widget.audio.player,
+    session: widget.audio,
+  );
   bool _ready = false;
 
   @override

@@ -403,6 +403,21 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       assert.equal(pickedSetup?.asset?.name, 'LyricStage-Setup-2.5.0.exe');
       assert.equal(pickedSetup?.kind, 'setup-exe');
 
+      // The asset must match HOW this copy runs, or the update installs a
+      // different app next to it (source layout -> Setup exe = empty library).
+      const allWin = [
+        { name: 'LyricStage-Portable-2.5.0.exe', browser_download_url: 'https://x/portable.exe' },
+        { name: 'LyricStage-Setup-2.5.0.exe', browser_download_url: 'https://x/setup.exe' },
+        { name: 'lyricstage-windows-portable.zip', browser_download_url: 'https://x/win.zip' },
+      ];
+      assert.equal(srvMod.pickWindowsReleaseAsset(allWin, 'installed').kind, 'setup-exe');
+      assert.equal(srvMod.pickWindowsReleaseAsset(allWin, 'portable').kind, 'portable-exe');
+      assert.equal(srvMod.pickWindowsReleaseAsset(allWin, 'source').kind, 'zip');
+      assert.equal(srvMod.pickWindowsReleaseAsset(allWin.slice(0, 2), 'source').kind, 'none');
+      assert.equal(srvMod.detectWindowsRuntime({ PORTABLE_EXECUTABLE_FILE: 'C:\\x.exe' }, { electron: '30' }), 'portable');
+      assert.equal(srvMod.detectWindowsRuntime({}, { electron: '30' }), 'installed');
+      assert.equal(srvMod.detectWindowsRuntime({}, { node: '22' }), 'source');
+
       // Music folder mirror + MP3 upgrade cleanup + auto-matching
       const musicMod = await import('../server/lib/music-folder.js');
       const mDir = path.join(tmpDir, 'MusicLS');

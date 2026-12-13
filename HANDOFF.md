@@ -1,49 +1,49 @@
 # HANDOFF - LyricStage
 
-_Updated 2026-12-11_
+_Updated 2026-12-13_
 
 ## State
 
-- Local working tree has **uncommitted** edits for the "optional auth / clean installer / dependency-aware setup" request (NOT released/tagged).
-- Version on disk is still **2.4.6** (no version bump done in this pass).
-- `npm test`: **23/23 pass** (2026-12-11, after auth-default fix).
-- Not built: no new desktop installer/portable built in this pass (only code + installer hook added).
+- `v2.4.7` is tagged and released at `b6d0510` (installer fixes). Version on disk: **2.4.7** everywhere.
+- Working tree has **uncommitted** work on top of v2.4.7 (not tagged): the phone media-session rewrite plus a review/fix pass on everything since `fadf19a`.
+- `npm test`: 23/23 pass. `flutter analyze`: no issues. `flutter test`: 50/50 pass (2026-12-13).
 
-## Done this session (local, unpushed)
+## Done in the review pass (2026-12-13, uncommitted)
 
-- **Auth is now optional & no personal defaults exposed in UI:**
-  - `client/src/App.jsx` no longer auto-opens the login gate on fresh install; it probes auth status in background only.
-  - `client/src/components/LoginGate.jsx` now presents sign-in as optional ("Continue without account" primary skip action) and removed hardcoded email/server placeholders (minod9349 / modali.powerpme.com).
-  - `server/lib/config.js` removed personal defaults: `DEFAULT_OWNER_EMAIL=''`, `DEFAULT_CLOUD_DB_URL=''`, `cloudSyncRepo=''`.
-  - `server/lib/auth-service.js` / `server/index.js` guard: auth endpoints return a clear "No cloud server configured / optional" error when no real server URL is set (no example.com fallback).
-- **Settings cleaned of exposed personal email:** `client/src/components/SettingsModal.jsx` no longer pre-fills/shows minod9349; shows "No account connected" / neutral placeholder.
-- **YouTube/ffmpeg robustness:** `server/lib/youtube-extractor.js` now resolves `yt-dlp` via `findYtDlpBinary()` (PATH + common Windows locations incl. `%APPDATA%\Python\Python314\Scripts\yt-dlp.exe`) and gives a clear install hint; also honors `YTDLP_PATH`. (ffmpeg-static remains bundled; desktop also exposes bundled ffmpeg shim.)
-- **Installer (NSIS) rework for real setup behavior:** new `desktop/installer.nsh` + `package.json` build.nsis.include.
-  - Detects existing install and uninstalls old version silently before install (keeps user data; data lives in `%APPDATA%\LyricStage`, not `$INSTDIR`).
-  - Adds `$INSTDIR` and `$INSTDIR\bin` to USER PATH (and WinGet Links); removes only those entries on uninstall.
-  - Copies bundled `ffmpeg-static` ffmpeg.exe to `$INSTDIR\bin` shim when present.
-  - Attempts to download official `yt-dlp.exe` into `$INSTDIR\bin` ONLY if yt-dlp is not already present (does not touch/delete existing yt-dlp/ffmpeg installs). Non-fatal if offline.
-  - Uninstall keeps `%APPDATA%\LyricStage` (library/settings/media) ? never deletes user data or unrelated tools.
-- **Desktop runtime PATH help:** `desktop/main.cjs` prepends bundled/bin/common tool locations to PATH for the embedded server.
-- **Tests adjusted:** `tests/auth.test.js` no longer expects a forced personal login_hint.
+### Mobile
+- **Build was broken:** the code had moved to `audio_service` (`media_session.dart`), but `pubspec.yaml` still listed `just_audio_background` (commit `29c9e28` put it back for CI). `pubspec.lock` disagreed with the yaml. Now `audio_service: ^0.18.19` is in the yaml, `just_audio_background` is gone, lock regenerated.
+- **Interruptions were handled twice:** just_audio's built-in `handleInterruptions` ran alongside `PlayerController`'s. That meant double pause/resume, and just_audio's un-duck doubled the volume. The session player is now `AudioPlayer(handleInterruptions: false)`, so `PlayerController` owns focus handling by itself. Ducking is relative to the user's volume (it no longer compounds). Permanent focus loss (`unknown`) pauses and does NOT auto-resume. A manual play/pause clears any pending auto-resume.
+- **Stall watchdog:** it used to fire a false "Recovering playback…" on every resume after a pause longer than 4 s. It ignores loading/buffering now. Recovery re-seeks (a bare `play()` does nothing while just_audio thinks it is playing). When it gives up it really pauses the engine (before, play needed two taps). The notice clears once playback recovers.
+- **Notification state:** any `isPlaying` change now reaches the media session (via a `notifyListeners` override). Before, track end, errors and stalls left a stale "pause" button.
+- `PlayerController.dispose` no longer disposes the session-owned player.
+- Add tab: no double keyboard padding in embedded mode. The catch block now has a `mounted` guard. The vacuous "does not pop" test was renamed to say what it really checks.
+- `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` was declared but never used. The Sync tab's background-playback card now has an "Allow playback with screen off" button (`permission_handler`).
+- `UpdaterService` fallback version was 2.4.6. It is 2.4.7 now, and `tests/version-consistency.test.js` keeps it in sync.
 
-## Not done / needs verification (important)
+### Desktop / server
+- **Encoding damage from `fadf19a`** in `server/index.js`: em dashes and ellipses had become `?`, and regex escapes were lost (`/^SHA256SUMS.txt$/`, `/.exe$/`). Restored.
+- **Updater picked the wrong asset for the runtime:** a source-layout (`node server/index.js`) install would launch the Setup exe. That installs a separate app with an empty `%APPDATA%` library. A portable exe user got a new exe in `%TEMP%` while their own file stayed old. New `detectWindowsRuntime()` (`installed` / `portable` / `source`) + `pickWindowsReleaseAsset(assets, runtime)`. The portable flow waits for the app to exit, copies the new exe over `PORTABLE_EXECUTABLE_FILE` and relaunches it. Tests are in `tests/v2.test.js`.
+- **Installer (`desktop/installer.nsh`):**
+  - Removed the uninstall step from `customInit`. It ran in `.onInit`, before the wizard, so cancelling the wizard left no app at all, and `$INSTDIR` was not yet the old location. electron-builder already uninstalls the old version inside the install section.
+  - yt-dlp now goes to `%LOCALAPPDATA%\LyricStage\bin`. `$INSTDIR\bin` is wiped on every upgrade, so the installer used to re-ask and re-download each time.
+  - PATH entries use exact matching, not substring. `$INSTDIR` itself is no longer added (only `bin` dirs); uninstall also cleans the legacy `$INSTDIR` entry. `nsExec` exit codes are popped (stack hygiene).
+- `desktop/main.cjs` and `findYtDlpBinary()` also look in `%LOCALAPPDATA%\LyricStage\bin`. A missing yt-dlp is no longer cached, so installing it while the app runs works without a restart.
+- `findFfmpegBinary()` no longer runs `python3` on Windows (Store stub, slow).
+- `auth-service`: removed the dead `hasRealServerUrl`. `login_hint` is only sent when non-empty.
+- `release.yml`: the legacy portable ZIP nested `client/dist/dist` (whole `client/` + `client/dist` copied again). Only `client/dist` is copied now.
 
-- **No installer built/tested on this machine in this pass.** The NSIS hook is authored but not compile-verified by running electron-builder here. Must run `npm run build:desktop` and then test install-over-existing on a Windows machine.
-- **"Install everything needed" is partially addressed:** ffmpeg is bundled (ffmpeg-static) + shimmed; yt-dlp auto-download is best-effort at install time and the app now finds common locations. True offline-all-deps would require bundling yt-dlp in the repo/release (license/size) ? not done.
-- **Existing-install removal** relies on NSIS uninstall + taskkill; preserves %APPDATA%\LyricStage data by design, but this must be manually verified (install old -> install new -> confirm library intact).
-- **Auth removal in UI is "optional" not "deleted":** server still has auth/sync endpoints (needed for users who DO use cloud sync). UI no longer forces it and no personal email is exposed. Confirm this matches Dali's intent ("remove auth / make it optional").
-- **Personal literals still exist in cloud/ and some scripts/tests** (e.g. `cloud/config.example.php`, `scripts/deploy-cloud.py`, `tests/auth.test.js` fixtures) ? these are server-template/test fixtures, not shown in the desktop UI; decide if they should be scrubbed too.
-- Mobile/Desktop version not bumped (still 2.4.6) and no tag/release created.
+## Not done / needs verification
+
+- On-device check of the APK: notification Prev/Play/Next, lock screen, a call or voice note interrupting and then resuming, unplugging headphones, 20+ min of screen-off playback on Samsung.
+- Installer smoke test on Windows: fresh install, install-over-v2.4.7 (library kept, yt-dlp not re-asked the second time), cancelling the wizard leaves the old app intact, portable self-update.
+- Auth is optional, not removed: the server still has the auth/sync endpoints. Confirm with Dali that this is the intent.
+- Personal literals still exist in `cloud/config.example.php`, `scripts/deploy-cloud.py` and test fixtures.
 
 ## Next
 
-1. Confirm intent with Dali: "optional sign-in (skip button) + no exposed email" vs fully delete auth code paths.
-2. Build installer: `npm run build` then `npm run build:desktop` (needs Windows + NSIS/electron-builder env) and smoke-test: fresh install, install-over-existing (library preserved), YouTube import (yt-dlp), ffmpeg present.
-3. Bump versions (package.json / package-lock.json / mobile/pubspec.yaml / client/index.html / extension manifest / cloud/api.php) + tag when ready to release.
-4. Consider bundling a pinned yt-dlp binary in releases for fully-offline setup.
+1. Commit this pass, bump to 2.4.8 (package.json, package-lock.json, mobile/pubspec.yaml `2.4.8+248`, client/index.html, extension manifest, cloud/api.php, updater_service fallback), tag `v2.4.8`.
+2. Run the device and installer checks above.
 
 ## Environment
 
-- Repo: `C:UsersDaliProjectslyricstage` (main). No Flutter on PATH in this shell; node/npm available.
-- `npm test` last: 23 pass / 0 fail (2026-12-11).
+- Repo: `C:\Users\Dali\Projects\lyricstage` (main). Flutter at `C:\Users\Dali\Tools\flutter-sdk\flutter\bin\flutter.bat` (not on PATH).

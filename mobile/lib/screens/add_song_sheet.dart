@@ -16,11 +16,16 @@ class AddSongSheet extends StatefulWidget {
   final SyncManager sync;
   final void Function(SongRecord song) onImported;
 
+  /// When true the form is rendered as a normal page (the "Add" tab) instead of
+  /// a bottom sheet: no sheet padding, and it never pops the navigator.
+  final bool embedded;
+
   const AddSongSheet({
     super.key,
     required this.repo,
     required this.sync,
     required this.onImported,
+    this.embedded = false,
   });
 
   @override
@@ -177,12 +182,40 @@ class _AddSongSheetState extends State<AddSongSheet> {
         );
       }
       widget.onImported(song);
-      if (mounted) Navigator.of(context).pop();
+      if (widget.embedded) {
+        _reset();
+      } else if (mounted) {
+        Navigator.of(context).pop();
+      }
     } catch (e) {
+      if (!mounted) return;
       setState(() => _error = e.toString().replaceFirst('Exception: ', ''));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  /// Clears the form after a successful import so the tab is ready for the next
+  /// song instead of showing the previous one's text.
+  void _reset() {
+    if (!mounted) return;
+    setState(() {
+      _sunoUrlCtrl.clear();
+      _sunoLyricsCtrl.clear();
+      _ytUrlCtrl.clear();
+      _lyricsCtrl.clear();
+      _pasteTitleCtrl.clear();
+      _pasteArtistCtrl.clear();
+      _pasteStyleCtrl.clear();
+      _localTitleCtrl.clear();
+      _localArtistCtrl.clear();
+      _localLyricsCtrl.clear();
+      _pasteAudio = null;
+      _pickedFile = null;
+      _pickedName = '';
+      _progress = '';
+      _tab = _tabSuno;
+    });
   }
 
   Widget _tabChip(int value, String label, IconData icon) {
@@ -218,8 +251,12 @@ class _AddSongSheetState extends State<AddSongSheet> {
   @override
   Widget build(BuildContext context) {
     final bottom = MediaQuery.of(context).viewInsets.bottom;
-    return Padding(
-      padding: EdgeInsets.fromLTRB(20, 16, 20, bottom + 20),
+    final form = Padding(
+      padding: widget.embedded
+          // The tab lives in a Scaffold body that already shrinks above the
+          // keyboard; adding viewInsets again left a keyboard-sized gap.
+          ? const EdgeInsets.fromLTRB(16, 8, 16, 28)
+          : EdgeInsets.fromLTRB(20, 16, 20, bottom + 20),
       child: SingleChildScrollView(
         child: Column(
           mainAxisSize: MainAxisSize.min,
@@ -423,5 +460,6 @@ class _AddSongSheetState extends State<AddSongSheet> {
         ),
       ),
     );
+    return widget.embedded ? SafeArea(top: false, child: form) : form;
   }
 }

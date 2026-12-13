@@ -3,10 +3,11 @@ import 'dart:math';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:just_audio_background/just_audio_background.dart';
+import 'package:audio_service/audio_service.dart';
 import '../models/song.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
+import 'media_session.dart';
 import 'playback_queue.dart';
 import 'sync_manager.dart';
 
@@ -28,8 +29,28 @@ class YouTubeBridge {
 class PlayerController extends ChangeNotifier {
   final LibraryRepository repo;
   final SyncManager? sync;
-  final AudioPlayer _audio = AudioPlayer();
+  final AudioPlayer _audio;
+
+  /// False when the player belongs to the media session: we must not dispose
+  /// it, the notification / lock screen keep using it.
+  final bool _ownsAudio;
+  final LyricStageAudioHandler? session;
+
+  /// Last `playing` flag sent to the media session, so every play/pause change
+  /// (including track end, errors and the stall watchdog) reaches the
+  /// notification without spamming it on every 55 ms clock tick.
+  bool? _publishedPlaying;
   final YouTubeBridge ytBridge = YouTubeBridge();
+
+  /// True when we paused because another app took audio focus, so we know it is
+  /// safe to resume when the focus comes back (a call, a voice note, Maps...).
+  bool _resumeAfterInterruption = false;
+  double? _volumeBeforeDuck;
+
+  // Stall watchdog: "the song just stopped for no reason" used to be invisible.
+  double _watchPos = -1;
+  DateTime _watchAt = DateTime.now();
+  int _watchRecoveries = 0;
 
   Timer? _clockTimer;
   DateTime _lastTick = DateTime.now();
@@ -68,8 +89,59 @@ class PlayerController extends ChangeNotifier {
   double _ytLastSec = 0;
   DateTime _ytLastPoll = DateTime.now();
 
-  PlayerController(this.repo, {this.sync}) {
+  PlayerController(this.repo, {this.sync, AudioPlayer? audio, this.session})
+      : _audio = audio ?? AudioPlayer(handleInterruptions: false),
+        _ownsAudio = audio == null {
+    _bindSession();
     _initAudio();
+  }
+
+  /// Wires the notification / lock-screen buttons to the real queue engine.
+  void _bindSession() {
+    final s = session;
+    if (s == null) return;
+    s.onPlayRequested = _resume;
+    s.onPauseRequested = _pause;
+    s.onNextRequested = () => playNext();
+    s.onPreviousRequested = () => playPrevious();
+    s.onSeekRequested = (sec) => seekTo(sec);
+  }
+
+  /// Notification "play" — resume, never toggle (the button only shows while
+  /// paused, so a toggle would just pause us again).
+  Future<void> _resume() async {
+    if (isPlaying) return;
+    await togglePlay();
+  }
+
+  /// Notification "pause" — pause, never toggle.
+  Future<void> _pause() async {
+    if (!isPlaying) return;
+    await togglePlay();
+  }
+
+  void _publishSessionState() {
+    _publishedPlaying = isPlaying;
+    session?.pushState(
+      playing: isPlaying,
+      position: Duration(milliseconds: (currentSec * 1000).round()),
+      processingState: AudioProcessingState.ready,
+    );
+  }
+
+  @override
+  void notifyListeners() {
+    if (session != null && _publishedPlaying != isPlaying) {
+      _publishSessionState();
+    }
+    super.notifyListeners();
+  }
+
+  /// The user (or a track change) took control: never auto-resume a stale
+  /// interruption, and give the stall watchdog a fresh grace period.
+  void _userTookControl() {
+    _resumeAfterInterruption = false;
+    _resetStallWatch();
   }
 
   SongRecord? get viewedSong =>
@@ -81,8 +153,8 @@ class PlayerController extends ChangeNotifier {
   bool get isViewingOther =>
       viewedSong != null && playingSong != null && viewedSong!.id != playingSong!.id;
   /// YouTube tracks now run in pure audio-only + cover-photo mode (no embedded video WebView!).
-  /// Every playable track uses `just_audio_background` for offline & screen-off playback.
   bool get isPlayingYouTube => false;
+  // (Screen-off playback runs through `audio_service`, see media_session.dart.)
 
   int get deckNowMs =>
       max(0, (currentSec * 1000).round() - (playingSong?.syncOffsetMs ?? 0));
@@ -91,6 +163,60 @@ class PlayerController extends ChangeNotifier {
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
+
+      // ---- Audio focus / interruptions -------------------------------------
+      // Without this, another app taking focus (call, voice note, Maps, even a
+      // loud notification) pauses us and NOTHING ever resumes: this is the
+      // "song stops for no reason" bug. We now pause deliberately and resume
+      // when the other app is done.
+      session.interruptionEventStream.listen((event) {
+        if (event.begin) {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              // Duck relative to the user's volume, never to an already
+              // ducked value (nested ducks used to compound towards silence).
+              _volumeBeforeDuck ??= muted ? 0.0 : volume;
+              unawaited(_audio.setVolume(_volumeBeforeDuck! * 0.25));
+            case AudioInterruptionType.pause:
+              if (isPlaying && !isPlayingYouTube && !_isBpmTimer) {
+                _resumeAfterInterruption = true;
+                unawaited(_audio.pause());
+              }
+            case AudioInterruptionType.unknown:
+              // Android: permanent focus loss (another music app started).
+              // Pause, but do NOT come back on our own later.
+              _resumeAfterInterruption = false;
+              if (isPlaying && !isPlayingYouTube && !_isBpmTimer) {
+                unawaited(_audio.pause());
+              }
+          }
+        } else {
+          switch (event.type) {
+            case AudioInterruptionType.duck:
+              _volumeBeforeDuck = null;
+              // Always the CURRENT user volume: it may have changed meanwhile.
+              unawaited(_audio.setVolume(muted ? 0.0 : volume));
+            case AudioInterruptionType.pause:
+              if (_resumeAfterInterruption && !isPlaying) {
+                _resumeAfterInterruption = false;
+                _resetStallWatch();
+                unawaited(_audio.play().catchError((Object _) {}));
+              }
+              _resumeAfterInterruption = false;
+            case AudioInterruptionType.unknown:
+              _resumeAfterInterruption = false;
+          }
+        }
+      });
+
+      // Headphones unplugged / Bluetooth dropped: pause instead of blasting the
+      // speaker.
+      session.becomingNoisyEventStream.listen((_) {
+        _resumeAfterInterruption = false;
+        if (isPlaying && !isPlayingYouTube && !_isBpmTimer) {
+          unawaited(_audio.pause());
+        }
+      });
     } catch (_) {}
 
     _audio.playerStateStream.listen((st) {
@@ -102,6 +228,7 @@ class PlayerController extends ChangeNotifier {
       if (isPlaying != st.playing) {
         isPlaying = st.playing;
         _maybeRecordPlay();
+        _publishSessionState();
         notifyListeners();
       }
     });
@@ -129,7 +256,11 @@ class PlayerController extends ChangeNotifier {
       _lastTick = now;
 
       final deck = playingSong;
-      if (deck == null || !isPlaying) return;
+      if (deck == null || !isPlaying) {
+        // Paused time must never count as "frozen" once playback resumes.
+        _watchAt = now;
+        return;
+      }
 
       if (isPlayingYouTube) {
         final elapsed =
@@ -148,10 +279,69 @@ class PlayerController extends ChangeNotifier {
         }
         notifyListeners();
       } else {
-        currentSec = _audio.position.inMilliseconds / 1000.0;
+        final pos = _audio.position.inMilliseconds / 1000.0;
+        _guardStall(pos);
+        currentSec = pos;
         notifyListeners();
       }
     });
+  }
+
+  /// Detects a frozen audio clock and kicks playback back to life.
+  ///
+  /// Just_audio can end up "playing" with a position that never moves (a stalled
+  /// ExoPlayer, a decoder hiccup after a long screen-off session, a file that
+  /// Android revoked). Before, the UI silently kept going and the sound stopped
+  /// for no visible reason.
+  static const String _recoveringNotice = 'Recovering playback…';
+
+  void _resetStallWatch() {
+    _watchPos = -1;
+    _watchAt = DateTime.now();
+    _watchRecoveries = 0;
+  }
+
+  void _guardStall(double pos) {
+    final now = DateTime.now();
+    // Loading / buffering is not a stall, and the speed may be legitimately 0.
+    final ps = _audio.processingState;
+    if (ps != ProcessingState.ready || !_audio.playing || _audio.speed <= 0) {
+      _watchAt = now;
+      return;
+    }
+    if ((pos - _watchPos).abs() > 0.35) {
+      _watchPos = pos;
+      _watchAt = now;
+      if (_watchRecoveries > 0 && statusNotice == _recoveringNotice) {
+        statusNotice = null; // it worked
+      }
+      _watchRecoveries = 0;
+      return;
+    }
+    if (now.difference(_watchAt) < const Duration(seconds: 4)) return;
+    _watchAt = now;
+    if (_watchRecoveries >= 3) {
+      if (isPlaying) {
+        // Really stop the engine too: otherwise just_audio still thinks it is
+        // playing and the next "play" tap would PAUSE it (two taps needed).
+        isPlaying = false;
+        statusNotice = 'Playback stalled — tap play to resume.';
+        unawaited(_audio.pause().catchError((Object _) {}));
+        notifyListeners();
+      }
+      return;
+    }
+    _watchRecoveries++;
+    statusNotice = _recoveringNotice;
+    notifyListeners();
+    // `play()` is a no-op while just_audio already believes it is playing, so
+    // re-seek to the current position first: that re-prepares the decoder.
+    unawaited(() async {
+      try {
+        await _audio.seek(Duration(milliseconds: (pos * 1000).round()));
+        if (!_audio.playing) await _audio.play();
+      } catch (_) {}
+    }());
   }
 
   void _maybeRecordPlay() {
@@ -258,6 +448,7 @@ class PlayerController extends ChangeNotifier {
       return;
     }
 
+    _userTookControl();
     // Stop previous engine cleanly
     await ytBridge.pause?.call();
     await _audio.stop();
@@ -273,8 +464,8 @@ class PlayerController extends ChangeNotifier {
     _ytLastPoll = DateTime.now();
     notifyListeners();
 
-    // Local, Suno, or YouTube audio-only -> plays via Android Foreground Service
-    // (just_audio_background) so music keeps playing when the phone screen is locked!
+    // Local, Suno, or YouTube audio-only -> plays via the Android foreground
+    // media service (audio_service) so music keeps playing with the screen locked!
     var file = repo.getAudioFile(song);
     if (file == null && sync != null && (sync!.isCloudDbConfigured || sync!.isDriveBackupConfigured)) {
       loadingAudio = true;
@@ -347,9 +538,10 @@ class PlayerController extends ChangeNotifier {
             : (song.bestRemoteCover.startsWith('https://')
                 ? Uri.tryParse(song.bestRemoteCover)
                 : null);
-        final source = AudioSource.file(
-          file.path,
-          tag: MediaItem(
+        final source = AudioSource.file(file.path);
+        // Publish the now-playing card to the lock screen / notification.
+        session?.nowPlaying(
+          MediaItem(
             id: song.id,
             title: song.title,
             artist: song.artist.isNotEmpty ? song.artist : song.source.toUpperCase(),
@@ -378,6 +570,7 @@ class PlayerController extends ChangeNotifier {
         isPlaying = true;
         needsAudioFile = false;
         _maybeRecordPlay();
+        _publishSessionState();
       } catch (e) {
         isPlaying = false;
         statusNotice = 'Could not play audio: $e';
@@ -414,6 +607,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> togglePlay() async {
     final deck = playingSong;
     if (deck == null) return;
+    _userTookControl();
     if (_playingSongId != deck.id) {
       await playSong(deck.id, startSec: currentSec);
       return;
@@ -427,12 +621,14 @@ class PlayerController extends ChangeNotifier {
         isPlaying = true;
         _ytLastPoll = DateTime.now();
       }
+      _publishSessionState();
       notifyListeners();
       return;
     }
     if (_isBpmTimer) {
       isPlaying = !isPlaying;
       _lastTick = DateTime.now();
+      _publishSessionState();
       notifyListeners();
       return;
     }
@@ -453,6 +649,7 @@ class PlayerController extends ChangeNotifier {
       );
       isPlaying = true;
     }
+    _publishSessionState();
     notifyListeners();
   }
 
@@ -469,6 +666,7 @@ class PlayerController extends ChangeNotifier {
     } else if (!_isBpmTimer && _audio.processingState != ProcessingState.idle) {
       await _audio.seek(Duration(milliseconds: (clamped * 1000).round()));
     }
+    _publishSessionState();
     notifyListeners();
   }
 
@@ -592,7 +790,7 @@ class PlayerController extends ChangeNotifier {
   @override
   void dispose() {
     _clockTimer?.cancel();
-    _audio.dispose();
+    if (_ownsAudio) _audio.dispose();
     super.dispose();
   }
 }

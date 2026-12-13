@@ -68,19 +68,25 @@ export function findFfmpegBinary() {
       } catch {}
     }
   } catch {}
-  try {
-    const pyBin = execFileSync('python3', ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 }).trim();
-    if (pyBin && fs.existsSync(pyBin)) candidates.push(pyBin);
-  } catch {}
+  // POSIX only: on Windows `python3` is usually the Microsoft Store stub, which
+  // can pop the Store open and costs seconds on every lookup.
+  if (process.platform !== 'win32') {
+    try {
+      const pyBin = execFileSync('python3', ['-c', 'import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 4000 }).trim();
+      if (pyBin && fs.existsSync(pyBin)) candidates.push(pyBin);
+    } catch {}
+  }
   _cachedFfmpeg = findBinaryOnPathOrCommon('ffmpeg', candidates);
   return _cachedFfmpeg;
 }
 
 export function findYtDlpBinary() {
-  if (_cachedYtDlp !== undefined) return _cachedYtDlp;
+  if (_cachedYtDlp) return _cachedYtDlp;
   const envPath = String(process.env.YTDLP_PATH || process.env.YT_DLP_PATH || '').trim();
   if (envPath && fs.existsSync(envPath)) { _cachedYtDlp = envPath; return _cachedYtDlp; }
   const candidates = [
+    // Where the LyricStage installer puts yt-dlp (survives app upgrades).
+    path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'LyricStage', 'bin', 'yt-dlp.exe'),
     path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python314', 'Scripts', 'yt-dlp.exe'),
     path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python313', 'Scripts', 'yt-dlp.exe'),
     path.join(os.homedir(), 'AppData', 'Roaming', 'Python', 'Python312', 'Scripts', 'yt-dlp.exe'),
@@ -95,8 +101,10 @@ export function findYtDlpBinary() {
       for (const ent of fs.readdirSync(pyBase)) candidates.push(path.join(pyBase, ent, 'Scripts', 'yt-dlp.exe'));
     }
   } catch {}
-  _cachedYtDlp = findBinaryOnPathOrCommon('yt-dlp', candidates);
-  return _cachedYtDlp;
+  // Only cache a hit: caching "missing" meant installing yt-dlp while the app
+  // was running still reported "not installed" until a restart.
+  _cachedYtDlp = findBinaryOnPathOrCommon('yt-dlp', candidates) || undefined;
+  return _cachedYtDlp || null;
 }
 
 /**

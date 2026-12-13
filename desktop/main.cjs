@@ -112,6 +112,9 @@ async function ensureEmbeddedServer() {
     if (fs.existsSync(binDir)) extra.push(binDir);
     const resDirBin = path.join(process.resourcesPath || '', 'bin');
     if (process.resourcesPath && fs.existsSync(resDirBin)) extra.push(resDirBin);
+    // The installer puts yt-dlp here (survives upgrades, unlike $INSTDIR\bin).
+    const userToolBin = path.join(process.env.LOCALAPPDATA || '', 'LyricStage', 'bin');
+    if (process.env.LOCALAPPDATA && fs.existsSync(userToolBin)) extra.push(userToolBin);
     const wingetLinks = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'WinGet', 'Links');
     if (fs.existsSync(wingetLinks)) extra.push(wingetLinks);
     const pyScripts = path.join(process.env.APPDATA || '', 'Python');

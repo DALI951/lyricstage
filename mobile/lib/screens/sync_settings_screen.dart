@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../services/phone_media_bridge.dart';
 import '../services/sync_manager.dart';
@@ -84,6 +85,23 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
       _banner = text;
       _bannerOk = ok;
     });
+  }
+
+  /// Asks Android to exempt LyricStage from battery optimisation (the manifest
+  /// declares REQUEST_IGNORE_BATTERY_OPTIMIZATIONS for exactly this). Without
+  /// it Samsung/Xiaomi freeze the app after a few minutes of screen-off play.
+  Future<void> _requestIgnoreBatteryOptimizations() async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final status = await Permission.ignoreBatteryOptimizations.request();
+      messenger.showSnackBar(SnackBar(
+        content: Text(status.isGranted
+            ? 'Battery optimisation is off for LyricStage — background playback allowed.'
+            : 'Not allowed. You can still change it in Settings → Apps → LyricStage → Battery.'),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(content: Text('Could not open the battery setting: $e')));
+    }
   }
 
   Widget _card({required Widget child}) => Container(
@@ -835,6 +853,32 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
               ),
             ),
 
+            // Background playback (battery optimisation / Samsung sleeping apps)
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Text(
+                    'Background playback & lock screen',
+                    style: TextStyle(fontWeight: FontWeight.w800),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'The notification / lock-screen card has Previous · Play-Pause · Next. '
+                    'If it ever disappears, or songs stop while the screen is off, open '
+                    'Samsung Settings → Battery → Background usage limits and make sure '
+                    'LyricStage is NOT in “Sleeping apps” (put it under “Never sleeping apps”).',
+                    style: TextStyle(fontSize: 11.5, color: Color(0xBBFFE0F0)),
+                  ),
+                  const SizedBox(height: 8),
+                  OutlinedButton.icon(
+                    icon: const Icon(Icons.battery_saver_outlined, size: 18),
+                    label: const Text('Allow playback with screen off'),
+                    onPressed: _requestIgnoreBatteryOptimizations,
+                  ),
+                ],
+              ),
+            ),
             // 4) Self-Updater (In-App APK Download + SHA-256 Verify + Native Installer)
             _card(
               child: Column(

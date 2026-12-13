@@ -49,4 +49,8 @@ test('mobile updater reads the real installed version', () => {
   assert.doesNotMatch(src, /currentVersion\s*=\s*'[0-9]+\.[0-9]+\.[0-9]+'/);
   assert.match(src, /String\.fromEnvironment\(\s*'APP_VERSION'/);
   assert.match(readText('.github/workflows/release.yml'), /--dart-define=APP_VERSION=/);
+  // The fallback (local `flutter run` / builds without --dart-define) drifted
+  // to 2.4.6 while the app was 2.4.7, so pin it to package.json too.
+  const fallback = /APP_VERSION',\s*defaultValue:\s*'([0-9]+\.[0-9]+\.[0-9]+)'/.exec(src)?.[1];
+  assert.equal(fallback, pkgVersion, 'updater_service.dart APP_VERSION defaultValue must match package.json');
 });

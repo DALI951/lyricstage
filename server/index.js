@@ -456,14 +456,36 @@ app.get('/api/network-info', (_req, res) => {
   });
 });
 
-export function pickWindowsReleaseAsset(assets) {
+/**
+ * How this copy of LyricStage is running on Windows, which decides the only
+ * update asset that can actually replace it:
+ * - 'installed': Electron NSIS install -> Setup exe (upgrade in place, data in %APPDATA%).
+ * - 'portable' : electron-builder portable exe -> new portable exe copied over the old file.
+ * - 'source'   : plain `node server/index.js` source layout -> legacy ZIP (data/ next to it).
+ * Launching the Setup exe from a source-layout install used to install a
+ * second, separate app whose %APPDATA% library was empty.
+ */
+export function detectWindowsRuntime(env = process.env, versions = process.versions) {
+  if (env.PORTABLE_EXECUTABLE_FILE) return 'portable';
+  if (versions?.electron) return 'installed';
+  return 'source';
+}
+
+export function pickWindowsReleaseAsset(assets, runtime) {
   const list = Array.isArray(assets) ? assets : [];
-  // Prefer Setup installer (in-place upgrade preserves %APPDATA%\LyricStage data), then portable exe, then zip.
   const setup = list.find((a) => /^LyricStage-Setup-.*\.exe$/i.test(a?.name || ''));
   const portableExe = list.find((a) => /^LyricStage-Portable-.*\.exe$/i.test(a?.name || ''));
   const portableZip = list.find((a) => /^lyricstage-windows-portable\.zip$/i.test(a?.name || ''));
   const anyWin = list.find((a) => /windows|lyricstage/i.test(a?.name || '') && /\.(zip|exe)$/i.test(a?.name || '') && !/extension|android|apk|source/i.test(a?.name || ''));
-  return { asset: setup || portableExe || portableZip || anyWin || null, kind: setup ? 'setup-exe' : (portableExe ? 'portable-exe' : (portableZip ? 'zip' : (anyWin ? 'file' : 'none'))) };
+  const kindOf = (a) =>
+    !a ? 'none' : a === setup ? 'setup-exe' : a === portableExe ? 'portable-exe' : a === portableZip ? 'zip' : 'file';
+  let asset;
+  if (runtime === 'source') asset = portableZip || null;
+  else if (runtime === 'portable') asset = portableExe || setup || null;
+  else if (runtime === 'installed') asset = setup || portableExe || null;
+  // No runtime given: prefer Setup installer, then portable exe, then zip.
+  else asset = setup || portableExe || portableZip || anyWin || null;
+  return { asset, kind: kindOf(asset) };
 }
 
 async function fetchLatestGitHubRelease() {
@@ -518,7 +540,7 @@ app.get('/api/update/check', async (req, res) => {
     }
     const tag = String(j.tag_name || `v${APP_VERSION}`);
     const assets = Array.isArray(j.assets) ? j.assets : [];
-    const winPick = pickWindowsReleaseAsset(assets);
+    const winPick = pickWindowsReleaseAsset(assets, detectWindowsRuntime());
     const winAsset = winPick.asset;
     const apkAsset =
       assets.find((a) => /^lyricstage-android\.apk$/i.test(a?.name || '')) ||
@@ -565,7 +587,7 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
   }
   if (fs.existsSync(path.join(ROOT_DIR, '.git')) && !req.body?.allowDevRepo) {
     return res.status(400).json({
-      error: 'Running inside a Git developer checkout ? use git pull instead (or update your installed/portable build).',
+      error: 'Running inside a Git developer checkout — use git pull instead (or update your installed/portable build).',
     });
   }
   try {
@@ -579,14 +601,15 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       return res.json({ ok: true, alreadyLatest: true, message: `Already running latest release (${tag}).` });
     }
     const assets = Array.isArray(j.assets) ? j.assets : [];
-    const winPick = pickWindowsReleaseAsset(assets);
+    const runtime = detectWindowsRuntime();
+    const winPick = pickWindowsReleaseAsset(assets, runtime);
     const winAsset = winPick.asset;
     if (!winAsset?.browser_download_url) {
       return res.status(404).json({ error: `Release ${tag} has no Windows install asset. Open the release page to download manually.`, releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases` });
     }
 
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'lyricstage-upd-'));
-    const isExe = /.exe$/i.test(String(winAsset.name || ''));
+    const isExe = /\.exe$/i.test(String(winAsset.name || ''));
     const downloadPath = path.join(tmpRoot, isExe ? String(winAsset.name) : 'update.zip');
     const stageDir = path.join(tmpRoot, 'stage');
     fs.mkdirSync(stageDir, { recursive: true });
@@ -606,7 +629,7 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
     fs.writeFileSync(downloadPath, dlBuf);
 
     // Verify SHA-256 against SHA256SUMS.txt when available on the release
-    const sumAsset = assets.find((a) => /^SHA256SUMS.txt$/i.test(a?.name || ''));
+    const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
     let verifiedSha256 = false;
     if (sumAsset?.browser_download_url) {
       const sr = await fetch(sumAsset.browser_download_url, {
@@ -631,6 +654,50 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       }
     }
 
+    if (isExe && winPick.kind === 'portable-exe' && runtime === 'portable') {
+      // Portable build: launching the new exe from %TEMP% left the user's own
+      // LyricStage-Portable.exe on the old version forever. Replace that file
+      // once this process has exited, then start it.
+      const target = String(process.env.PORTABLE_EXECUTABLE_FILE);
+      const esc3 = (x) => String(x).replace(/'/g, "''");
+      const psPortable = path.join(tmpRoot, 'apply-portable-update.ps1');
+      fs.writeFileSync(
+        psPortable,
+        [
+          "$ErrorActionPreference = 'SilentlyContinue'",
+          `$targetPid = ${process.pid}`,
+          "for ($i = 0; $i -lt 80; $i++) {",
+          "  if (-not (Get-Process -Id $targetPid -ErrorAction SilentlyContinue)) { break }",
+          "  Start-Sleep -Milliseconds 250",
+          "}",
+          // The portable launcher unpacks and runs a child; give it a moment to let go of the file.
+          "for ($i = 0; $i -lt 20; $i++) {",
+          `  try { Copy-Item -LiteralPath '${esc3(downloadPath)}' -Destination '${esc3(target)}' -Force -ErrorAction Stop; break } catch { Start-Sleep -Milliseconds 500 }`,
+          "}",
+          `Start-Process -FilePath '${esc3(target)}'`,
+          "Start-Sleep -Seconds 3",
+          `Remove-Item -LiteralPath '${esc3(tmpRoot)}' -Recurse -Force`,
+        ].join('\r\n'),
+        'utf8'
+      );
+      spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', psPortable], {
+        detached: true,
+        stdio: 'ignore',
+      }).unref();
+      res.json({
+        ok: true,
+        restarting: true,
+        latestTag: tag,
+        assetName: winAsset.name,
+        verifiedSha256,
+        message: `Updating your portable LyricStage to ${tag} — it will reopen by itself in a few seconds.`,
+      });
+      setTimeout(() => {
+        flushPendingCloudSync().catch(() => {}).finally(() => process.exit(0));
+      }, 1500);
+      return;
+    }
+
     if (isExe) {
       // Setup/portable exe: launch it. For Setup exe our NSIS hook uninstalls the old version (keeps %APPDATA%LyricStage data) then installs new.
       const isSetup = /Setup/i.test(String(winAsset.name || ''));
@@ -643,8 +710,8 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
         assetName: winAsset.name,
         verifiedSha256,
         message: isSetup
-          ? `Downloaded ${tag} installer (your library/data in %APPDATA%\\LyricStage is preserved). The installer will replace the old version ? finish the installer, then reopen LyricStage.`
-          : `Downloaded ${tag} (${winAsset.name}). Launched the new version ? you can close this window.`,
+          ? `Downloaded ${tag} installer (your library/data in %APPDATA%\\LyricStage is preserved). The installer will replace the old version — finish the installer, then reopen LyricStage.`
+          : `Downloaded ${tag} (${winAsset.name}). Launched the new version — you can close this window.`,
       });
       // Give the installer time to start, then quit this app so the installer can replace files.
       setTimeout(() => {
@@ -669,7 +736,7 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
 
     if (!fs.existsSync(path.join(stageDir, 'server', 'index.js'))) {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
-      return res.status(502).json({ error: 'Update archive is missing server/index.js ? aborted safely. Download the installer from the release page instead.', releaseUrl: j.html_url || '' });
+      return res.status(502).json({ error: 'Update archive is missing server/index.js — aborted safely. Download the installer from the release page instead.', releaseUrl: j.html_url || '' });
     }
 
     const psScript = path.join(tmpRoot, 'apply-update.ps1');
@@ -721,7 +788,7 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       latestTag: tag,
       assetName: winAsset.name,
       verifiedSha256,
-      message: `Installing ${tag} (your data/ folder is preserved). Reloading in a few seconds?`,
+      message: `Installing ${tag} (your data/ folder is preserved). Reloading in a few seconds…`,
     });
 
     setTimeout(() => {

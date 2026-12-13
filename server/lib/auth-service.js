@@ -9,11 +9,6 @@ import {
   resolveDriveBackupToken,
   writeSettings,
 } from './config.js';
-
-function hasRealServerUrl(url) {
-  const s = String(url || '').trim();
-  return Boolean(s) && !/your-server|example.com/i.test(s);
-}
 import { normalizeCloudDbUrl } from './cloud-media-sync.js';
 
 const _pendingGoogleOAuth = new Map();
@@ -150,8 +145,10 @@ export async function createGoogleAuthStart({ serverUrl, port, emailHint } = {},
     code_challenge: codeChallenge,
     code_challenge_method: 'S256',
     prompt: 'select_account',
-    login_hint: String(emailHint || DEFAULT_OWNER_EMAIL).trim(),
   });
+  // Only send a hint when we actually have one (an empty login_hint is noise).
+  const hint = String(emailHint || DEFAULT_OWNER_EMAIL).trim();
+  if (hint) params.set('login_hint', hint);
 
   return {
     ok: true,

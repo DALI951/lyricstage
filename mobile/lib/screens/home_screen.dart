@@ -34,7 +34,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
-  int _tab = 0; // 0 = Library, 1 = Stage, 2 = Sync
+  int _tab = 0; // 0 = Library, 1 = Stage, 2 = Add, 3 = Sync
   String _query = '';
   String _filter = 'all'; // all | suno | youtube | local | fav
   String? _activePlaylistId;
@@ -346,14 +346,28 @@ class _HomeScreenState extends State<HomeScreen> {
       builder: (_) => AddSongSheet(
         repo: widget.repo,
         sync: widget.sync,
-        onImported: (song) {
-          widget.player.viewSong(song.id);
-          setState(() => _tab = 1);
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('Imported “${song.title}” — syncing automatically!')),
-          );
-        },
+        onImported: _onSongImported,
       ),
+    );
+  }
+
+  void _onSongImported(SongRecord song) {
+    widget.player.viewSong(song.id);
+    setState(() => _tab = 1);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Imported ${song.title} — syncing automatically!')),
+    );
+  }
+
+  /// The "Add" tab: the SAME add-song form as the sheet, but as a permanent
+  /// page. The sheet entry point was too easy to miss, so adding songs is now a
+  /// bottom-bar tab.
+  Widget _buildAddTab() {
+    return AddSongSheet(
+      repo: widget.repo,
+      sync: widget.sync,
+      embedded: true,
+      onImported: _onSongImported,
     );
   }
 
@@ -567,6 +581,7 @@ class _HomeScreenState extends State<HomeScreen> {
                           children: [
                             _buildLibraryTab(pal),
                             _buildStageTab(pal, viewed),
+                            _buildAddTab(),
                             SyncSettingsScreen(sync: widget.sync),
                           ],
                         ),
@@ -588,6 +603,11 @@ class _HomeScreenState extends State<HomeScreen> {
                             icon: Icon(Icons.lyrics_outlined),
                             selectedIcon: Icon(Icons.lyrics),
                             label: 'Stage',
+                          ),
+                          NavigationDestination(
+                            icon: Icon(Icons.add_circle_outline),
+                            selectedIcon: Icon(Icons.add_circle),
+                            label: 'Add',
                           ),
                           NavigationDestination(
                             icon: Icon(Icons.sync_outlined),
@@ -680,7 +700,7 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             onPressed: () {
               if (!s.hasAnySyncChannel) {
-                setState(() => _tab = 2);
+                setState(() => _tab = 3);
               } else {
                 s.syncAll().then((msg) {
                   if (mounted) {
