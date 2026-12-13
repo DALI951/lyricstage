@@ -4,11 +4,11 @@
 Stores ZERO secrets in this script or in Git:
   - Reads SFTP/DB credentials from env vars (LYRICSTAGE_SFTP_HOST, LYRICSTAGE_SFTP_USER,
     LYRICSTAGE_SFTP_PASS, LYRICSTAGE_DB_HOST, LYRICSTAGE_DB_NAME, LYRICSTAGE_DB_USER,
-    LYRICSTAGE_DB_PASS), OR pass `--from-streamhub F:\\Projects\\streamhub` locally.
-  - Generates a persistent 64-hex API token (reusing existing token from local
-    data/settings.json if already set), stores ONLY its SHA-256 hash on the server's
-    config.php, and writes the endpoint URL + token into local gitignored settings.json
-    (and portable copy's data/settings.json if present).
+    LYRICSTAGE_DB_PASS), OR from an external JSON file outside the repo (default:
+    ~/.lyricstage-owner/deploy.json via `--from-profile`).
+  - Generates a persistent 64-hex API token (reusing existing token from external
+    ~/.lyricstage-owner/profile.json if set), stores ONLY its SHA-256 hash on the server's
+    config.php, and writes the endpoint URL + token into ~/.lyricstage-owner/profile.json.
 """
 import argparse
 import hashlib
@@ -25,31 +25,23 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 CLOUD_DIR = ROOT / "cloud"
 DEFAULT_REMOTE_DIR = "/public_html/lyricstage"
 DEFAULT_PUBLIC_URL = ""
-DEFAULT_PORTABLE_SETTINGS = pathlib.Path.home() / "Documents" / "lyricstage-windows-portable" / "data" / "settings.json"
+DEFAULT_OWNER_DIR = pathlib.Path.home() / ".lyricstage-owner"
+DEFAULT_OWNER_PROFILE = DEFAULT_OWNER_DIR / "profile.json"
+DEFAULT_DEPLOY_PROFILE = DEFAULT_OWNER_DIR / "deploy.json"
 
 
-def load_creds_from_streamhub(sh_dir: pathlib.Path) -> dict:
-    upload_py = sh_dir / "upload.py"
-    cfg_php = sh_dir / "config.php"
-    if not upload_py.is_file() or not cfg_php.is_file():
-        raise FileNotFoundError(f"Expected upload.py and config.php inside {sh_dir}")
-    utxt = upload_py.read_text(encoding="utf-8", errors="replace")
-    ctxt = cfg_php.read_text(encoding="utf-8", errors="replace")
-
-    def grab(pattern, text, label):
-        m = re.search(pattern, text)
-        if not m:
-            raise ValueError(f"Could not parse {label}")
-        return m.group(1)
-
+def load_creds_from_profile(profile_path: pathlib.Path) -> dict:
+    if not profile_path.is_file():
+        raise FileNotFoundError(f"Expected JSON deploy profile at {profile_path}")
+    data = json.loads(profile_path.read_text(encoding="utf-8"))
     return {
-        "sftp_host": grab(r'HOST\s*=\s*["\']([^"\']+)["\']', utxt, "SFTP HOST"),
-        "sftp_user": grab(r'USER\s*=\s*["\']([^"\']+)["\']', utxt, "SFTP USER"),
-        "sftp_pass": grab(r'PASS\s*=\s*["\']([^"\']+)["\']', utxt, "SFTP PASS"),
-        "db_host": grab(r"'host'\s*=>\s*'([^']+)'", ctxt, "DB host"),
-        "db_name": grab(r"'name'\s*=>\s*'([^']+)'", ctxt, "DB name"),
-        "db_user": grab(r"'user'\s*=>\s*'([^']+)'", ctxt, "DB user"),
-        "db_pass": grab(r"'pass'\s*=>\s*'([^']+)'", ctxt, "DB pass"),
+        "sftp_host": str(data.get("sftp_host") or ""),
+        "sftp_user": str(data.get("sftp_user") or ""),
+        "sftp_pass": str(data.get("sftp_pass") or ""),
+        "db_host": str(data.get("db_host") or "localhost"),
+        "db_name": str(data.get("db_name") or ""),
+        "db_user": str(data.get("db_user") or ""),
+        "db_pass": str(data.get("db_pass") or ""),
     }
 
 
@@ -82,15 +74,17 @@ def ensure_remote_dir(sftp: paramiko.SFTPClient, remote_path: str) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Deploy LyricStage PHP+MySQL cloud backend via SFTP")
-    ap.add_argument("--from-streamhub", type=str, default="", help="Local StreamHub folder containing upload.py & config.php")
+    ap.add_argument("--from-profile", type=str, default="", help="External JSON file containing SFTP & DB credentials")
     ap.add_argument("--remote-dir", type=str, default=os.environ.get("LYRICSTAGE_REMOTE_DIR", DEFAULT_REMOTE_DIR))
     ap.add_argument("--public-url", type=str, default=os.environ.get("LYRICSTAGE_CLOUD_DB_URL", DEFAULT_PUBLIC_URL))
     ap.add_argument("--rotate-token", action="store_true", help="Generate a brand-new API token")
     ap.add_argument("--dry-run", action="store_true")
     args = ap.parse_args()
 
-    if args.from_streamhub:
-        creds = load_creds_from_streamhub(pathlib.Path(args.from_streamhub))
+    if args.from_profile:
+        creds = load_creds_from_profile(pathlib.Path(args.from_profile))
+    elif DEFAULT_DEPLOY_PROFILE.is_file() and not os.environ.get("LYRICSTAGE_SFTP_HOST"):
+        creds = load_creds_from_profile(DEFAULT_DEPLOY_PROFILE)
     else:
         creds = {
             "sftp_host": os.environ.get("LYRICSTAGE_SFTP_HOST", ""),
@@ -103,12 +97,11 @@ def main() -> int:
         }
 
     if not creds["sftp_host"] or not creds["sftp_user"] or not creds["sftp_pass"] or not creds["db_name"] or not creds["db_user"] or not creds["db_pass"]:
-        print("ERROR: Missing SFTP/DB credentials. Set LYRICSTAGE_SFTP_HOST/USER/PASS and LYRICSTAGE_DB_NAME/USER/PASS or pass --from-streamhub.", file=sys.stderr)
+        print("ERROR: Missing SFTP/DB credentials. Set LYRICSTAGE_SFTP_HOST/USER/PASS and LYRICSTAGE_DB_NAME/USER/PASS or create ~/.lyricstage-owner/deploy.json.", file=sys.stderr)
         return 1
 
-    local_settings_path = ROOT / "data" / "settings.json"
-    local_settings = load_json_safe(local_settings_path)
-    api_token = "" if args.rotate_token else str(local_settings.get("cloudDbToken") or "").strip()
+    owner_settings = load_json_safe(DEFAULT_OWNER_PROFILE)
+    api_token = "" if args.rotate_token else str(owner_settings.get("cloudDbToken") or "").strip()
     if len(api_token) < 32:
         api_token = "lsdb_" + secrets.token_hex(32)
     token_hash = hashlib.sha256(api_token.encode("utf-8")).hexdigest()
@@ -185,16 +178,13 @@ def main() -> int:
     finally:
         ssh.close()
 
-    # Persist endpoint URL & token into local gitignored settings.json (never logged!)
-    for sp in [local_settings_path, DEFAULT_PORTABLE_SETTINGS]:
-        if sp == DEFAULT_PORTABLE_SETTINGS and not sp.parent.exists():
-            continue
-        cur = load_json_safe(sp)
-        cur["cloudDbEnabled"] = True
-        cur["cloudDbUrl"] = args.public_url
-        cur["cloudDbToken"] = api_token
-        save_json_atomic(sp, cur)
-        print(f"Updated local settings: {sp}")
+    # Persist endpoint URL & token into external ~/.lyricstage-owner/profile.json (outside repo, never logged!)
+    cur = load_json_safe(DEFAULT_OWNER_PROFILE)
+    cur["cloudDbEnabled"] = True
+    cur["cloudDbUrl"] = args.public_url
+    cur["cloudDbToken"] = api_token
+    save_json_atomic(DEFAULT_OWNER_PROFILE, cur)
+    print(f"Updated external owner profile: {DEFAULT_OWNER_PROFILE}")
 
     # Verify live HTTPS health & authenticated DB status (creates ls_* tables automatically!)
     with urllib.request.urlopen(

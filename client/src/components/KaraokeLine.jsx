@@ -5,7 +5,7 @@ import { buildWordSchedule, getWordState, hasRtlCharacters } from '../lib/karaok
  * Renders a single karaoke lyric cue with 60fps word-by-word highlighting:
  * - LTR (English, Phonetic "Sounds Like", European, Romaji): silky horizontal gradient sweep fill!
  * - RTL (Arabic, Hebrew, Persian, Urdu): whole-word spans inside `dir="rtl"` so cursive letter
- *   joining NEVER breaks, glowing warmly word-by-word just like `yt-karaoke-translator`!
+ *   joining NEVER breaks, glowing warmly word-by-word!
  */
 export default function KaraokeLine({
   cue,

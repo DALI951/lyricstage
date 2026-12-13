@@ -7,6 +7,7 @@ import path from 'node:path';
 // Isolate settings writes in a temporary data dir so tests never touch real data/settings.json
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lyricstage-auth-test-'));
 process.env.LYRICSTAGE_DATA_DIR = tmpDir;
+process.env.LYRICSTAGE_OWNER_PROFILE = '';
 
 const {
   applyAccountBundleToSettings,

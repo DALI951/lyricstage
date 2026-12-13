@@ -101,6 +101,7 @@ describe('LyricStage v2.0 playlists, search & backup (isolated temp dir)', () =>
   it('supports playlist CRUD, full-library lyric search, and backup/restore', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-v2-test-'));
     process.env.LYRICSTAGE_DATA_DIR = tmpDir;
+    process.env.LYRICSTAGE_OWNER_PROFILE = '';
     const store = await import(`../server/lib/library-store.js?t=${Date.now()}`);
     try {
       const s = store.upsertSong({
@@ -291,14 +292,14 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
 
       // Multi-IP pairing link carries primary url + comma-separated candidate urls
       const multiPair = syncSvc.createPairingSession({
-        lanUrl: 'http://10.235.107.40:4785',
-        lanUrls: ['http://10.235.107.40:4785', 'http://192.168.1.154:4785'],
+        lanUrl: 'http://10.0.0.25:4785',
+        lanUrls: ['http://10.0.0.25:4785', 'http://192.168.1.50:4785'],
       });
-      assert.equal(multiPair.lanUrl, 'http://10.235.107.40:4785');
+      assert.equal(multiPair.lanUrl, 'http://10.0.0.25:4785');
       assert.equal(multiPair.lanUrls.length, 2);
       const parsedPair = new URL(multiPair.deepLink);
-      assert.equal(parsedPair.searchParams.get('url'), 'http://10.235.107.40:4785');
-      assert.equal(parsedPair.searchParams.get('urls'), 'http://10.235.107.40:4785,http://192.168.1.154:4785');
+      assert.equal(parsedPair.searchParams.get('url'), 'http://10.0.0.25:4785');
+      assert.equal(parsedPair.searchParams.get('urls'), 'http://10.0.0.25:4785,http://192.168.1.50:4785');
       assert.equal(parsedPair.searchParams.get('code'), multiPair.code);
 
       // Permanent translation caching tolerates skipped symbol-only lines ("♪", "...")
@@ -357,7 +358,7 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       });
       const sc = syncSvc.createEncryptedSetupCode({
         pin: '654321',
-        lanUrls: ['http://10.235.107.40:4785'],
+        lanUrls: ['http://10.0.0.25:4785'],
       });
       assert.ok(sc.setupCode.startsWith('ls-setup-v1:'));
       assert.equal(sc.setupCode.includes('fake-gemini-key'), false);
@@ -372,8 +373,8 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       const ranked = srvMod.rankLanInterfaces(
         {
           'vEthernet (WSL)': [{ family: 'IPv4', internal: false, address: '172.24.0.1' }],
-          Ethernet: [{ family: 'IPv4', internal: false, address: '192.168.1.154' }],
-          'Wi-Fi': [{ family: 'IPv4', internal: false, address: '10.235.107.40' }],
+          Ethernet: [{ family: 'IPv4', internal: false, address: '192.168.1.50' }],
+          'Wi-Fi': [{ family: 'IPv4', internal: false, address: '10.0.0.25' }],
           APIPA: [{ family: 'IPv4', internal: false, address: '169.254.12.34' }],
           Loopback: [{ family: 'IPv4', internal: true, address: '127.0.0.1' }],
         },
@@ -381,7 +382,7 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       );
       assert.equal(ranked.length, 2);
       assert.equal(ranked[0].name, 'Wi-Fi');
-      assert.equal(ranked[0].url, 'http://10.235.107.40:4785');
+      assert.equal(ranked[0].url, 'http://10.0.0.25:4785');
       assert.equal(ranked[1].name, 'Ethernet');
 
       // Windows release updater picks best Windows asset (Setup exe > Portable exe > portable zip), never extension/apk.

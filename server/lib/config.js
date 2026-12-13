@@ -18,6 +18,75 @@ export const DEFAULT_PORT = Number(process.env.PORT) || 4785;
 export const DEFAULT_CLOUD_DB_URL = '';
 export const DEFAULT_OWNER_EMAIL = '';
 
+export const OWNER_CREDENTIAL_KEYS = new Set([
+  'apiKey',
+  'cloudDbEnabled',
+  'cloudDbUrl',
+  'cloudDbToken',
+  'driveBackupEnabled',
+  'driveBackupDir',
+  'driveBackupUrl',
+  'driveBackupToken',
+  'cloudSyncEnabled',
+  'cloudSyncRepo',
+  'cloudSyncToken',
+  'cloudSyncBranch',
+  'accountEmail',
+  'accountName',
+  'accountPicture',
+  'accountProvider',
+  'accountLoggedInAt',
+]);
+
+/**
+ * External owner profile path — kept outside the project directory (e.g. ~/.lyricstage-owner/profile.json)
+ * so the repo works 100% cleanly for normal users with zero personal credentials, while automatically
+ * loading personal cloud/DB credentials when the external file is present on the owner's machine.
+ */
+export function getOwnerProfilePath() {
+  if (process.env.LYRICSTAGE_OWNER_PROFILE !== undefined) {
+    const raw = String(process.env.LYRICSTAGE_OWNER_PROFILE).trim();
+    return raw ? path.resolve(raw) : '';
+  }
+  try {
+    return path.join(os.homedir(), '.lyricstage-owner', 'profile.json');
+  } catch {
+    return '';
+  }
+}
+
+export function readOwnerProfile() {
+  const profilePath = getOwnerProfilePath();
+  if (!profilePath) return { active: false, path: '', data: null };
+  try {
+    if (!fs.existsSync(profilePath)) return { active: false, path: profilePath, data: null };
+    const parsed = JSON.parse(fs.readFileSync(profilePath, 'utf8'));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return { active: true, path: profilePath, data: parsed };
+    }
+  } catch {
+    // ignore malformed external owner profile
+  }
+  return { active: false, path: profilePath, data: null };
+}
+
+function writeOwnerProfilePatch(profilePath, patch) {
+  if (!profilePath) return;
+  let existing = {};
+  try {
+    if (fs.existsSync(profilePath)) {
+      existing = JSON.parse(fs.readFileSync(profilePath, 'utf8')) || {};
+    }
+  } catch {
+    existing = {};
+  }
+  const next = { ...existing, ...patch, _updatedAt: new Date().toISOString() };
+  fs.mkdirSync(path.dirname(profilePath), { recursive: true });
+  const tmpPath = `${profilePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(next, null, 2), 'utf8');
+  fs.renameSync(tmpPath, profilePath);
+}
+
 export const GEMINI_MODELS = [
   {
     id: 'gemini-3.5-flash-lite',
@@ -150,7 +219,26 @@ export function readSettings() {
   } catch {
     stored = {};
   }
-  const merged = { ...DEFAULT_SETTINGS, ...stored };
+  const owner = readOwnerProfile();
+  const overlay = {};
+  if (owner.active && owner.data) {
+    for (const k of OWNER_CREDENTIAL_KEYS) {
+      if (k in owner.data && owner.data[k] !== undefined) {
+        overlay[k] = owner.data[k];
+      }
+    }
+  }
+  const merged = { ...DEFAULT_SETTINGS, ...overlay, ...stored };
+  // If local settings has blank/empty string for an owner credential key while external owner profile has a value, fill it in
+  if (owner.active && owner.data) {
+    for (const k of OWNER_CREDENTIAL_KEYS) {
+      const localVal = stored[k];
+      const ownerVal = owner.data[k];
+      if ((localVal === undefined || localVal === '' || localVal === false) && ownerVal !== undefined && ownerVal !== '') {
+        merged[k] = ownerVal;
+      }
+    }
+  }
   if (!merged.syncDeviceId) {
     merged.syncDeviceId = `pc_${crypto.randomBytes(6).toString('hex')}`;
   }
@@ -170,6 +258,8 @@ export function readSettings() {
 export function writeSettings(patch) {
   const current = readSettings();
   const next = { ...current };
+  const owner = readOwnerProfile();
+  const ownerUpdates = {};
   for (const [k, v] of Object.entries(patch || {})) {
     if (!(k in DEFAULT_SETTINGS)) continue;
     if (
@@ -180,15 +270,31 @@ export function writeSettings(patch) {
     ) {
       if (typeof v === 'string' && v !== '__KEEP__') {
         next[k] = v.trim();
+        if (owner.active) ownerUpdates[k] = next[k];
       }
       continue;
     }
     next[k] = v;
+    if (owner.active && OWNER_CREDENTIAL_KEYS.has(k)) {
+      ownerUpdates[k] = v;
+    }
   }
   if (!GEMINI_MODELS.some((m) => m.id === next.model)) {
     next.model = DEFAULT_SETTINGS.model;
   }
-  atomicWriteJson(SETTINGS_PATH, next);
+  if (owner.active) {
+    if (Object.keys(ownerUpdates).length > 0) {
+      writeOwnerProfilePatch(owner.path, ownerUpdates);
+    }
+    // Keep project-local settings.json clean of owner credentials when running with an external owner profile
+    const localSafe = { ...next };
+    for (const k of OWNER_CREDENTIAL_KEYS) {
+      delete localSafe[k];
+    }
+    atomicWriteJson(SETTINGS_PATH, localSafe);
+  } else {
+    atomicWriteJson(SETTINGS_PATH, next);
+  }
   return next;
 }
 
@@ -257,6 +363,7 @@ export function sanitizeSettingsForClient(settings) {
     settings?.musicFolderDir || process.env.LYRICSTAGE_MUSIC_DIR || defaultMusicDir
   ).trim();
 
+  const owner = readOwnerProfile();
   return {
     ...settings,
     apiKey: undefined,
@@ -265,7 +372,8 @@ export function sanitizeSettingsForClient(settings) {
     driveBackupToken: undefined,
     hasApiKey: Boolean(effectiveKey),
     apiKeyMasked: masked,
-    apiKeySource: keySource,
+    apiKeySource: owner.active && owner.data?.apiKey ? 'owner-profile' : keySource,
+    ownerProfileActive: Boolean(owner.active),
     hasCloudToken: Boolean(effectiveCloudToken),
     cloudTokenMasked,
     hasCloudDbToken: Boolean(effectiveDbToken),
@@ -276,26 +384,4 @@ export function sanitizeSettingsForClient(settings) {
     models: GEMINI_MODELS,
     languages: TARGET_LANGUAGES,
   };
-}
-
-export function getExtensionKeyPath() {
-  return path.join(ROOT_DIR, '..', 'yt-karaoke-translator', 'src', 'lib', 'languages.js');
-}
-
-/**
- * Explicitly invoked only when the user clicks "Import key from yt-karaoke-translator"
- * inside Settings so no secret is ever hardcoded inside LyricStage source code.
- */
-export function importKeyFromExtension() {
-  const extPath = getExtensionKeyPath();
-  if (!fs.existsSync(extPath)) {
-    return { ok: false, message: 'yt-karaoke-translator extension folder not found.' };
-  }
-  const src = fs.readFileSync(extPath, 'utf8');
-  const match = src.match(/BUILTIN_API_KEY\s*=\s*['"]([^'"]+)['"]/);
-  if (!match || !match[1].trim()) {
-    return { ok: false, message: 'No saved key found inside yt-karaoke-translator.' };
-  }
-  writeSettings({ apiKey: match[1].trim() });
-  return { ok: true, message: 'Imported API key from yt-karaoke-translator into local settings.' };
 }

@@ -4,6 +4,18 @@ _Updated 2026-12-13_
 
 ## State
 
+- Version bumped to `2.6.0` (`2.6.0+260` on Android) across all surfaces and tagged `v2.6.0` for GitHub Releases; mirrored cleanly to `lyricstageusers` (`1.1.0` / `v1.1.0`, zero credentials, passing privacy guard).
+- **v2.6.0 Highlights (10-Step Studio Overhaul):**
+  - **External Owner Profile & Zero-Credential Repo:** Moved personal credentials out of `data/settings.json` into `~/.lyricstage-owner/profile.json` (`LYRICSTAGE_OWNER_PROFILE`), tucked self-hosted PHP DB behind an optional collapsible section for normal users, removed dead `yt-karaoke-translator`/`streamhub` references & personal LAN IP fixtures, and added `scripts/sync-to-users.mjs` for one-command syncing to `lyricstageusers`.
+  - **Desktop Media Keys, System Tray & Interactive Mini Lyrics:** Added Electron `Tray` with quick playback menu + global hardware media keys (`MediaPlayPause`, `MediaNextTrack`, `MediaPreviousTrack`), browser `navigator.mediaSession` OS flyout, playlist-aware Next/Prev navigation, modal Escape/hotkey leak fixes, and interactive Prev/Play/Next + progress bar inside the floating Mini Lyrics window.
+  - **Pro Audio Engine & Mobile Controls:** Added Web Audio Auto-Level Loudness Normalizer (`DynamicsCompressorNode`), Mid/Side Stereo Stage Width (`0..160%`), Smooth Track Transition Crossfade (`Off/2s/4s/6s`), persisted DSP presets, Live Pitch Practice Score (stability %, streak, vocal range), plus Mobile quick speed chips & precision lyric offset nudger (`-500ms..+500ms`).
+  - **Interactive Karaoke Stage (PC + Android):** Song Section Jump & One-Click/Long-Press Chorus Loop bar, inline in-song lyric search, lyric line bookmarks/pinning + one-click Copy, and Mobile Fullscreen Cinema Lyrics mode.
+  - **Smart Library Filters, Listening Stats & Library Health:** Added `Synced` & `No Lyrics` smart filters, Mood dropdown filter, Playlist `Play All`, `GET /api/library/health` + `POST /api/library/batch-fetch-lyrics`, `StatsModal` (PC) & Stats Sheet (Android) with top tracks/artists, mood charts, duplicate detector, and one-click Edit metadata cleaner.
+  - **Command Palette v2, Batch Links & Multi-MP3 Drop:** Full keyboard `↑↓`/Enter navigation + all studio actions in `Ctrl+K`, Batch Links import tab, multi-MP3 drag-drop album import, and Mobile clipboard paste buttons.
+  - **QR Codes, Poster Pro, Multi-Take Recorder & Extension v2:** Zero-dependency ISO-18004 QR SVG generator (`qr-svg.js`) in Party TV Cast & Phone Pairing, TV stage live progress bar + Prev button, Poster Studio 3 themes + Copy PNG to Clipboard + Use Pinned Lines, Multi-Take history in Record Studio, and Browser Extension live Now-Playing remote + `Alt+Shift+L` hotkey.
+
+## Previous State (v2.5.1)
+
 - Version bumped to `2.5.1` (`2.5.1+251` on Android) across all surfaces and tagged `v2.5.1` for GitHub Releases (Setup EXE, Portable EXE, Extension ZIP + CRX3, Android APK). Includes the media-session/installer review pass (`4984fb3`), Milestones 1–4 (`7b44b20`, `4f10719`, `e7accf4`, `84e6bbe`), and IDM-style direct Browser Extension Setup (`scripts/pack-extension-crx.mjs`, `desktop/install-extension.ps1`, `desktop/installer.nsh`, `SettingsModal.jsx`).
 - `npm test`: 37/37 pass (including real end-to-end 9:16 MP4 FFmpeg smoke render). `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
 

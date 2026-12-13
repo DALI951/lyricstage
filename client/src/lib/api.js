@@ -41,8 +41,6 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ apiKey, model }),
     }),
-  importExtensionKey: () =>
-    requestJson('/api/settings/import-extension-key', { method: 'POST' }),
   getExtensionStatus: () => requestJson('/api/extension/status'),
   installBrowserExtension: (openBrowser = true) =>
     requestJson('/api/extension/install', {
@@ -86,8 +84,14 @@ export const api = {
   deletePlaylist: (id) =>
     requestJson(`/api/playlists/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
-  // Backup / Restore
+  // Backup / Restore & Library Health
   backupUrl: () => '/api/library/backup',
+  getLibraryHealth: () => requestJson('/api/library/health'),
+  batchFetchMissingLyrics: (limit = 15) =>
+    requestJson('/api/library/batch-fetch-lyrics', {
+      method: 'POST',
+      body: JSON.stringify({ limit }),
+    }),
   restoreBackup: (payload) =>
     requestJson('/api/library/restore', {
       method: 'POST',

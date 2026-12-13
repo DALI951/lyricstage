@@ -1,4 +1,4 @@
-// Client-side 60fps karaoke word scheduling engine (building on yt-karaoke-translator)
+// Client-side 60fps karaoke word scheduling engine
 
 const DIACRITICS_RE = /[\u064B-\u065F\u0670\u06D6-\u06ED\u0300-\u036F]/g;
 const PUNCT_ONLY_RE = /^[\p{P}\p{S}\uFE0E\uFE0F\u200D]+$/u;

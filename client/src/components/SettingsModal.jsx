@@ -22,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { qrToSvgDataUri } from '../lib/qr-svg.js';
 
 export default function SettingsModal({ open, settings, updateInfo, onClose, onSaved, onLibraryRestored, onUpdateChecked, onOpenLogin }) {
   const [apiKeyInput, setApiKeyInput] = useState('');
@@ -36,8 +37,8 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [reducedMotion, setReducedMotion] = useState(Boolean(settings?.reducedMotion));
 
   const [testing, setTesting] = useState(false);
-  const [importing, setImporting] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [showSelfHostedDb, setShowSelfHostedDb] = useState(false);
   const [checkingUpd, setCheckingUpd] = useState(false);
   const [installingUpd, setInstallingUpd] = useState(false);
   const [netInfo, setNetInfo] = useState(null);
@@ -99,6 +100,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setAcctEmail(settings.accountEmail || '');
       setAcctPassword('');
       setAcctGoogleClientSecret('');
+      setShowSelfHostedDb(Boolean(settings.ownerProfileActive || settings.cloudDbEnabled || settings.hasCloudDbToken));
       setStatus(null);
       api.getAuthStatus(true).then((ast) => {
         if (ast?.ok) {
@@ -194,20 +196,6 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     } finally {
       setSaving(false);
       setTesting(false);
-    }
-  };
-
-  const handleImportExtKey = async () => {
-    setImporting(true);
-    setStatus(null);
-    try {
-      const res = await api.importExtensionKey();
-      if (res.settings) onSaved(res.settings);
-      setStatus({ ok: true, message: res.message });
-    } catch (err) {
-      setStatus({ ok: false, message: err.message });
-    } finally {
-      setImporting(false);
     }
   };
 
@@ -602,6 +590,16 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
         </div>
 
         <div className="modal-body">
+          {settings?.ownerProfileActive && (
+            <div className="alert-banner alert-good" style={{ marginBottom: 12 }}>
+              <CheckCircle2 size={15} />
+              <span>
+                <strong>Personal Owner Profile Active</strong> — credentials are loaded safely from outside the project folder.
+              </span>
+            </div>
+          )}
+
+          {showSelfHostedDb && (
           <div className="settings-section">
             <div className="label-row">
               <label className="field-label">
@@ -679,6 +677,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
               )}
             </div>
           </div>
+          )}
 
           <div className="settings-section">
             <div className="label-row">
@@ -718,15 +717,6 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
             </div>
 
             <div className="key-actions-row">
-              <button
-                type="button"
-                className="btn-ghost btn-xs"
-                onClick={handleImportExtKey}
-                disabled={importing}
-              >
-                {importing ? <Loader2 size={13} className="spin" /> : <Download size={13} />}
-                Import from yt-karaoke-translator
-              </button>
               {settings?.apiKeySource === 'saved' && (
                 <button type="button" className="btn-ghost btn-xs" onClick={handleClearKey}>
                   Clear saved key
@@ -994,12 +984,27 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
             </div>
           </div>
 
-          {/* Primary Cloud Database & MP3 Storage (MySQL + Media API) */}
+          {/* Optional Self-Hosted Cloud Database & MP3 Storage (automatically expanded when Owner Profile is active) */}
+          {!showSelfHostedDb ? (
+            <div className="settings-mini-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <span className="studio-hint" style={{ margin: 0 }}>
+                <Database size={12} style={{ marginRight: 6, verticalAlign: '-2px' }} />
+                Using your own self-hosted PHP + MySQL media server?
+              </span>
+              <button
+                type="button"
+                className="btn-ghost btn-xs"
+                onClick={() => setShowSelfHostedDb(true)}
+              >
+                Configure Self-Hosted DB
+              </button>
+            </div>
+          ) : (
           <div className="settings-mini-box">
             <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Database size={12} />
-                Primary Cloud Database &amp; MP3 Storage (Songs + Lyrics + MP3s)
+                Self-Hosted Cloud Database &amp; MP3 Storage (Optional)
               </span>
               {settings?.cloudDbEnabled && settings?.hasCloudDbToken && (
                 <span className="key-badge">Connected</span>
@@ -1065,6 +1070,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
               )}
             </div>
           </div>
+          )}
 
           {/* Backup Plan: Google Drive Folder / Apps Script Web App */}
           <div className="settings-mini-box">
@@ -1218,6 +1224,20 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 </button>
               )}
             </div>
+            {pairing?.deepLink && (
+              <div className="pair-qr-row">
+                <img
+                  src={qrToSvgDataUri(pairing.deepLink)}
+                  alt="Scan with phone to pair"
+                  width={96}
+                  height={96}
+                  className="pair-qr-img"
+                />
+                <div className="studio-hint" style={{ margin: 0 }}>
+                  <strong>Quick Scan:</strong> Scan this QR code with your Android camera (or paste the pair link) — enters your PC Wi-Fi IP and 6-digit code automatically!
+                </div>
+              </div>
+            )}
             <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px solid rgba(255,255,255,0.08)' }}>
               <div className="studio-hint" style={{ margin: '0 0 6px' }}>
                 <Lock size={11} style={{ marginRight: 5, verticalAlign: '-1px' }} />

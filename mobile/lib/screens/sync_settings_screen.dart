@@ -534,7 +534,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                       controller: _lanUrlCtrl,
                       decoration: const InputDecoration(
                         labelText: 'PC Wi-Fi URL',
-                        hintText: '10.235.107.40:4785 or 192.168.1.50:4785',
+                        hintText: '192.168.1.50:4785 or 10.0.0.25:4785',
                       ),
                     ),
                     const SizedBox(height: 8),
