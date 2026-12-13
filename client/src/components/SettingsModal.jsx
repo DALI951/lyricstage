@@ -581,8 +581,8 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       <div className="modal-card modal-wide" onClick={(e) => e.stopPropagation()} role="dialog" aria-modal="true">
         <div className="modal-head">
           <div>
-            <h2>Settings · LyricStage v2.4</h2>
-            <p className="modal-sub">BYOK Gemini engine, Cloud DB MP3 storage, Google Drive backup, Music folder &amp; updates</p>
+            <h2>Settings · LyricStage{updInfo?.currentVersion ? ` v${updInfo.currentVersion}` : ''}</h2>
+            <p className="modal-sub">BYOK Gemini engine, cloud backup &amp; sync, Music folder, phone pairing &amp; updates</p>
           </div>
           <button type="button" className="icon-btn" onClick={onClose}>
             <X size={18} />

@@ -4,7 +4,7 @@ _Updated 2026-12-13_
 
 ## State
 
-- Version bumped to `2.6.0` (`2.6.0+260` on Android) across all surfaces and tagged `v2.6.0` for GitHub Releases; mirrored cleanly to `lyricstageusers` (`1.1.0` / `v1.1.0`, zero credentials, passing privacy guard).
+- Version bumped to `2.6.1` (`2.6.1+261` on Android) across all surfaces and tagged `v2.6.1` for GitHub Releases; mirrored cleanly to `lyricstageusers` (`1.1.1` / `v1.1.1`, zero credentials, passing privacy guard).
 - **v2.6.0 Highlights (10-Step Studio Overhaul):**
   - **External Owner Profile & Zero-Credential Repo:** Moved personal credentials out of `data/settings.json` into `~/.lyricstage-owner/profile.json` (`LYRICSTAGE_OWNER_PROFILE`), tucked self-hosted PHP DB behind an optional collapsible section for normal users, removed dead `yt-karaoke-translator`/`streamhub` references & personal LAN IP fixtures, and added `scripts/sync-to-users.mjs` for one-command syncing to `lyricstageusers`.
   - **Desktop Media Keys, System Tray & Interactive Mini Lyrics:** Added Electron `Tray` with quick playback menu + global hardware media keys (`MediaPlayPause`, `MediaNextTrack`, `MediaPreviousTrack`), browser `navigator.mediaSession` OS flyout, playlist-aware Next/Prev navigation, modal Escape/hotkey leak fixes, and interactive Prev/Play/Next + progress bar inside the floating Mini Lyrics window.
