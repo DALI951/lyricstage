@@ -148,23 +148,37 @@ class _HomeScreenState extends State<HomeScreen> {
       return;
     }
     if (song.cues.isEmpty) return;
-    if (key.startsWith('lang:')) {
-      widget.player.setTracks(primary: key);
-      return;
-    }
     if (!widget.sync.hasApiKey) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Pair with PC or add Gemini API key in Sync tab first.')),
       );
       return;
     }
+    final String mode;
+    final String targetLang;
+    final String label = SyncManager.labelForTrackKey(key);
+    if (key == 'phonetic') {
+      mode = 'phonetic';
+      targetLang = 'en';
+    } else if (key == 'english') {
+      mode = 'english';
+      targetLang = 'en';
+    } else if (key.startsWith('lang:')) {
+      mode = 'translate';
+      targetLang = label;
+    } else {
+      mode = 'english';
+      targetLang = 'en';
+    }
+
     setState(() => _busyTransform = true);
     try {
       final map = await GeminiClient.transformTrack(
         apiKey: widget.sync.geminiApiKey,
         model: widget.sync.geminiModel,
         cues: song.cues,
-        mode: key == 'phonetic' ? 'phonetic' : 'english',
+        mode: mode,
+        targetLang: targetLang,
       );
       if (map.isNotEmpty) {
         final normalized =
@@ -179,9 +193,7 @@ class _HomeScreenState extends State<HomeScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
-              content: Text(
-                '${key == 'phonetic' ? 'Sounds Like' : 'English'} saved & syncing to GitHub!',
-              ),
+              content: Text('$label saved & syncing!'),
             ),
           );
         }
@@ -195,6 +207,124 @@ class _HomeScreenState extends State<HomeScreen> {
     } finally {
       if (mounted) setState(() => _busyTransform = false);
     }
+  }
+
+  void _showLanguageSheet(SongRecord song) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A0D20),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final currentKey = widget.player.primaryTrack;
+        final currentDefault = widget.sync.defaultDisplayTrack;
+        final options = <({String key, String label, String sub})>[
+          (key: 'original', label: 'Original Lyrics', sub: 'As written / sung'),
+          (key: 'english', label: 'English', sub: 'Natural translation'),
+          (key: 'phonetic', label: 'Sounds Like', sub: 'English phonetic pronunciation'),
+          for (final l in SyncManager.supportedLanguages)
+            if (l.code != 'en')
+              (key: 'lang:${l.code}', label: l.name, sub: l.nativeName),
+        ];
+
+        return SafeArea(
+          child: DraggableScrollableSheet(
+            expand: false,
+            initialChildSize: 0.65,
+            maxChildSize: 0.9,
+            builder: (_, scrollCtrl) => Column(
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 8),
+                  child: Row(
+                    children: [
+                      const Icon(Icons.translate_rounded, size: 20),
+                      const SizedBox(width: 8),
+                      const Expanded(
+                        child: Text(
+                          'Song Display Language',
+                          style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          await widget.sync.saveLanguagePrefs(defaultTrack: currentKey);
+                          if (ctx.mounted) Navigator.pop(ctx);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  'Default language set to ${SyncManager.labelForTrackKey(currentKey)}.',
+                                ),
+                              ),
+                            );
+                          }
+                        },
+                        child: Text(
+                          currentDefault == currentKey
+                              ? 'Default ✓'
+                              : 'Set Default',
+                          style: const TextStyle(fontSize: 12.5),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Divider(height: 1, color: Color(0x1FFFFFFF)),
+                Expanded(
+                  child: ListView.builder(
+                    controller: scrollCtrl,
+                    itemCount: options.length,
+                    itemBuilder: (_, i) {
+                      final opt = options[i];
+                      final isSelected = currentKey == opt.key;
+                      final isCached = opt.key == 'original' ||
+                          LibraryRepository.isTrackCached(
+                              song.cues, song.tracks[opt.key]);
+                      final isDef = currentDefault == opt.key;
+                      return ListTile(
+                        dense: true,
+                        title: Text(
+                          '${opt.label}${isCached && opt.key != 'original' ? ' ✓' : ''}',
+                          style: TextStyle(
+                            fontWeight: isSelected ? FontWeight.w800 : FontWeight.w500,
+                          ),
+                        ),
+                        subtitle: Text(
+                          isDef ? '${opt.sub} · Default for all songs' : opt.sub,
+                          style: const TextStyle(fontSize: 11.5, color: Color(0x99FFE0F0)),
+                        ),
+                        trailing: isSelected
+                            ? const Icon(Icons.check_circle, color: Color(0xFFFF72D2), size: 19)
+                            : IconButton(
+                                icon: Icon(
+                                  isDef ? Icons.star_rounded : Icons.star_border_rounded,
+                                  size: 18,
+                                  color: isDef ? const Color(0xFFFFB74D) : Colors.white38,
+                                ),
+                                tooltip: 'Set as default display language',
+                                onPressed: () async {
+                                  await widget.sync.saveLanguagePrefs(defaultTrack: opt.key);
+                                  if (ctx.mounted) Navigator.pop(ctx);
+                                  await _selectTrack(song, opt.key);
+                                },
+                              ),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          _selectTrack(song, opt.key);
+                        },
+                      );
+                    },
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   Future<void> _attachLocalAudio(SongRecord song) async {
@@ -250,6 +380,7 @@ class _HomeScreenState extends State<HomeScreen> {
         apiKey: widget.sync.geminiApiKey,
         model: widget.sync.geminiModel,
         fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+        fetchFromPc: widget.sync.tryDownloadAudioFromPcLan,
         onProgress: (m) => mounted ? setState(() => _ytDownloadMsg = m) : null,
       );
       if (mounted) {
@@ -288,6 +419,8 @@ class _HomeScreenState extends State<HomeScreen> {
         song,
         widget.repo,
         fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+        fetchFromPc: widget.sync.tryDownloadAudioFromPcLan,
+        onProgress: (m) => mounted ? setState(() => _ytDownloadMsg = m) : null,
       );
       if (mounted) {
         if (f != null) {
@@ -1203,7 +1336,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       ('english', 'English'),
                       ('phonetic', 'Sounds Like'),
                       for (final k in song.tracks.keys)
-                        if (k.startsWith('lang:')) (k, k.substring(5).toUpperCase()),
+                        if (k.startsWith('lang:')) (k, SyncManager.labelForTrackKey(k)),
                     ])
                       Padding(
                         padding: const EdgeInsets.only(right: 6),
@@ -1223,6 +1356,15 @@ class _HomeScreenState extends State<HomeScreen> {
                           visualDensity: VisualDensity.compact,
                         ),
                       ),
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: ActionChip(
+                        avatar: const Icon(Icons.translate_rounded, size: 14),
+                        label: const Text('More Languages', style: TextStyle(fontSize: 11.5)),
+                        visualDensity: VisualDensity.compact,
+                        onPressed: _busyTransform ? null : () => _showLanguageSheet(song),
+                      ),
+                    ),
                     if (_busyTransform)
                       const Padding(
                         padding: EdgeInsets.only(left: 6),

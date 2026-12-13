@@ -86,6 +86,18 @@ const FALLBACK_MOOD = {
 
 export default function App() {
   const [settings, setSettings] = useState(null);
+  const settingsRef = useRef(null);
+  useEffect(() => {
+    settingsRef.current = settings;
+  }, [settings]);
+
+  const resolvePreferredTrack = useCallback((song, st = settingsRef.current) => {
+    const raw = st?.defaultLyricTrack || 'original';
+    const pref =
+      raw === 'custom' ? `lang:${st?.customLang || 'ar'}` : raw;
+    if (!song || pref === 'original') return 'original';
+    return isTrackCached(song, pref) ? pref : 'original';
+  }, []);
   const [moodPresets, setMoodPresets] = useState([]);
   const [songs, setSongs] = useState([]);
   const [activeSong, setActiveSong] = useState(null); // currently viewed song on stage
@@ -200,7 +212,7 @@ export default function App() {
     const { song } = await api.getSong(id);
     setActiveSong(song);
     if (resetTrack) {
-      setPrimaryTrack('original');
+      setPrimaryTrack(resolvePreferredTrack(song));
       setSecondaryTrack('none');
     }
     try {
@@ -293,7 +305,7 @@ export default function App() {
       setPlayingSong(song);
       setDurationSec(song.durationSec || 0);
       if (resetTrack) {
-        setPrimaryTrack('original');
+        setPrimaryTrack(resolvePreferredTrack(song));
         setSecondaryTrack('none');
       }
       try {
@@ -344,6 +356,7 @@ export default function App() {
           setActiveSong(song);
           setPlayingSong(song);
           setDurationSec(song.durationSec || 0);
+          setPrimaryTrack(resolvePreferredTrack(song, st));
         }
       } catch (err) {
         showToast(err.message || 'Could not connect to local server.', 'error', 6000);
@@ -391,7 +404,7 @@ export default function App() {
           if (data.focus) {
             setActiveSong(data.song);
             if (data.preferStageMode) setViewMode('stage');
-            setPrimaryTrack('original');
+            setPrimaryTrack(resolvePreferredTrack(data.song));
             setSecondaryTrack('none');
             // Respect continuous playback: only cue into dock if nothing is currently playing!
             if (!isPlayingRef.current) {
@@ -1253,7 +1266,7 @@ export default function App() {
       setLoopB(null);
       playRecordedRef.current = null;
     }
-    setPrimaryTrack('original');
+    setPrimaryTrack(resolvePreferredTrack(song));
     setSecondaryTrack('none');
     if (opts.preferStageMode) setViewMode('stage');
     else if (opts.preferSubtitleMode) setViewMode('subtitle');
@@ -1288,6 +1301,23 @@ export default function App() {
     }
     if (opts.autoPhonetic) {
       await ensureTrack('phonetic', { targetSong: latest, setAs: 'primary' });
+    }
+    const st = settingsRef.current;
+    if (st?.autoTranslateOnImport && st?.hasApiKey && (latest.cues?.length || 0) > 0) {
+      const lang = String(st.autoTranslateLang || 'en').trim();
+      const autoKey =
+        lang === 'en' || lang === 'english'
+          ? 'english'
+          : lang === 'phonetic'
+            ? 'phonetic'
+            : lang.startsWith('lang:')
+              ? lang
+              : `lang:${lang}`;
+      if (!isTrackCached(latest, autoKey)) {
+        await ensureTrack(autoKey, { targetSong: latest, setAs: 'primary' });
+      } else if (resolvePreferredTrack(latest, st) !== 'original') {
+        setPrimaryTrack(resolvePreferredTrack(latest, st));
+      }
     }
   };
 
@@ -1926,16 +1956,53 @@ export default function App() {
                       ))}
 
                       <div className="pop-divider" />
-                      <div className="pop-section-label">Primary Extra Language</div>
+                      <div className="pop-section-label">Display Song In Language</div>
+                      <div style={{ maxHeight: 190, overflowY: 'auto' }}>
+                        {(settings?.languages || [])
+                          .filter((l) => l.code !== 'en')
+                          .map((l) => {
+                            const k = `lang:${l.code}`;
+                            const cached = isTrackCached(activeSong, k);
+                            return (
+                              <button
+                                key={k}
+                                type="button"
+                                className={`pop-action-item ${primaryTrack === k ? 'is-selected' : ''}`}
+                                onClick={() => {
+                                  setSubMenuOpen(false);
+                                  ensureTrack(k, { setAs: 'primary' });
+                                }}
+                              >
+                                <span>
+                                  {l.name} ({l.nativeName}){cached ? ' · ✓' : ''}
+                                </span>
+                                {primaryTrack === k && <span className="check-dot" />}
+                              </button>
+                            );
+                          })}
+                      </div>
+
+                      <div className="pop-divider" />
                       <button
                         type="button"
-                        className={`pop-action-item ${primaryTrack === `lang:${customLangCode}` ? 'is-selected' : ''}`}
-                        onClick={() => {
+                        className="pop-action-item"
+                        onClick={async () => {
                           setSubMenuOpen(false);
-                          ensureTrack(`lang:${customLangCode}`, { setAs: 'primary' });
+                          try {
+                            const updated = await api.saveSettings({ defaultLyricTrack: primaryTrack });
+                            setSettings(updated);
+                            showToast(`Default display language set to ${trackLabel(primaryTrack)}`, 'good');
+                          } catch (err) {
+                            showToast(err.message || 'Could not save default language.', 'error');
+                          }
                         }}
                       >
-                        <span>Switch main line to {customLangObj.name}</span>
+                        <Globe size={13} />
+                        <span>
+                          {settings?.defaultLyricTrack === primaryTrack
+                            ? `Default language: ${trackLabel(primaryTrack)} ✓`
+                            : `Always open songs in ${trackLabel(primaryTrack)}`}
+                        </span>
                       </button>
 
                       {primaryTrack !== 'original' && (
@@ -2261,7 +2328,12 @@ export default function App() {
         settings={settings}
         updateInfo={updateInfo}
         onClose={() => setSettingsOpen(false)}
-        onSaved={(updated) => setSettings(updated)}
+        onSaved={(updated) => {
+          setSettings(updated);
+          if (activeSong) {
+            setPrimaryTrack(resolvePreferredTrack(activeSong, updated));
+          }
+        }}
         onUpdateChecked={(info) => setUpdateInfo(info)}
         onOpenLogin={() => {
           setSettingsOpen(false);

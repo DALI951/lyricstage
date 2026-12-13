@@ -60,7 +60,78 @@ class SyncManager extends ChangeNotifier {
   String pcLanUrl = '';
   String geminiModel = 'gemini-3.5-flash-lite';
   String customLang = 'ar';
+  String defaultDisplayTrack = 'original'; // 'original' | 'english' | 'phonetic' | 'lang:<code>'
+  bool autoTranslateOnImport = false; // optional: off by default
+  String autoTranslateLang = 'en'; // 'en' | 'phonetic' | language code (e.g. 'ar', 'fr', 'es')
   String cloudRepo = '';
+
+  static const List<({String code, String name, String nativeName})> supportedLanguages = [
+    (code: 'en', name: 'English', nativeName: 'English'),
+    (code: 'ar', name: 'Arabic', nativeName: 'العربية'),
+    (code: 'fr', name: 'French', nativeName: 'Français'),
+    (code: 'es', name: 'Spanish', nativeName: 'Español'),
+    (code: 'de', name: 'German', nativeName: 'Deutsch'),
+    (code: 'ja', name: 'Japanese', nativeName: '日本語'),
+    (code: 'ko', name: 'Korean', nativeName: '한국어'),
+    (code: 'pt', name: 'Portuguese', nativeName: 'Português'),
+    (code: 'it', name: 'Italian', nativeName: 'Italiano'),
+    (code: 'tr', name: 'Turkish', nativeName: 'Türkçe'),
+    (code: 'ru', name: 'Russian', nativeName: 'Русский'),
+    (code: 'hi', name: 'Hindi', nativeName: 'हिन्दी'),
+    (code: 'zh-Hans', name: 'Chinese (Simplified)', nativeName: '简体中文'),
+  ];
+
+  static ({String trackKey, String mode, String targetLang, String label})
+      resolveAutoTranslateSpec(String langCode) {
+    final clean = langCode.trim();
+    final lower = clean.toLowerCase();
+    if (lower.isEmpty || lower == 'en' || lower == 'english') {
+      return (
+        trackKey: 'english',
+        mode: 'english',
+        targetLang: 'en',
+        label: 'English',
+      );
+    }
+    if (lower == 'phonetic') {
+      return (
+        trackKey: 'phonetic',
+        mode: 'phonetic',
+        targetLang: 'en',
+        label: 'Sounds Like',
+      );
+    }
+    final code = clean.startsWith('lang:') ? clean.substring(5) : clean;
+    final found = supportedLanguages.where((l) => l.code.toLowerCase() == code.toLowerCase());
+    final name = found.isNotEmpty ? found.first.name : code.toUpperCase();
+    return (
+      trackKey: 'lang:$code',
+      mode: 'translate',
+      targetLang: name,
+      label: name,
+    );
+  }
+
+  static String labelForTrackKey(String key) {
+    if (key == 'original') return 'Original';
+    if (key == 'english') return 'English';
+    if (key == 'phonetic') return 'Sounds Like';
+    if (key.startsWith('lang:')) {
+      final code = key.substring(5);
+      final found = supportedLanguages.where((l) => l.code.toLowerCase() == code.toLowerCase());
+      if (found.isNotEmpty) return found.first.name;
+      return code.toUpperCase();
+    }
+    return key;
+  }
+
+  String resolvePreferredTrackForSong(SongRecord song) {
+    final pref = defaultDisplayTrack;
+    if (pref.isEmpty || pref == 'original') return 'original';
+    return LibraryRepository.isTrackCached(song.cues, song.tracks[pref])
+        ? pref
+        : 'original';
+  }
   String cloudBranch = 'main';
   bool cloudEnabled = false;
 
@@ -120,6 +191,9 @@ class SyncManager extends ChangeNotifier {
     geminiModel =
         prefs.getString('ls_gemini_model') ?? 'gemini-3.5-flash-lite';
     customLang = prefs.getString('ls_custom_lang') ?? 'ar';
+    defaultDisplayTrack = prefs.getString('ls_default_display_track') ?? 'original';
+    autoTranslateOnImport = prefs.getBool('ls_auto_translate_on_import') ?? false;
+    autoTranslateLang = prefs.getString('ls_auto_translate_lang') ?? 'en';
     cloudRepo = prefs.getString('ls_cloud_repo') ?? '';
     cloudBranch = prefs.getString('ls_cloud_branch') ?? 'main';
     cloudEnabled = prefs.getBool('ls_cloud_enabled') ?? false;
@@ -211,6 +285,27 @@ class SyncManager extends ChangeNotifier {
     onboardingDone = true;
     final prefs = await SharedPreferences.getInstance();
     await prefs.setBool('ls_onboarding_done', true);
+    notifyListeners();
+  }
+
+  Future<void> saveLanguagePrefs({
+    String? defaultTrack,
+    bool? autoTranslate,
+    String? targetLang,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (defaultTrack != null && defaultTrack.isNotEmpty) {
+      defaultDisplayTrack = defaultTrack;
+      await prefs.setString('ls_default_display_track', defaultDisplayTrack);
+    }
+    if (autoTranslate != null) {
+      autoTranslateOnImport = autoTranslate;
+      await prefs.setBool('ls_auto_translate_on_import', autoTranslateOnImport);
+    }
+    if (targetLang != null && targetLang.isNotEmpty) {
+      autoTranslateLang = targetLang;
+      await prefs.setString('ls_auto_translate_lang', autoTranslateLang);
+    }
     notifyListeners();
   }
 
@@ -935,14 +1030,16 @@ class SyncManager extends ChangeNotifier {
             s,
             repo,
             fetchFromCloud: tryDownloadAudioFromCloudOrDrive,
+            fetchFromPc: tryDownloadAudioFromPcLan,
           ).catchError((_) => null);
         } else if (s.isYouTube && !repo.hasLocalAudio(s)) {
-          // Auto-download YouTube audio (checks Cloud DB -> Drive -> direct YouTube!)
+          // Auto-download YouTube audio (checks Cloud DB -> on-device yt-dlp -> PC -> direct YouTube!)
           await MediaImporter.downloadAudioForExistingYouTubeSong(
             song: s,
             repo: repo,
             autoTreatIfNoLyrics: false,
             fetchFromCloud: tryDownloadAudioFromCloudOrDrive,
+            fetchFromPc: tryDownloadAudioFromPcLan,
           ).catchError((_) => (song: s, musicPath: ''));
         }
       }
@@ -1225,6 +1322,60 @@ class SyncManager extends ChangeNotifier {
         }
       } catch (_) {}
     }
+    return null;
+  }
+
+  /// On-demand fallback via paired LyricStage PC on LAN (`POST /api/sync/fetch-audio`).
+  /// If the phone's direct download is blocked, the paired PC downloads via its own
+  /// yt-dlp / Suno extractor and streams the verified audio file straight back.
+  Future<File?> tryDownloadAudioFromPcLan(SongRecord song) async {
+    if (!isPcPaired || _pcSyncToken.isEmpty) return null;
+    final base = pcLanUrl.trim();
+    if (base.isEmpty) return null;
+    try {
+      final uri = Uri.parse('${normalizeBaseUrl(base)}/api/sync/fetch-audio');
+      final res = await http
+          .post(
+            uri,
+            headers: {
+              'Authorization': 'Bearer $_pcSyncToken',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'songId': song.id,
+              'source': song.source,
+              'youtubeId': song.youtubeId,
+              'url': song.sourceUrl,
+            }),
+          )
+          .timeout(const Duration(seconds: 75));
+      if (res.statusCode == 200 &&
+          res.bodyBytes.length >= 4096 &&
+          isValidAudioBytes(res.bodyBytes)) {
+        final hdrExt =
+            (res.headers['x-lyricstage-ext'] ?? '').trim().toLowerCase();
+        final ct = (res.headers['content-type'] ?? '').toLowerCase();
+        final ext = (hdrExt.startsWith('.') && hdrExt.length >= 3)
+            ? hdrExt
+            : (ct.contains('mp4') || ct.contains('m4a') ? '.m4a' : '.mp3');
+        final mime = LibraryRepository.mimeTypeForExt(ext);
+        final saved = await repo.saveLocalAudioBytes(
+          song.id,
+          res.bodyBytes,
+          ext: ext,
+          mime: mime,
+          audioSource: 'pc-lan',
+        );
+        if (saved != null) {
+          final f = repo.getAudioFile(saved);
+          if (f != null) {
+            await MediaImporter.exportSongAudioToMusicFolder(saved, f,
+                extOverride: ext, mimeOverride: mime);
+          }
+          return f;
+        }
+      }
+    } catch (_) {}
     return null;
   }
 

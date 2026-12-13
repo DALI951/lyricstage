@@ -1378,6 +1378,67 @@ app.post('/api/songs/import/suno/preview', async (req, res) => {
 });
 
 // ---------------------------------------------------------------------------
+// Optional auto-translate helper: ONLY runs when enabled in settings (or explicit override)
+// and an API key is configured. Never forces translation when disabled.
+export function resolveAutoTranslateSpec(langCode) {
+  const clean = String(langCode || 'en').trim();
+  const lower = clean.toLowerCase();
+  if (!lower || lower === 'en' || lower === 'english') {
+    return { trackKey: 'english', mode: 'english', targetLang: 'en' };
+  }
+  if (lower === 'phonetic') {
+    return { trackKey: 'phonetic', mode: 'phonetic', targetLang: 'en' };
+  }
+  const code = clean.startsWith('lang:') ? clean.slice(5) : clean;
+  return { trackKey: `lang:${code}`, mode: 'translate', targetLang: code };
+}
+
+async function maybeAutoTranslateSong(songId, { overrideEnabled, overrideLang } = {}) {
+  try {
+    const settings = readSettings();
+    const enabled =
+      overrideEnabled !== undefined ? Boolean(overrideEnabled) : Boolean(settings.autoTranslateOnImport);
+    if (!enabled) return null;
+
+    const apiKey = resolveApiKey();
+    if (!apiKey) return null;
+
+    const song = getSong(songId);
+    if (!song || !Array.isArray(song.cues) || song.cues.length === 0) return song;
+
+    const chosenLang = overrideLang || settings.autoTranslateLang || 'en';
+    const { trackKey, mode, targetLang } = resolveAutoTranslateSpec(chosenLang);
+
+    // Skip if already cached
+    const existingTrack = song.tracks?.[trackKey];
+    if (existingTrack && Object.keys(existingTrack).length >= Math.max(1, Math.floor(song.cues.length * 0.7))) {
+      return song;
+    }
+
+    const result = await transformLyrics({
+      apiKey,
+      model: settings.model,
+      cues: song.cues,
+      mode,
+      targetLang,
+    });
+    if (!result?.map || Object.keys(result.map).length === 0) return song;
+
+    const nextTracks = { ...(song.tracks || {}), [trackKey]: result.map };
+    const updated = updateSong(song.id, { tracks: nextTracks });
+    broadcastSse('library_changed', {
+      reason: 'auto_translated',
+      songId: song.id,
+      trackKey,
+      ts: Date.now(),
+    });
+    scheduleAutoCloudSync(notifyLibrarySynced);
+    return updated || song;
+  } catch {
+    return null;
+  }
+}
+
 // Unified Suno Auto-Download + Direct AI Treat Pipeline + Browser Extension API
 // ---------------------------------------------------------------------------
 
@@ -1582,6 +1643,8 @@ async function runSunoImportPipeline({
       }
       const treated = updateSong(song.id, patch);
       if (treated) song = treated;
+      const autoTr = await maybeAutoTranslateSong(song.id);
+      if (autoTr) song = autoTr;
       emit(
         'ready',
         `“${song.title}” synced (${Math.round((result.confidence || 0.9) * 100)}% match) — ready!`,
@@ -1591,6 +1654,8 @@ async function runSunoImportPipeline({
       scheduleAutoCloudSync(notifyLibrarySynced);
       return song;
     } catch (syncErr) {
+      const autoTr = await maybeAutoTranslateSong(song.id);
+      if (autoTr) song = autoTr;
       emit('ready', `“${song.title}” downloaded (AI sync skipped: ${syncErr?.message || 'error'}).`, {
         songId: song.id,
         song,
@@ -1606,6 +1671,9 @@ async function runSunoImportPipeline({
     } else {
       doTreat().catch(() => {});
     }
+  } else {
+    const autoTr = await maybeAutoTranslateSong(song.id);
+    if (autoTr) song = autoTr;
   }
 
   return { song, reused: Boolean(existing), audioDownloaded: hasSavedAudio, autoSyncing: shouldAutoTreat };
@@ -2025,6 +2093,14 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       if (mr?.musicMirror?.filePath) musicPath = mr.musicMirror.filePath;
     }
 
+    if (Array.isArray(song.cues) && song.cues.length > 0) {
+      const autoTr = await maybeAutoTranslateSong(song.id, {
+        overrideEnabled: req.body?.autoTranslate,
+        overrideLang: req.body?.autoTranslateLang,
+      });
+      if (autoTr) song = autoTr;
+    }
+
     res.json({
       song,
       reused: Boolean(existing),
@@ -2277,7 +2353,14 @@ app.post(
         if (mr?.song) finalSong = mr.song;
       }
 
-      res.json({ song: finalSong });
+      const autoTr = await maybeAutoTranslateSong(finalSong.id, {
+        overrideEnabled:
+          req.body?.autoTranslate !== undefined
+            ? req.body.autoTranslate === true || req.body.autoTranslate === 'true'
+            : undefined,
+        overrideLang: req.body?.autoTranslateLang,
+      });
+      res.json({ song: autoTr || finalSong });
     } catch (err) {
       res.status(400).json({ error: err?.message || 'Failed to save pasted song.' });
     }
@@ -2821,6 +2904,92 @@ app.post('/api/sync/songs/:id/cover', requireSyncAuth, upload.single('cover'), (
     res.json({ ok: true, fileName: saved.fileName, song: updated });
   } catch (err) {
     res.status(400).json({ error: err?.message || 'Cover upload failed.' });
+  }
+});
+
+// On-demand audio proxy for paired Android devices: if a song is already cached on PC
+// stream it immediately; otherwise download via PC's yt-dlp / Suno extractor and stream back.
+app.post('/api/sync/fetch-audio', requireSyncAuth, async (req, res) => {
+  let tmpDir = null;
+  try {
+    const body = req.body || {};
+    const songId = String(body.songId || '').trim();
+    const source = String(body.source || '').trim().toLowerCase();
+    const youtubeId = String(body.youtubeId || '').trim();
+    const rawUrl = String(body.url || '').trim();
+
+    // 1) Serve already-cached PC audio for this song (or matching externalId)
+    let existing = songId ? getSong(songId) : null;
+    if (!existing && source === 'youtube' && youtubeId) {
+      existing = findSongByExternalId('youtube', youtubeId);
+    } else if (!existing && source === 'suno' && rawUrl) {
+      const m = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.exec(rawUrl);
+      if (m) existing = findSongByExternalId('suno', m[0].toLowerCase());
+    }
+    if (existing?.audioFile) {
+      const fullPath = getMediaFilePath(existing.id, existing.audioFile);
+      if (fullPath && fs.existsSync(fullPath) && fs.statSync(fullPath).size >= 4096) {
+        const ext = path.extname(fullPath).toLowerCase() || '.mp3';
+        res.setHeader('X-LyricStage-Ext', ext);
+        res.setHeader('Content-Type', existing.audioMime || (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+        return res.sendFile(fullPath);
+      }
+    }
+
+    const targetDir = existing
+      ? ensureSongMediaDir(existing.id)
+      : (tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-fetch-audio-')));
+
+    let downloaded = null;
+    if (source === 'youtube' || youtubeId || isYouTubeUrl(rawUrl)) {
+      const vid = youtubeId || extractYouTubeId(rawUrl);
+      if (!vid) return res.status(400).json({ error: 'Missing valid YouTube video ID.' });
+      downloaded = await downloadYouTubeAudio(vid, targetDir, { preferMp3: true });
+      if (existing && downloaded?.fileName) {
+        updateSong(existing.id, {
+          audioFile: downloaded.fileName,
+          audioMime: downloaded.mimeType || 'audio/mpeg',
+          audioUrl: mediaUrl(existing.id, downloaded.fileName),
+          audioSource: 'yt-dlp',
+        });
+      }
+    } else if (source === 'suno' || isSunoUrl(rawUrl)) {
+      if (!isSunoUrl(rawUrl)) return res.status(400).json({ error: 'Missing valid Suno link.' });
+      const extracted = await fetchSunoSong(rawUrl);
+      const assets = await downloadSunoAssets(extracted, targetDir);
+      if (assets?.audio?.filePath) {
+        downloaded = assets.audio;
+        if (existing && downloaded.fileName) {
+          updateSong(existing.id, {
+            audioFile: downloaded.fileName,
+            audioMime: downloaded.mimeType || 'audio/mpeg',
+            audioUrl: mediaUrl(existing.id, downloaded.fileName),
+            audioSource: 'suno-cdn',
+            audioProtected: false,
+          });
+        }
+      }
+    } else {
+      return res.status(400).json({ error: 'Unsupported audio fetch source.' });
+    }
+
+    if (!downloaded?.filePath || !fs.existsSync(downloaded.filePath)) {
+      return res.status(404).json({ error: 'PC could not download audio for this track.' });
+    }
+
+    const ext = path.extname(downloaded.filePath).toLowerCase() || '.mp3';
+    res.setHeader('X-LyricStage-Ext', ext);
+    res.setHeader('Content-Type', downloaded.mimeType || (ext === '.m4a' ? 'audio/mp4' : 'audio/mpeg'));
+    res.sendFile(downloaded.filePath, () => {
+      if (tmpDir) {
+        try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+      }
+    });
+  } catch (err) {
+    if (tmpDir) {
+      try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    }
+    res.status(502).json({ error: err?.message || 'PC audio fetch failed.' });
   }
 });
 

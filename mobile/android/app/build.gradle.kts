@@ -30,6 +30,15 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+        ndk {
+            abiFilters.addAll(setOf("armeabi-v7a", "arm64-v8a", "x86", "x86_64"))
+        }
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
     }
 
     signingConfigs {
@@ -64,4 +73,10 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    // On-device yt-dlp engine (Python + latest extractors) so YouTube/Suno downloads
+    // work reliably on Android even when youtube_explode_dart hits HTTP 403 / bot checks.
+    implementation("io.github.junkfood02.youtubedl-android:library:0.18.1")
 }

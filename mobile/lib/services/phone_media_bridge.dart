@@ -155,6 +155,61 @@ class PhoneMediaBridge {
     return (len ?? 0).toInt();
   }
 
+  /// Downloads audio on-device via bundled `yt-dlp` (youtubedl-android).
+  /// Works standalone on Android for YouTube, Suno, and hundreds of sites even
+  /// when `youtube_explode_dart` is rejected with HTTP 403 / bot checks.
+  static Future<({File file, String ext, int sizeBytes})?> ytDlpDownloadAudio({
+    required String url,
+    required String outputDir,
+    String filePrefix = 'ytdlp_audio',
+    bool autoUpdateOnRetry = true,
+  }) async {
+    if (!Platform.isAndroid) return null;
+    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+      'ytDlpDownloadAudio',
+      {
+        'url': url,
+        'outputDir': outputDir,
+        'filePrefix': filePrefix,
+        'autoUpdateOnRetry': autoUpdateOnRetry,
+      },
+    );
+    if (res == null) return null;
+    final p = (res['path'] ?? '').toString();
+    if (p.isEmpty) return null;
+    final extRaw = (res['ext'] ?? '.m4a').toString().toLowerCase();
+    final ext = extRaw.startsWith('.') ? extRaw : '.$extRaw';
+    final sz = (res['sizeBytes'] is num) ? (res['sizeBytes'] as num).toInt() : 0;
+    return (file: File(p), ext: ext, sizeBytes: sz);
+  }
+
+  /// Updates the on-device `yt-dlp` binary directly from GitHub releases.
+  static Future<({String status, String version})> ytDlpUpdate({
+    bool nightly = false,
+  }) async {
+    if (!Platform.isAndroid) {
+      return (status: 'UNSUPPORTED', version: '');
+    }
+    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>(
+      'ytDlpUpdate',
+      {'nightly': nightly},
+    );
+    return (
+      status: (res?['status'] ?? 'DONE').toString(),
+      version: (res?['version'] ?? '').toString(),
+    );
+  }
+
+  static Future<String> ytDlpVersion() async {
+    if (!Platform.isAndroid) return '';
+    try {
+      final v = await _ch.invokeMethod<String>('ytDlpVersion');
+      return (v ?? '').trim();
+    } catch (_) {
+      return '';
+    }
+  }
+
   static Future<bool> canInstallPackages() async {
     if (!Platform.isAndroid) return false;
     final ok = await _ch.invokeMethod<bool>('canInstallPackages');

@@ -468,6 +468,19 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       const bkRes = await cms.syncWithDriveBackup({ mirrorToMusic: false });
       assert.equal(bkRes.ok, true);
       assert.equal(fs.existsSync(path.join(drvDir, 'lyricstage-sync.json')), true);
+
+      // Default display language & optional auto-translate settings persist cleanly
+      assert.equal(cfgMod.DEFAULT_SETTINGS.defaultLyricTrack, 'original');
+      assert.equal(cfgMod.DEFAULT_SETTINGS.autoTranslateOnImport, false);
+      assert.equal(cfgMod.DEFAULT_SETTINGS.autoTranslateLang, 'en');
+      const savedLang = cfgMod.writeSettings({
+        defaultLyricTrack: 'lang:fr',
+        autoTranslateOnImport: true,
+        autoTranslateLang: 'fr',
+      });
+      assert.equal(savedLang.defaultLyricTrack, 'lang:fr');
+      assert.equal(savedLang.autoTranslateOnImport, true);
+      assert.equal(savedLang.autoTranslateLang, 'fr');
     } finally {
       delete process.env.LYRICSTAGE_DATA_DIR;
       fs.rmSync(tmpDir, { recursive: true, force: true });

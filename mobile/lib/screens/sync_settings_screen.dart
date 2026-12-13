@@ -40,10 +40,15 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
   double _updProgress = 0;
   String _updLabel = '';
   String? _downloadedApkPath;
+  String _ytDlpVersion = '';
+  bool _updatingYtDlp = false;
 
   @override
   void initState() {
     super.initState();
+    PhoneMediaBridge.ytDlpVersion().then((v) {
+      if (mounted && v.isNotEmpty) setState(() => _ytDlpVersion = v);
+    });
     _lanUrlCtrl = TextEditingController(
       text: widget.sync.pcLanUrl.isNotEmpty ? widget.sync.pcLanUrl : '',
     );
@@ -1007,6 +1012,175 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                         ],
                       ),
                   ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.translate_rounded, size: 18),
+                      SizedBox(width: 8),
+                      Text(
+                        'Lyrics Language & Auto-Translate',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Choose what language songs open in by default, and optionally auto-translate every newly added song.',
+                    style: TextStyle(fontSize: 12, color: Color(0xAAFFE0F0)),
+                  ),
+                  const SizedBox(height: 12),
+                  DropdownButtonFormField<String>(
+                    initialValue: widget.sync.defaultDisplayTrack,
+                    decoration: const InputDecoration(
+                      labelText: 'Default Song Display Language',
+                      isDense: true,
+                    ),
+                    items: [
+                      const DropdownMenuItem(
+                        value: 'original',
+                        child: Text('Original Lyrics'),
+                      ),
+                      const DropdownMenuItem(
+                        value: 'english',
+                        child: Text('English'),
+                      ),
+                      const DropdownMenuItem(
+                        value: 'phonetic',
+                        child: Text('Sounds Like (Phonetic)'),
+                      ),
+                      for (final l in SyncManager.supportedLanguages)
+                        if (l.code != 'en')
+                          DropdownMenuItem(
+                            value: 'lang:${l.code}',
+                            child: Text('${l.name} (${l.nativeName})'),
+                          ),
+                    ],
+                    onChanged: (v) async {
+                      if (v == null) return;
+                      await widget.sync.saveLanguagePrefs(defaultTrack: v);
+                      _msg('Default display language: ${SyncManager.labelForTrackKey(v)}');
+                    },
+                  ),
+                  const SizedBox(height: 8),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: widget.sync.autoTranslateOnImport,
+                    onChanged: (v) async {
+                      await widget.sync.saveLanguagePrefs(autoTranslate: v);
+                      _msg(v
+                          ? 'Auto-translate enabled for newly added songs.'
+                          : 'Auto-translate disabled (songs stay in original language).');
+                    },
+                    title: const Text(
+                      'Auto-translate every added song (optional)',
+                      style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    ),
+                    subtitle: const Text(
+                      'Off by default. Uses your Gemini key once when adding a new song.',
+                      style: TextStyle(fontSize: 11.5),
+                    ),
+                  ),
+                  if (widget.sync.autoTranslateOnImport) ...[
+                    const SizedBox(height: 4),
+                    DropdownButtonFormField<String>(
+                      initialValue: widget.sync.autoTranslateLang,
+                      decoration: const InputDecoration(
+                        labelText: 'Auto-Translate Target Language',
+                        isDense: true,
+                      ),
+                      items: [
+                        const DropdownMenuItem(value: 'en', child: Text('English')),
+                        const DropdownMenuItem(
+                          value: 'phonetic',
+                          child: Text('Sounds Like (Phonetic)'),
+                        ),
+                        for (final l in SyncManager.supportedLanguages)
+                          if (l.code != 'en')
+                            DropdownMenuItem(
+                              value: l.code,
+                              child: Text('${l.name} (${l.nativeName})'),
+                            ),
+                      ],
+                      onChanged: (v) async {
+                        if (v == null) return;
+                        await widget.sync.saveLanguagePrefs(targetLang: v);
+                        _msg('Auto-translate target: ${SyncManager.resolveAutoTranslateSpec(v).label}');
+                      },
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            _card(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const Row(
+                    children: [
+                      Icon(Icons.download_for_offline_rounded, size: 18),
+                      SizedBox(width: 8),
+                      Text(
+                        'On-Device Downloader Engine (yt-dlp)',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _ytDlpVersion.isNotEmpty
+                                  ? 'yt-dlp $_ytDlpVersion'
+                                  : 'On-device yt-dlp ready',
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w700),
+                            ),
+                            const SizedBox(height: 2),
+                            const Text(
+                              'Powers standalone YouTube & Suno downloads. Update if YouTube changes extractors.',
+                              style: TextStyle(fontSize: 11.5, color: Color(0x99FFE0F0)),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      OutlinedButton(
+                        onPressed: _updatingYtDlp
+                            ? null
+                            : () async {
+                                setState(() => _updatingYtDlp = true);
+                                try {
+                                  final res = await PhoneMediaBridge.ytDlpUpdate(nightly: true);
+                                  if (mounted && res.version.isNotEmpty) {
+                                    setState(() => _ytDlpVersion = res.version);
+                                  }
+                                  _msg(
+                                    res.status == 'ALREADY_UP_TO_DATE'
+                                        ? 'yt-dlp is already up to date (${res.version}).'
+                                        : 'Updated yt-dlp (${res.version})!',
+                                  );
+                                } catch (e) {
+                                  _msg('yt-dlp update failed: $e', ok: false);
+                                } finally {
+                                  if (mounted) setState(() => _updatingYtDlp = false);
+                                }
+                              },
+                        child: Text(_updatingYtDlp ? 'Updating…' : 'Update'),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),

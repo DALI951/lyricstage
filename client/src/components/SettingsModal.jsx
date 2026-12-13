@@ -27,6 +27,9 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [apiKeyInput, setApiKeyInput] = useState('');
   const [model, setModel] = useState(settings?.model || 'gemini-3.5-flash-lite');
   const [customLang, setCustomLang] = useState(settings?.customLang || 'ar');
+  const [defaultLyricTrack, setDefaultLyricTrack] = useState(settings?.defaultLyricTrack || 'original');
+  const [autoTranslateOnImport, setAutoTranslateOnImport] = useState(Boolean(settings?.autoTranslateOnImport));
+  const [autoTranslateLang, setAutoTranslateLang] = useState(settings?.autoTranslateLang || 'en');
   const [subtitleBackdrop, setSubtitleBackdrop] = useState(settings?.subtitleBackdrop || 'subtle');
   const [fontScale, setFontScale] = useState(settings?.fontScale || 1.0);
   const [useCoverPalette, setUseCoverPalette] = useState(settings?.useCoverPalette !== false);
@@ -75,6 +78,9 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setApiKeyInput('');
       setModel(settings.model || 'gemini-3.5-flash-lite');
       setCustomLang(settings.customLang || 'ar');
+      setDefaultLyricTrack(settings.defaultLyricTrack || 'original');
+      setAutoTranslateOnImport(Boolean(settings.autoTranslateOnImport));
+      setAutoTranslateLang(settings.autoTranslateLang || 'en');
       setSubtitleBackdrop(settings.subtitleBackdrop || 'subtle');
       setFontScale(settings.fontScale || 1.0);
       setUseCoverPalette(settings.useCoverPalette !== false);
@@ -135,6 +141,9 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       const patch = {
         model,
         customLang,
+        defaultLyricTrack,
+        autoTranslateOnImport,
+        autoTranslateLang,
         subtitleBackdrop,
         fontScale,
         useCoverPalette,
@@ -732,6 +741,58 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 ))}
               </select>
             </div>
+          </div>
+
+          <div className="field-row-2">
+            <div>
+              <label className="field-label">Default Song Display Language</label>
+              <select
+                value={defaultLyricTrack}
+                onChange={(e) => setDefaultLyricTrack(e.target.value)}
+              >
+                <option value="original">Original Lyrics</option>
+                <option value="english">English</option>
+                <option value="phonetic">Sounds Like (Phonetic)</option>
+                {(settings?.languages || [])
+                  .filter((l) => l.code !== 'en')
+                  .map((l) => (
+                    <option key={l.code} value={`lang:${l.code}`}>
+                      {l.name} ({l.nativeName})
+                    </option>
+                  ))}
+              </select>
+            </div>
+            <div>
+              <label className="field-label">Auto-Translate Target Language</label>
+              <select
+                value={autoTranslateLang}
+                onChange={(e) => setAutoTranslateLang(e.target.value)}
+                disabled={!autoTranslateOnImport}
+              >
+                <option value="en">English</option>
+                <option value="phonetic">Sounds Like (Phonetic)</option>
+                {(settings?.languages || [])
+                  .filter((l) => l.code !== 'en')
+                  .map((l) => (
+                    <option key={l.code} value={l.code}>
+                      {l.name} ({l.nativeName})
+                    </option>
+                  ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="check-row" style={{ marginBottom: 10 }}>
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={autoTranslateOnImport}
+                onChange={(e) => setAutoTranslateOnImport(e.target.checked)}
+              />
+              <span>
+                Optional: automatically translate every newly added song into the selected language
+              </span>
+            </label>
           </div>
 
           <div className="field-row-2">

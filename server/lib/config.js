@@ -84,9 +84,11 @@ export const DEFAULT_SETTINGS = {
   autoMoodWithAi: true,
   autoPhoneticOnForeign: true,
   defaultViewMode: 'stage', // 'stage' | 'subtitle'
-  defaultLyricTrack: 'original', // 'original' | 'english' | 'phonetic' | 'custom'
-  secondaryLyricTrack: 'none', // 'none' | 'original' | 'english' | 'phonetic' | 'custom'
+  defaultLyricTrack: 'original', // 'original' | 'english' | 'phonetic' | 'lang:<code>'
+  secondaryLyricTrack: 'none', // 'none' | 'original' | 'english' | 'phonetic' | 'lang:<code>'
   customLang: 'ar',
+  autoTranslateOnImport: false, // optional: off by default; when enabled, newly added songs translate automatically
+  autoTranslateLang: 'en', // 'en' (English) | 'phonetic' | any TARGET_LANGUAGES code (e.g. 'ar', 'fr', 'es')
   subtitleBackdrop: 'subtle', // 'none' | 'subtle' | 'solid'
   fontScale: 1.0,
   reducedMotion: false,

@@ -4,11 +4,22 @@ _Updated 2026-12-13_
 
 ## State
 
-- `v2.4.7` is tagged and released at `b6d0510` (installer fixes). Version on disk: **2.4.7** everywhere.
-- Working tree has **uncommitted** work on top of v2.4.7 (not tagged): the phone media-session rewrite plus a review/fix pass on everything since `fadf19a`.
-- `npm test`: 23/23 pass. `flutter analyze`: no issues. `flutter test`: 50/50 pass (2026-12-13).
+- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`) plus Milestone 1 (on-device `yt-dlp` on Android, YouTube/Suno download + PC LAN proxy fallback, default song display language & optional auto-translate on import on PC + Android).
+- `npm test`: 23/23 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 52/52 pass (2026-12-13).
 
-## Done in the review pass (2026-12-13, uncommitted)
+## Done in Milestone 1 (2026-12-13)
+
+- **Android song downloading fixed (YouTube & Suno):**
+  - Bundled on-device `yt-dlp` via `io.github.junkfood02.youtubedl-android:library:0.18.1` (`mobile/android/app/build.gradle.kts` with `useLegacyPackaging = true`, `MainActivity.kt` methods `ytDlpDownloadAudio`, `ytDlpUpdate`, `ytDlpVersion`). Muxed MP4 fallback streams are automatically remuxed to `.m4a` via native `MediaExtractor`/`MediaMuxer`. Auto-updates `yt-dlp` once on retry if YouTube breaks extractors.
+  - Added `POST /api/sync/fetch-audio` on the Node server (`server/index.js`) and `SyncManager.tryDownloadAudioFromPcLan` so paired Android devices can fall back to the PC's `yt-dlp`/Suno extractor over LAN.
+  - Upgraded `MediaImporter` download chains: YouTube tries Cloud DB → on-device `yt-dlp` → paired PC LAN → `youtube_explode_dart`; Suno tries Cloud DB → paired PC LAN → unencoded clip JSON / `cdn1`/`cdn2`/`audiopipe.suno.ai` → on-device `yt-dlp`.
+  - Added an **On-Device Downloader Engine (yt-dlp)** card with one-tap Update in the mobile Sync tab.
+- **Default song display language & optional auto-translate on import (PC + Android):**
+  - `server/lib/config.js`: added `autoTranslateOnImport: false` (optional, off by default) and `autoTranslateLang: 'en'`; wired `maybeAutoTranslateSong` into Suno, YouTube, and Paste/Local import endpoints (`server/index.js`).
+  - Desktop (`client/src/App.jsx`, `client/src/components/SettingsModal.jsx`): respects `defaultLyricTrack` on song load/switch instead of hard-resetting to `original`; stage track menu now lets you pick any language directly and set it as default; Settings exposes Default Display Language + optional Auto-Translate toggle & target language.
+  - Mobile (`sync_manager.dart`, `player_controller.dart`, `home_screen.dart`, `add_song_sheet.dart`, `sync_settings_screen.dart`, `media_importer.dart`): fixed custom `lang:<code>` generation via Gemini, added Stage "More Languages" picker with default-star toggle, added optional "Auto-translate on import" toggle + language dropdown on Add Song & Sync settings.
+
+## Done in the review pass (2026-12-13, committed at `4984fb3`)
 
 ### Mobile
 - **Build was broken:** the code had moved to `audio_service` (`media_session.dart`), but `pubspec.yaml` still listed `just_audio_background` (commit `29c9e28` put it back for CI). `pubspec.lock` disagreed with the yaml. Now `audio_service: ^0.18.19` is in the yaml, `just_audio_background` is gone, lock regenerated.

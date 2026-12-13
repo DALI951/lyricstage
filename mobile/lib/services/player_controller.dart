@@ -407,7 +407,7 @@ class PlayerController extends ChangeNotifier {
     final s = repo.getById(id);
     if (s == null) return;
     _viewedSongId = s.id;
-    primaryTrack = 'original';
+    primaryTrack = sync?.resolvePreferredTrackForSong(s) ?? 'original';
     secondaryTrack = 'none';
     if (!isPlaying && _playingSongId != s.id) {
       _playingSongId = s.id;
@@ -456,6 +456,7 @@ class PlayerController extends ChangeNotifier {
     _isBpmTimer = false;
     _viewedSongId = song.id;
     _playingSongId = song.id;
+    primaryTrack = sync?.resolvePreferredTrackForSong(song) ?? 'original';
     _ensureQueueIndex(song.id);
     _playRecordedForId = null;
     currentSec = clampedStart;
@@ -490,6 +491,7 @@ class PlayerController extends ChangeNotifier {
           repo: repo,
           autoTreatIfNoLyrics: false,
           fetchFromCloud: sync?.tryDownloadAudioFromCloudOrDrive,
+          fetchFromPc: sync?.tryDownloadAudioFromPcLan,
           onProgress: (m) {
             if (_playingSongId == id) {
               statusNotice = m;
@@ -519,6 +521,13 @@ class PlayerController extends ChangeNotifier {
         song,
         repo,
         fetchFromCloud: sync?.tryDownloadAudioFromCloudOrDrive,
+        fetchFromPc: sync?.tryDownloadAudioFromPcLan,
+        onProgress: (m) {
+          if (_playingSongId == id) {
+            statusNotice = m;
+            notifyListeners();
+          }
+        },
       );
       unawaited(MediaImporter.ensureCoverCached(song, repo));
       song = repo.getById(id) ?? song;

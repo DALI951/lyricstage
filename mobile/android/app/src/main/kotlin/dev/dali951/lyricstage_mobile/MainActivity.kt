@@ -16,6 +16,8 @@ import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
+import com.yausername.youtubedl_android.YoutubeDL
+import com.yausername.youtubedl_android.YoutubeDLRequest
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
@@ -27,6 +29,9 @@ class MainActivity : AudioServiceActivity() {
     private val channelName = "dev.dali951.lyricstage/media_store"
     private val pickAudioReqCode = 47851
     private var pendingPickResult: MethodChannel.Result? = null
+    @Volatile private var ytDlpInitialized = false
+    @Volatile private var ytDlpAutoUpdatedSession = false
+    private val ytDlpLock = Any()
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
@@ -119,6 +124,60 @@ class MainActivity : AudioServiceActivity() {
                         }
                         @Suppress("DEPRECATION")
                         startActivityForResult(intent, pickAudioReqCode)
+                    }
+                    "ytDlpDownloadAudio" -> {
+                        val url = call.argument<String>("url") ?: ""
+                        val outputDir = call.argument<String>("outputDir") ?: ""
+                        val filePrefix = call.argument<String>("filePrefix") ?: "ytdlp_audio"
+                        val autoUpdateOnRetry = call.argument<Boolean>("autoUpdateOnRetry") ?: true
+                        Thread {
+                            try {
+                                val info = downloadAudioWithYtDlp(url, outputDir, filePrefix, autoUpdateOnRetry)
+                                runOnUiThread { result.success(info) }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("YTDLP_ERROR", e.message ?: "yt-dlp failed", null)
+                                }
+                            }
+                        }.start()
+                    }
+                    "ytDlpUpdate" -> {
+                        val nightly = call.argument<Boolean>("nightly") ?: false
+                        Thread {
+                            try {
+                                ensureYtDlpInitialized()
+                                val channel = if (nightly) {
+                                    YoutubeDL.UpdateChannel.NIGHTLY
+                                } else {
+                                    YoutubeDL.UpdateChannel.STABLE
+                                }
+                                val status = YoutubeDL.getInstance().updateYoutubeDL(applicationContext, channel)
+                                val ver = YoutubeDL.getInstance().version(applicationContext) ?: ""
+                                runOnUiThread {
+                                    result.success(
+                                        mapOf(
+                                            "status" to (status?.name ?: "DONE"),
+                                            "version" to ver
+                                        )
+                                    )
+                                }
+                            } catch (e: Exception) {
+                                runOnUiThread {
+                                    result.error("YTDLP_UPDATE_ERROR", e.message ?: "yt-dlp update failed", null)
+                                }
+                            }
+                        }.start()
+                    }
+                    "ytDlpVersion" -> {
+                        Thread {
+                            try {
+                                ensureYtDlpInitialized()
+                                val ver = YoutubeDL.getInstance().version(applicationContext) ?: ""
+                                runOnUiThread { result.success(ver) }
+                            } catch (e: Exception) {
+                                runOnUiThread { result.success("") }
+                            }
+                        }.start()
                     }
                     else -> result.notImplemented()
                 }
@@ -464,5 +523,113 @@ class MainActivity : AudioServiceActivity() {
                 "fileName" to safeName
             )
         }
+    }
+
+    private fun ensureYtDlpInitialized() {
+        if (ytDlpInitialized) return
+        synchronized(ytDlpLock) {
+            if (ytDlpInitialized) return
+            YoutubeDL.getInstance().init(applicationContext)
+            ytDlpInitialized = true
+        }
+    }
+
+    /**
+     * Downloads best native audio stream on-device via bundled yt-dlp (no ffmpeg needed).
+     * If yt-dlp falls back to a muxed MP4 container (e.g. format 18), automatically remuxes
+     * out the pure audio track into .m4a using Android's native MediaExtractor + MediaMuxer.
+     */
+    private fun downloadAudioWithYtDlp(
+        url: String,
+        outputDirPath: String,
+        rawPrefix: String,
+        autoUpdateOnRetry: Boolean
+    ): Map<String, Any> {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isEmpty()) {
+            throw IllegalArgumentException("Missing URL for yt-dlp download")
+        }
+        ensureYtDlpInitialized()
+
+        val outDir = if (outputDirPath.isNotEmpty()) File(outputDirPath) else File(cacheDir, "ytdlp")
+        outDir.mkdirs()
+        val prefix = rawPrefix.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifEmpty { "ytdlp_audio" }
+
+        fun cleanPrefixFiles() {
+            outDir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("$prefix.")) {
+                    try { f.delete() } catch (_: Exception) {}
+                }
+            }
+        }
+
+        fun runOnce(): File {
+            cleanPrefixFiles()
+            val req = YoutubeDLRequest(cleanUrl).apply {
+                addOption("-f", "bestaudio[ext=m4a]/bestaudio[ext=mp3]/bestaudio[ext=webm]/bestaudio[acodec!=none]/18/best")
+                addOption("--no-playlist")
+                addOption("--no-part")
+                addOption("--no-mtime")
+                addOption("--socket-timeout", "20")
+                addOption("--retries", "3")
+                addOption("--fragment-retries", "3")
+                addOption("-o", "${outDir.absolutePath}/$prefix.%(ext)s")
+            }
+            YoutubeDL.getInstance().execute(req, "ls_dl_${System.currentTimeMillis()}", null)
+            val found = outDir.listFiles()
+                ?.filter { f ->
+                    f.isFile &&
+                        f.name.startsWith("$prefix.") &&
+                        !f.name.endsWith(".part") &&
+                        !f.name.endsWith(".ytdl") &&
+                        f.length() >= 4096L
+                }
+                ?.maxByOrNull { it.length() }
+            if (found == null) {
+                throw IllegalStateException("yt-dlp completed without producing an audio file")
+            }
+            return found
+        }
+
+        var downloaded: File = try {
+            runOnce()
+        } catch (firstErr: Exception) {
+            if (autoUpdateOnRetry && !ytDlpAutoUpdatedSession) {
+                ytDlpAutoUpdatedSession = true
+                try {
+                    YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.NIGHTLY)
+                } catch (_: Exception) {
+                    try {
+                        YoutubeDL.getInstance().updateYoutubeDL(applicationContext, YoutubeDL.UpdateChannel.STABLE)
+                    } catch (_: Exception) {}
+                }
+                runOnce()
+            } else {
+                throw firstErr
+            }
+        }
+
+        val dotIdx = downloaded.name.lastIndexOf('.')
+        var ext = if (dotIdx >= 0) downloaded.name.substring(dotIdx).lowercase() else ".m4a"
+        // If yt-dlp fell back to muxed MP4 (format 18), extract pure AAC audio into .m4a
+        if (ext == ".mp4") {
+            val remuxed = File(outDir, "${prefix}_audio.m4a")
+            try {
+                val len = remuxAudioTrackFromMp4(downloaded.absolutePath, remuxed.absolutePath)
+                if (len >= 4096L && remuxed.exists()) {
+                    try { downloaded.delete() } catch (_: Exception) {}
+                    downloaded = remuxed
+                    ext = ".m4a"
+                }
+            } catch (_: Exception) {
+                // Keep playable .mp4 if remux is unsupported on this stream
+            }
+        }
+
+        return mapOf(
+            "path" to downloaded.absolutePath,
+            "ext" to ext,
+            "sizeBytes" to downloaded.length()
+        )
     }
 }

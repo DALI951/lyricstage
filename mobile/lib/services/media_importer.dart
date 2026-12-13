@@ -220,12 +220,17 @@ class MediaImporter {
     return null;
   }
 
-  /// Auto-downloads a Suno track's audio from Cloud DB / Drive backup first (if provided),
-  /// then tries unencoded Suno CDN URLs. Never decodes/bypasses custom-encoded streams!
+  /// Auto-downloads a Suno track's audio:
+  ///  1) Cloud DB / Drive backup (if already stored)
+  ///  2) Paired PC LAN proxy (uses PC cache / Suno extractor)
+  ///  3) Suno clip JSON unencoded URLs + CDN/audiopipe mirrors
+  ///  4) On-device `yt-dlp` on the Suno song page (Android)
   static Future<File?> ensureSunoAudioCached(
     SongRecord song,
     LibraryRepository repo, {
     Future<File?> Function(SongRecord song)? fetchFromCloud,
+    Future<File?> Function(SongRecord song)? fetchFromPc,
+    void Function(String msg)? onProgress,
   }) async {
     final existing = repo.getAudioFile(song);
     if (existing != null) return existing;
@@ -241,13 +246,24 @@ class MediaImporter {
       } catch (_) {}
     }
 
+    // 2) Check paired PC on LAN if reachable
+    if (fetchFromPc != null) {
+      try {
+        onProgress?.call('Checking paired PC for Suno audio…');
+        final pcFile = await fetchFromPc(song);
+        if (pcFile != null && await pcFile.exists()) {
+          return pcFile;
+        }
+      } catch (_) {}
+    }
+
     final candidates = <String>[];
     final uuid = _uuidRe
         .firstMatch(song.externalId.isNotEmpty ? song.externalId : song.sourceUrl)
         ?.group(0)
         ?.toLowerCase();
 
-    // 2) Check public Suno clip metadata for any UNENCODED progressive stream
+    // 3) Check public Suno clip metadata for any UNENCODED progressive stream
     if (uuid != null) {
       final clip = await _fetchSunoClipJson(uuid);
       if (clip != null) {
@@ -281,10 +297,12 @@ class MediaImporter {
       candidates.addAll([
         'https://cdn1.suno.ai/$uuid.mp3',
         'https://cdn2.suno.ai/$uuid.mp3',
+        'https://audiopipe.suno.ai/?item_id=$uuid',
         'https://cdn1.suno.ai/$uuid.m4a',
       ]);
     }
 
+    onProgress?.call('Downloading Suno audio…');
     for (final url in candidates.toSet()) {
       try {
         final res = await http
@@ -315,6 +333,48 @@ class MediaImporter {
         // try next CDN mirror
       }
     }
+
+    // 4) On-device yt-dlp fallback for Suno pages
+    if (Platform.isAndroid) {
+      final pageUrl = song.sourceUrl.startsWith('http')
+          ? song.sourceUrl
+          : (uuid != null ? 'https://suno.com/song/$uuid' : '');
+      if (pageUrl.isNotEmpty) {
+        try {
+          onProgress?.call('Trying on-device yt-dlp for Suno…');
+          final dir = await repo.ensureSongMediaDir(song.id);
+          final res = await PhoneMediaBridge.ytDlpDownloadAudio(
+            url: pageUrl,
+            outputDir: dir.path,
+            filePrefix: 'suno_ytdlp_${DateTime.now().millisecondsSinceEpoch}',
+          );
+          if (res != null && await res.file.exists()) {
+            final bytes = await res.file.readAsBytes();
+            await res.file.delete().catchError((_) => res.file);
+            if (bytes.length >= 4096 && isValidAudioBytes(bytes)) {
+              final ext = res.ext;
+              final mime = LibraryRepository.mimeTypeForExt(ext);
+              final upd = await repo.saveLocalAudioBytes(
+                song.id,
+                bytes,
+                ext: ext,
+                mime: mime,
+                audioSource: 'suno-ytdlp',
+              );
+              if (upd != null) {
+                final savedFile = repo.getAudioFile(upd);
+                if (savedFile != null) {
+                  await exportSongAudioToMusicFolder(upd, savedFile,
+                      extOverride: ext, mimeOverride: mime);
+                  return savedFile;
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
     return null;
   }
 
@@ -418,6 +478,7 @@ class MediaImporter {
     String overrideLyrics = '',
     bool autoSync = true,
     Future<File?> Function(SongRecord song)? fetchFromCloud,
+    Future<File?> Function(SongRecord song)? fetchFromPc,
     void Function(String msg)? onProgress,
   }) async {
     if (!isSunoUrl(url)) {
@@ -565,11 +626,13 @@ class MediaImporter {
     );
     song = await repo.upsertSong(song, triggerSync: false);
 
-    onProgress?.call('Checking Cloud DB & Suno CDN for MP3…');
+    onProgress?.call('Downloading Suno audio…');
     final audioFile = await ensureSunoAudioCached(
       song,
       repo,
       fetchFromCloud: fetchFromCloud,
+      fetchFromPc: fetchFromPc,
+      onProgress: onProgress,
     );
     if (coverUrl.startsWith('https://')) {
       try {
@@ -1119,6 +1182,7 @@ class MediaImporter {
     String model = 'gemini-3.5-flash-lite',
     bool autoTreatIfNoLyrics = true,
     Future<File?> Function(SongRecord song)? fetchFromCloud,
+    Future<File?> Function(SongRecord song)? fetchFromPc,
     void Function(String msg)? onProgress,
   }) async {
     if (!song.isYouTube) {
@@ -1148,14 +1212,100 @@ class MediaImporter {
       } catch (_) {}
     }
 
-    final dl = await _downloadYouTubeAudioFiles(
-      videoId: freshSong.youtubeId,
-      songId: freshSong.id,
-      title: freshSong.title,
-      artist: freshSong.artist,
-      repo: repo,
-      onProgress: onProgress,
-    );
+    ({File file, String ext, String mime, String musicDisplayPath})? dl;
+    Object? ytDlpErr;
+
+    // 2) Primary on-device engine on Android: bundled yt-dlp (stays up to date with YouTube)
+    if (Platform.isAndroid) {
+      try {
+        onProgress?.call('Downloading audio with on-device yt-dlp…');
+        final dir = await repo.ensureSongMediaDir(freshSong.id);
+        final res = await PhoneMediaBridge.ytDlpDownloadAudio(
+          url: 'https://www.youtube.com/watch?v=${freshSong.youtubeId}',
+          outputDir: dir.path,
+          filePrefix: 'ytdlp_${DateTime.now().millisecondsSinceEpoch}',
+        );
+        if (res != null && await res.file.exists() && await res.file.length() >= 4096) {
+          final head = await res.file.openRead(0, 16).fold<List<int>>([], (a, b) => a..addAll(b));
+          if (head.length < 12 || isValidAudioBytes(head)) {
+            final finalExt = res.ext;
+            final mime = LibraryRepository.mimeTypeForExt(finalExt);
+            final destFile = File('${dir.path}/audio$finalExt');
+            await for (final ent in dir.list()) {
+              if (ent is File) {
+                final base = ent.uri.pathSegments.last;
+                if (RegExp(r'^audio\.[a-z0-9]+$', caseSensitive: false).hasMatch(base) &&
+                    base != 'audio$finalExt') {
+                  try { await ent.delete(); } catch (_) {}
+                }
+              }
+            }
+            if (await destFile.exists()) await destFile.delete();
+            await res.file.rename(destFile.path);
+            onProgress?.call('Saving copy to Music/LyricStage/…');
+            final pubPath = await exportSongAudioToMusicFolder(
+              freshSong,
+              destFile,
+              extOverride: finalExt,
+              mimeOverride: mime,
+            );
+            dl = (
+              file: destFile,
+              ext: finalExt,
+              mime: mime,
+              musicDisplayPath: pubPath.isNotEmpty ? pubPath : 'App Cache/audio$finalExt',
+            );
+          } else {
+            await res.file.delete().catchError((_) => res.file);
+          }
+        }
+      } catch (e) {
+        ytDlpErr = e;
+      }
+    }
+
+    // 3) Fallback: ask paired LyricStage PC on LAN to download & stream back
+    if (dl == null && fetchFromPc != null) {
+      try {
+        onProgress?.call('Falling back to paired PC downloader…');
+        final pcFile = await fetchFromPc(freshSong);
+        if (pcFile != null && await pcFile.exists()) {
+          final latest = repo.getById(freshSong.id) ?? freshSong;
+          final ext = latest.localAudioFile.contains('.')
+              ? latest.localAudioFile.substring(latest.localAudioFile.lastIndexOf('.'))
+              : '.mp3';
+          final pubPath = await exportSongAudioToMusicFolder(latest, pcFile, extOverride: ext);
+          dl = (
+            file: pcFile,
+            ext: ext,
+            mime: LibraryRepository.mimeTypeForExt(ext),
+            musicDisplayPath: pubPath.isNotEmpty ? pubPath : 'Music/LyricStage/',
+          );
+        }
+      } catch (_) {}
+    }
+
+    // 4) Final fallback: direct youtube_explode_dart multi-client extractor
+    if (dl == null) {
+      try {
+        dl = await _downloadYouTubeAudioFiles(
+          videoId: freshSong.youtubeId,
+          songId: freshSong.id,
+          title: freshSong.title,
+          artist: freshSong.artist,
+          repo: repo,
+          onProgress: onProgress,
+        );
+      } catch (explodeErr) {
+        final detail = ytDlpErr != null
+            ? 'yt-dlp: ${ytDlpErr.toString().replaceFirst('Exception: ', '')}; direct: ${explodeErr.toString().replaceFirst('Exception: ', '')}'
+            : explodeErr.toString().replaceFirst('Exception: ', '');
+        throw Exception(
+          'Could not download YouTube audio ($detail). Try updating yt-dlp in the Sync tab or pairing with your PC.',
+        );
+      }
+    }
+
     var updated = (await repo.upsertSong(
       freshSong.copyWith(
         localAudioFile: 'audio${dl.ext}',
@@ -1218,6 +1368,7 @@ class MediaImporter {
     String model = 'gemini-3.5-flash-lite',
     bool autoSyncIfNoCaptions = true,
     Future<File?> Function(SongRecord song)? fetchFromCloud,
+    Future<File?> Function(SongRecord song)? fetchFromPc,
     void Function(String msg)? onProgress,
   }) async {
     final videoId = extractYouTubeId(url);
@@ -1314,6 +1465,7 @@ class MediaImporter {
         model: model,
         autoTreatIfNoLyrics: !skipCaptions && autoSyncIfNoCaptions,
         fetchFromCloud: fetchFromCloud,
+        fetchFromPc: fetchFromPc,
         onProgress: onProgress,
       );
       return res.song;
@@ -1526,5 +1678,71 @@ class MediaImporter {
 
     onProgress?.call('Saving song…');
     return repo.upsertSong(song);
+  }
+
+  /// Optional auto-translate helper called after any import ONLY when enabled by
+  /// the user and a Gemini API key is configured.
+  static Future<SongRecord> maybeAutoTranslateSong({
+    required SongRecord song,
+    required LibraryRepository repo,
+    required bool enabled,
+    required String targetLang,
+    required String apiKey,
+    String model = 'gemini-3.5-flash-lite',
+    void Function(String msg)? onProgress,
+  }) async {
+    if (!enabled || apiKey.trim().isEmpty || song.cues.isEmpty) {
+      return song;
+    }
+    final clean = targetLang.trim();
+    final lower = clean.toLowerCase();
+    final String trackKey;
+    final String mode;
+    final String langArg;
+    final String label;
+    if (lower.isEmpty || lower == 'en' || lower == 'english') {
+      trackKey = 'english';
+      mode = 'english';
+      langArg = 'en';
+      label = 'English';
+    } else if (lower == 'phonetic') {
+      trackKey = 'phonetic';
+      mode = 'phonetic';
+      langArg = 'en';
+      label = 'Sounds Like';
+    } else {
+      final code = clean.startsWith('lang:') ? clean.substring(5) : clean;
+      trackKey = 'lang:$code';
+      mode = 'translate';
+      langArg = code;
+      label = code.toUpperCase();
+    }
+
+    if (LibraryRepository.isTrackCached(song.cues, song.tracks[trackKey])) {
+      return song;
+    }
+    onProgress?.call('Auto-translating lyrics to $label…');
+    try {
+      final map = await GeminiClient.transformTrack(
+        apiKey: apiKey.trim(),
+        model: model,
+        cues: song.cues,
+        mode: mode,
+        targetLang: langArg,
+      );
+      if (map.isNotEmpty) {
+        final normalized =
+            LibraryRepository.normalizeTrackMapForCache(song.cues, map);
+        final nextTracks = Map<String, Map<String, String>>.from(song.tracks);
+        nextTracks[trackKey] = normalized;
+        return await repo.upsertSong(
+          song.copyWith(tracks: nextTracks),
+          urgentSync: true,
+        );
+      }
+    } catch (_) {
+      // Never fail a song import if optional auto-translation hits a network/quota error
+    }
+    return song;
   }
 }

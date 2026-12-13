@@ -60,9 +60,18 @@ class _AddSongSheetState extends State<AddSongSheet> {
   bool _autoSync = true;
   bool _ytImportCaptions = true;
   bool _ytDownloadMusic = true;
+  late bool _autoTranslate;
+  late String _autoTranslateLang;
   bool _busy = false;
   String _progress = '';
   String? _error;
+
+  @override
+  void initState() {
+    super.initState();
+    _autoTranslate = widget.sync.autoTranslateOnImport;
+    _autoTranslateLang = widget.sync.autoTranslateLang;
+  }
 
   @override
   void dispose() {
@@ -136,6 +145,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
           overrideLyrics: _sunoLyricsCtrl.text,
           autoSync: _autoSync,
           fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+          fetchFromPc: widget.sync.tryDownloadAudioFromPcLan,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       } else if (_tab == _tabYouTube) {
@@ -148,6 +158,7 @@ class _AddSongSheetState extends State<AddSongSheet> {
           model: widget.sync.geminiModel,
           autoSyncIfNoCaptions: _autoSync,
           fetchFromCloud: widget.sync.tryDownloadAudioFromCloudOrDrive,
+          fetchFromPc: widget.sync.tryDownloadAudioFromPcLan,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       } else if (_tab == _tabLyrics) {
@@ -178,6 +189,17 @@ class _AddSongSheetState extends State<AddSongSheet> {
           apiKey: widget.sync.geminiApiKey,
           model: widget.sync.geminiModel,
           autoSync: _autoSync,
+          onProgress: (m) => mounted ? setState(() => _progress = m) : null,
+        );
+      }
+      if (_autoTranslate && widget.sync.hasApiKey && song.cues.isNotEmpty) {
+        song = await MediaImporter.maybeAutoTranslateSong(
+          song: song,
+          repo: widget.repo,
+          enabled: true,
+          targetLang: _autoTranslateLang,
+          apiKey: widget.sync.geminiApiKey,
+          model: widget.sync.geminiModel,
           onProgress: (m) => mounted ? setState(() => _progress = m) : null,
         );
       }
@@ -436,6 +458,45 @@ class _AddSongSheetState extends State<AddSongSheet> {
                 onChanged: (v) => setState(() => _autoSync = v),
                 title: const Text('Treat & sync vocals with Gemini AI once'),
               ),
+            ],
+            const Divider(height: 16, color: Color(0x1FFFFFFF)),
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              value: _autoTranslate,
+              onChanged: (v) => setState(() => _autoTranslate = v),
+              title: const Text('Auto-translate on import (optional)'),
+              subtitle: Text(
+                widget.sync.hasApiKey
+                    ? 'When enabled, translates this song immediately after import'
+                    : 'Optional — add a Gemini key in Sync to enable auto-translation',
+                style: const TextStyle(fontSize: 11.5),
+              ),
+            ),
+            if (_autoTranslate) ...[
+              DropdownButtonFormField<String>(
+                initialValue: _autoTranslateLang,
+                decoration: const InputDecoration(
+                  labelText: 'Translate added song into',
+                  isDense: true,
+                ),
+                items: [
+                  const DropdownMenuItem(value: 'en', child: Text('English')),
+                  const DropdownMenuItem(
+                    value: 'phonetic',
+                    child: Text('Sounds Like (Phonetic)'),
+                  ),
+                  for (final l in SyncManager.supportedLanguages)
+                    if (l.code != 'en')
+                      DropdownMenuItem(
+                        value: l.code,
+                        child: Text('${l.name} (${l.nativeName})'),
+                      ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setState(() => _autoTranslateLang = v);
+                },
+              ),
+              const SizedBox(height: 8),
             ],
             if (_error != null) ...[
               const SizedBox(height: 10),
