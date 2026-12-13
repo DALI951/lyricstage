@@ -816,7 +816,7 @@ class SyncManager extends ChangeNotifier {
         .replaceAll(RegExp(r'\.git$', caseSensitive: false), '');
     final tok = token.trim().isNotEmpty ? token.trim() : _cloudToken;
     if (!RegExp(r'^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+$').hasMatch(clean)) {
-      throw Exception('Use "owner/repo" format (e.g. DALI951/lyricstage-sync).');
+      throw Exception('Use "owner/repo" format (e.g. username/lyricstage-sync).');
     }
     if (tok.isEmpty) throw Exception('Enter a GitHub PAT with "repo" scope.');
 

@@ -50,7 +50,7 @@ export default function LoginGate({
   const [email, setEmail] = useState(authStatus?.defaultEmail || '');
   const [password, setPassword] = useState('');
   const [directToken, setDirectToken] = useState('');
-  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(!authStatus?.serverUrl);
   const [useTokenMode, setUseTokenMode] = useState(false);
 
   const [busy, setBusy] = useState(false);
@@ -62,6 +62,7 @@ export default function LoginGate({
     if (!open) return;
     if (authStatus?.serverUrl) setServerUrl(authStatus.serverUrl);
     if (authStatus?.defaultEmail) setEmail(authStatus.defaultEmail);
+    setShowAdvanced(!authStatus?.serverUrl);
     setError('');
     setInfo('');
     setWaitingGoogle(false);
@@ -278,11 +279,11 @@ export default function LoginGate({
             {canDismiss && (
               <button
                 type="button"
-                className="login-gate-primary"
+                className="btn-ghost"
                 style={{ marginTop: 12, width: '100%', justifyContent: 'center' }}
                 onClick={onClose}
               >
-                Continue without account
+                Continue Offline (Local Only — no account needed)
               </button>
             )}
 

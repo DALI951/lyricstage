@@ -4,8 +4,21 @@ _Updated 2026-12-13_
 
 ## State
 
-- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), and Milestone 2 (Android Share-Sheet, Stage wakelock, resume position & sleep timer, mobile dual-track lyrics, Up Next queue drawer, mobile song editor & Tap-to-Sync, and library sorting / playlist drag-to-reorder / multi-select batch actions on PC + Android).
-- `npm test`: 23/23 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 60/60 pass. `flutter build apk --release`: pass (2026-12-13).
+- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), Milestone 2 (`4f10719`), and Milestone 3 (auto-fetched synced LRCLIB & embedded ID3/FLAC lyrics on PC + Android, mobile A–B practice loop & ±6 semitone pitch/key shift, and clean first-run onboarding with personal defaults removed).
+- `npm test`: 30/30 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
+
+## Done in Milestone 3 (2026-12-13)
+
+- **Auto-Fetched Synced Lyrics for Local MP3s (PC + Android):**
+  - Added dependency-free ID3v2.3/2.4 (`USLT`, `SYLT`, `TIT2`, `TPE1`, `TALB`) + FLAC Vorbis comment (`LYRICS`/`UNSYNCEDLYRICS`) parser and free **LRCLIB** API client (`https://lrclib.net/api/get` + `/api/search` scoring) on both server (`server/lib/local-lyrics.js`) and mobile (`mobile/lib/services/lyrics_fetcher.dart`).
+  - Wired automatic embedded-tag + LRCLIB lookup into local audio imports on desktop (`POST /api/songs/import/paste`) and mobile (`MediaImporter.importLocalAudioFile`, covering Add Song and Scan Phone) when no lyrics are supplied — producing instant synced karaoke lines without spending Gemini quota.
+  - Added `POST /api/songs/:id/fetch-lyrics` and one-tap **Fetch Synced Lyrics (LRCLIB / ID3)** buttons in desktop `KaraokeStage` (empty-lyrics state) & `EditSongModal`, and mobile `HomeScreen` Stage (empty-lyrics card & header chip) & `EditSongScreen`.
+- **Mobile Practice Tools (A–B Loop & Pitch/Key Shift):**
+  - Extended `PlayerController` (`mobile/lib/services/player_controller.dart`) with `pitchSemitones` (`-6..+6`, applied via `just_audio` `setPitch(pow(2, st / 12))`) and A–B loop points (`loopA`, `loopB`, `setLoopA`, `setLoopB`, `clearLoop`, enforced in the 55 ms clock tick & track-end handler and cleared on track change).
+  - Upgraded Deck Controls (`_showVolumeSheet` in `home_screen.dart`) into a scrollable **Deck & Practice Controls** sheet with Key/Pitch Shift (`-`/`+`/`Reset`) and A–B Practice Loop (`Set A`, `Set B`, `Clear`), plus active indicator chips on the Stage header.
+- **Clean First-Run Onboarding & Removed Personal Defaults:**
+  - Removed hardcoded personal defaults (`DALI951/lyricstage-sync`, `https://modali.powerpme.com/lyricstage/api.php`, personal LAN IP & deploy script host/db defaults) from `SettingsModal.jsx`, `onboarding_pair_screen.dart`, `sync_settings_screen.dart`, `sync_manager.dart`, `sync-service.js`, and `scripts/deploy-cloud.py`, replacing them with empty defaults and generic placeholders (`https://your-server.example.com/lyricstage/api.php`, `username/lyricstage-sync`).
+  - Improved mobile first-run onboarding (`onboarding_pair_screen.dart`) with a prominent **Start Offline (Local Only)** quick-start card at the top and `ChoiceChip` sync tabs below; improved desktop `LoginGate.jsx` (auto-showing Server URL when unconfigured + clear offline button) and empty-library `welcome-hero` in `App.jsx`.
 
 ## Done in Milestone 2 (2026-12-13)
 
@@ -66,7 +79,7 @@ _Updated 2026-12-13_
 - On-device check of the APK: notification Prev/Play/Next, lock screen, a call or voice note interrupting and then resuming, unplugging headphones, 20+ min of screen-off playback on Samsung.
 - Installer smoke test on Windows: fresh install, install-over-v2.4.7 (library kept, yt-dlp not re-asked the second time), cancelling the wizard leaves the old app intact, portable self-update.
 - Auth is optional, not removed: the server still has the auth/sync endpoints. Confirm with Dali that this is the intent.
-- Personal literals still exist in `cloud/config.example.php`, `scripts/deploy-cloud.py` and test fixtures.
+- Personal literals still exist only in `cloud/config.example.php` and unit test fixtures (`tests/auth.test.js`, `tests/v2.test.js`, `mobile/test/sync_and_vault_test.dart`, `mobile/test/lyric_parser_test.dart`).
 
 ## Next
 

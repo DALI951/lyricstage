@@ -1258,6 +1258,38 @@ export default function App() {
     [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
+  const fetchLocalLyrics = useCallback(
+    async (targetSong = activeSong) => {
+      if (!targetSong || busyAction) return;
+      setBusyAction('fetch-lyrics');
+      showToast(`Checking embedded tags & LRCLIB for “${targetSong.title}”…`, 'info', 0);
+      try {
+        const res = await api.fetchSongLyrics(targetSong.id);
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          await refreshLibrary();
+          const via = res.source === 'id3-sylt' || res.source === 'id3-lrc'
+            ? 'embedded ID3 tags'
+            : res.source === 'lrclib'
+              ? 'LRCLIB (synced)'
+              : res.source === 'id3-uslt'
+                ? 'embedded ID3 lyrics'
+                : 'LRCLIB (plain)';
+          showToast(
+            `Loaded ${res.song.cues?.length || 0} lines via ${via}!`,
+            'good',
+            4200
+          );
+        }
+      } catch (err) {
+        showToast(err.message || 'No lyrics found on LRCLIB.', 'error', 4800);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [activeSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
+  );
+
   const downloadYtAudioRef = useRef(null);
 
   const downloadYtAudio = useCallback(
@@ -2339,6 +2371,7 @@ export default function App() {
               onPlayThisSong={() => playSongById(activeSong.id)}
               onSeekMs={handleStageSeekMs}
               onRunAiSync={() => runAiSync(activeSong)}
+              onFetchLyrics={() => fetchLocalLyrics(activeSong)}
               onDownloadYtAudio={() => downloadYtAudio(activeSong)}
               onSaveMp3={() => saveAndDownloadMp3(activeSong)}
               onAttachAudio={openQuickAudioPicker}
@@ -2365,7 +2398,7 @@ export default function App() {
               </div>
               <h1 className="welcome-title">Every song gets its own atmosphere.</h1>
               <p className="welcome-copy">
-                Paste a Suno AI link, a YouTube video, or your formatted lyric sheet. Sing along with live word-by-word highlighting, English translations, and plain-English phonetic “Sounds Like” lyrics for any language.
+                Works 100% locally out of the box — no account required. Drop local MP3s (auto-fetched synced lyrics via ID3 &amp; LRCLIB), paste a YouTube or Suno link, or pair with your Android phone in Settings.
               </p>
               <div className="welcome-cards">
                 <button type="button" className="welcome-card" onClick={() => setAddOpen(true)}>
@@ -2376,12 +2409,17 @@ export default function App() {
                 <button type="button" className="welcome-card" onClick={() => setAddOpen(true)}>
                   <Youtube size={22} />
                   <strong>YouTube Video</strong>
-                  <span>Karaoke beats, English &amp; phonetic subtitles</span>
+                  <span>Offline MP3, English &amp; phonetic subtitles</span>
                 </button>
                 <button type="button" className="welcome-card" onClick={() => setAddOpen(true)}>
                   <FileText size={22} />
-                  <strong>Paste Lyrics</strong>
-                  <span>Drop MP3/WAV or sing with BPM pacing</span>
+                  <strong>Local MP3 / Lyrics</strong>
+                  <span>Auto-fetch synced LRCLIB &amp; ID3 lyrics</span>
+                </button>
+                <button type="button" className="welcome-card" onClick={() => setSettingsOpen(true)}>
+                  <Settings size={22} />
+                  <strong>Pair Phone &amp; Sync</strong>
+                  <span>Optional Wi-Fi sync, Cloud DB, or AI key</span>
                 </button>
               </div>
             </div>

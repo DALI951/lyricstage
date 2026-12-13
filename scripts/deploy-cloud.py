@@ -24,7 +24,7 @@ import paramiko
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CLOUD_DIR = ROOT / "cloud"
 DEFAULT_REMOTE_DIR = "/public_html/lyricstage"
-DEFAULT_PUBLIC_URL = "https://modali.powerpme.com/lyricstage/api.php"
+DEFAULT_PUBLIC_URL = ""
 DEFAULT_PORTABLE_SETTINGS = pathlib.Path.home() / "Documents" / "lyricstage-windows-portable" / "data" / "settings.json"
 
 
@@ -93,17 +93,17 @@ def main() -> int:
         creds = load_creds_from_streamhub(pathlib.Path(args.from_streamhub))
     else:
         creds = {
-            "sftp_host": os.environ.get("LYRICSTAGE_SFTP_HOST", "modali.powerpme.com"),
-            "sftp_user": os.environ.get("LYRICSTAGE_SFTP_USER", "modali"),
+            "sftp_host": os.environ.get("LYRICSTAGE_SFTP_HOST", ""),
+            "sftp_user": os.environ.get("LYRICSTAGE_SFTP_USER", ""),
             "sftp_pass": os.environ.get("LYRICSTAGE_SFTP_PASS", ""),
             "db_host": os.environ.get("LYRICSTAGE_DB_HOST", "localhost"),
-            "db_name": os.environ.get("LYRICSTAGE_DB_NAME", "modalidb"),
-            "db_user": os.environ.get("LYRICSTAGE_DB_USER", "modali"),
+            "db_name": os.environ.get("LYRICSTAGE_DB_NAME", ""),
+            "db_user": os.environ.get("LYRICSTAGE_DB_USER", ""),
             "db_pass": os.environ.get("LYRICSTAGE_DB_PASS", ""),
         }
 
-    if not creds["sftp_pass"] or not creds["db_pass"]:
-        print("ERROR: Missing SFTP/DB password. Set LYRICSTAGE_SFTP_PASS & LYRICSTAGE_DB_PASS or pass --from-streamhub.", file=sys.stderr)
+    if not creds["sftp_host"] or not creds["sftp_user"] or not creds["sftp_pass"] or not creds["db_name"] or not creds["db_user"] or not creds["db_pass"]:
+        print("ERROR: Missing SFTP/DB credentials. Set LYRICSTAGE_SFTP_HOST/USER/PASS and LYRICSTAGE_DB_NAME/USER/PASS or pass --from-streamhub.", file=sys.stderr)
         return 1
 
     local_settings_path = ROOT / "data" / "settings.json"

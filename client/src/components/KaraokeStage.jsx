@@ -34,6 +34,12 @@ function TimingBadge({ timingSource, syncConfidence }) {
   if (timingSource === 'yt-asr') {
     return <span className="meta-pill meta-pill-warn">YT Auto CC</span>;
   }
+  if (timingSource === 'lrclib') {
+    return <span className="meta-pill meta-pill-good">LRCLIB Synced</span>;
+  }
+  if (timingSource === 'id3-synced') {
+    return <span className="meta-pill meta-pill-good">ID3 Synced</span>;
+  }
   if (timingSource === 'manual') {
     return <span className="meta-pill meta-pill-good">Tap Synced</span>;
   }
@@ -101,6 +107,7 @@ export default function KaraokeStage({
   onPlayThisSong = null,
   onSeekMs,
   onRunAiSync,
+  onFetchLyrics = null,
   onDownloadYtAudio = null,
   onSaveMp3 = null,
   onAttachAudio,
@@ -631,10 +638,23 @@ export default function KaraokeStage({
                       : 'Paste a lyric block or attach an audio file to start singing.'}
                 </p>
                 <div className="empty-actions">
-                  {(hasAudio || isYouTube) && (
+                  {onFetchLyrics && (
                     <button
                       type="button"
                       className="btn-accent"
+                      onClick={onFetchLyrics}
+                      disabled={Boolean(busyAction)}
+                    >
+                      <Sparkles size={15} />
+                      {busyAction === 'fetch-lyrics'
+                        ? 'Searching LRCLIB…'
+                        : 'Fetch Synced Lyrics (Free)'}
+                    </button>
+                  )}
+                  {(hasAudio || isYouTube) && (
+                    <button
+                      type="button"
+                      className={onFetchLyrics ? 'btn-ghost' : 'btn-accent'}
                       onClick={onRunAiSync}
                       disabled={Boolean(busyAction)}
                     >

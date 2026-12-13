@@ -6,6 +6,7 @@ import '../models/song.dart';
 import 'gemini_client.dart';
 import 'library_repo.dart';
 import 'lyric_parser.dart';
+import 'lyrics_fetcher.dart';
 import 'phone_media_bridge.dart';
 
 final RegExp _uuidRe = RegExp(
@@ -1535,7 +1536,44 @@ class MediaImporter {
     );
     song = saved ?? song;
 
-    if (autoSync && apiKey.isNotEmpty) {
+    // Auto-fetch embedded ID3/FLAC lyrics or free synced LRCLIB lyrics when none were provided!
+    if (song.rawLyrics.trim().isEmpty) {
+      final cachedFile = repo.getAudioFile(song);
+      onProgress?.call('Checking embedded ID3 tags & LRCLIB lyrics…');
+      try {
+        final found = await LyricsFetcher.resolveLocalTrackLyrics(
+          audioFile: cachedFile,
+          title: song.title,
+          artist: song.artist,
+          durationSec: song.durationSec,
+        );
+        if (found != null) {
+          final betterArtist = found.artist.isNotEmpty &&
+                  (song.artist.isEmpty ||
+                      song.artist.toLowerCase() == 'local track' ||
+                      song.artist.toLowerCase() == 'unknown')
+              ? found.artist
+              : song.artist;
+          if (found.found && found.cues.isNotEmpty) {
+            song = song.copyWith(
+              artist: betterArtist,
+              rawLyrics: found.rawLyrics,
+              cues: found.cues,
+              timingSource: found.timingSource,
+              durationSec: song.durationSec > 0 ? song.durationSec : found.durationSec,
+              syncConfidence: found.synced ? 0.92 : null,
+            );
+          } else if (betterArtist != song.artist) {
+            song = song.copyWith(artist: betterArtist);
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (autoSync &&
+        apiKey.isNotEmpty &&
+        song.timingSource != 'lrclib' &&
+        song.timingSource != 'id3-synced') {
       final cachedFile = repo.getAudioFile(song);
       if (cachedFile != null) {
         onProgress?.call('Syncing vocals once with Gemini AI…');

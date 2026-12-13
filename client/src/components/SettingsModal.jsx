@@ -52,14 +52,14 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [musicBusy, setMusicBusy] = useState(false);
   const [musicFolderDir, setMusicFolderDir] = useState(settings?.musicFolderDir || '');
   const [autoMirrorMusic, setAutoMirrorMusic] = useState(settings?.autoMirrorMusicFolder !== false);
-  const [cloudDbUrl, setCloudDbUrl] = useState(settings?.cloudDbUrl || 'https://modali.powerpme.com/lyricstage/api.php');
+  const [cloudDbUrl, setCloudDbUrl] = useState(settings?.cloudDbUrl || '');
   const [cloudDbToken, setCloudDbToken] = useState('');
   const [cloudDbBusy, setCloudDbBusy] = useState(false);
   const [driveDir, setDriveDir] = useState(settings?.driveBackupDir || '');
   const [driveUrl, setDriveUrl] = useState(settings?.driveBackupUrl || '');
   const [driveToken, setDriveToken] = useState('');
   const [driveBusy, setDriveBusy] = useState(false);
-  const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || 'DALI951/lyricstage-sync');
+  const [cloudRepo, setCloudRepo] = useState(settings?.cloudSyncRepo || '');
   const [cloudToken, setCloudToken] = useState('');
   const [cloudBusy, setCloudBusy] = useState(false);
   const [vaultPass, setVaultPass] = useState('');
@@ -85,11 +85,11 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
       setFontScale(settings.fontScale || 1.0);
       setUseCoverPalette(settings.useCoverPalette !== false);
       setReducedMotion(Boolean(settings.reducedMotion));
-      setCloudRepo(settings.cloudSyncRepo || 'DALI951/lyricstage-sync');
+      setCloudRepo(settings.cloudSyncRepo || '');
       setCloudToken('');
       setMusicFolderDir(settings.musicFolderDir || '');
       setAutoMirrorMusic(settings.autoMirrorMusicFolder !== false);
-      setCloudDbUrl(settings.cloudDbUrl || 'https://modali.powerpme.com/lyricstage/api.php');
+      setCloudDbUrl(settings.cloudDbUrl || '');
       setCloudDbToken('');
       setDriveDir(settings.driveBackupDir || '');
       setDriveUrl(settings.driveBackupUrl || '');
@@ -989,7 +989,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
                 type="text"
                 value={cloudDbUrl}
                 onChange={(e) => setCloudDbUrl(e.target.value)}
-                placeholder="https://modali.powerpme.com/lyricstage/api.php"
+                placeholder="https://your-server.example.com/lyricstage/api.php"
               />
               <input
                 type="password"

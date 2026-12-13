@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import '../models/song.dart';
 import '../services/library_repo.dart';
 import '../services/lyric_parser.dart';
+import '../services/lyrics_fetcher.dart';
 import '../services/phone_media_bridge.dart';
 import '../services/player_controller.dart';
 import '../widgets/song_cover.dart';
@@ -137,6 +138,7 @@ class _EditSongScreenState extends State<EditSongScreen> {
   late final TextEditingController _lyricsCtrl;
   bool _saving = false;
   bool _pickingCover = false;
+  bool _fetchingLyrics = false;
 
   // Tap-to-Sync state
   late List<int?> _tapStamps;
@@ -195,6 +197,74 @@ class _EditSongScreenState extends State<EditSongScreen> {
       }
     } finally {
       if (mounted) setState(() => _pickingCover = false);
+    }
+  }
+
+  Future<void> _fetchSyncedLyrics() async {
+    if (_fetchingLyrics) return;
+    setState(() => _fetchingLyrics = true);
+    try {
+      final audioFile = widget.repo.getAudioFile(_song);
+      final res = await LyricsFetcher.resolveLocalTrackLyrics(
+        audioFile: audioFile,
+        title: _titleCtrl.text.trim().isNotEmpty ? _titleCtrl.text.trim() : _song.title,
+        artist: _artistCtrl.text.trim().isNotEmpty ? _artistCtrl.text.trim() : _song.artist,
+        durationSec: _song.durationSec,
+      );
+      if (!mounted) return;
+      if (res == null || !res.found || (res.cues.isEmpty && res.rawLyrics.isEmpty)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No embedded ID3 lyrics or LRCLIB match found for this track.'),
+          ),
+        );
+        return;
+      }
+
+      final latest = widget.repo.getById(_song.id) ?? _song;
+      final betterArtist = res.artist.isNotEmpty &&
+              (_artistCtrl.text.trim().isEmpty ||
+                  _artistCtrl.text.trim().toLowerCase() == 'local track' ||
+                  _artistCtrl.text.trim().toLowerCase() == 'unknown')
+          ? res.artist
+          : _artistCtrl.text.trim();
+      final updated = latest.copyWith(
+        artist: betterArtist,
+        rawLyrics: res.rawLyrics,
+        cues: res.cues,
+        timingSource: res.timingSource,
+        syncConfidence: res.synced ? 0.92 : null,
+        durationSec: latest.durationSec > 0 ? latest.durationSec : res.durationSec,
+        tracks: const {},
+      );
+      await widget.repo.upsertSong(updated, urgentSync: true);
+      if (!mounted) return;
+      setState(() {
+        _song = updated;
+        _lyricsCtrl.text = updated.rawLyrics;
+        if (betterArtist.isNotEmpty && _artistCtrl.text.trim() != betterArtist) {
+          _artistCtrl.text = betterArtist;
+        }
+        _tapStamps = List<int?>.filled(updated.cues.length, null);
+        _tapIndex = 0;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.synced
+                ? 'Loaded ${updated.cues.length} synced lines (${res.source})!'
+                : 'Loaded plain lyrics (${res.source}).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Lyric fetch failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _fetchingLyrics = false);
     }
   }
 
@@ -416,6 +486,31 @@ class _EditSongScreenState extends State<EditSongScreen> {
           ),
         ),
         const SizedBox(height: 14),
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Lyrics',
+                style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+              ),
+            ),
+            OutlinedButton.icon(
+              onPressed: (_fetchingLyrics || _saving) ? null : _fetchSyncedLyrics,
+              icon: _fetchingLyrics
+                  ? const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.auto_awesome_rounded, size: 16),
+              label: Text(
+                _fetchingLyrics ? 'Searching…' : 'Fetch Lyrics (LRCLIB / ID3)',
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
         TextField(
           controller: _lyricsCtrl,
           minLines: 10,

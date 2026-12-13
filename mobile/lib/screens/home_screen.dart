@@ -6,6 +6,7 @@ import '../models/song.dart';
 import '../services/gemini_client.dart';
 import '../services/library_repo.dart';
 import '../services/library_sort.dart';
+import '../services/lyrics_fetcher.dart';
 import '../services/media_importer.dart';
 import '../services/karaoke_schedule.dart';
 import '../services/phone_media_bridge.dart';
@@ -50,6 +51,7 @@ class _HomeScreenState extends State<HomeScreen> {
   final ValueNotifier<String?> _incomingShare = ValueNotifier<String?>(null);
 
   bool _busyTransform = false;
+  bool _busyFetchLyrics = false;
   bool _busyYtDownload = false;
   bool _busyAttach = false;
   String _ytDownloadMsg = '';
@@ -783,6 +785,74 @@ class _HomeScreenState extends State<HomeScreen> {
     );
   }
 
+  Future<void> _fetchLyricsForSong(SongRecord song) async {
+    if (_busyFetchLyrics) return;
+    setState(() => _busyFetchLyrics = true);
+    try {
+      final audioFile = widget.repo.getAudioFile(song);
+      final res = await LyricsFetcher.resolveLocalTrackLyrics(
+        audioFile: audioFile,
+        title: song.title,
+        artist: song.artist,
+        durationSec: song.durationSec,
+      );
+      if (!mounted) return;
+      if (res == null || !res.found || (res.cues.isEmpty && res.rawLyrics.isEmpty)) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('No embedded ID3 lyrics or LRCLIB match found for this track.'),
+          ),
+        );
+        return;
+      }
+      final latest = widget.repo.getById(song.id) ?? song;
+      final betterArtist = res.artist.isNotEmpty &&
+              (latest.artist.isEmpty ||
+                  latest.artist.toLowerCase() == 'local track' ||
+                  latest.artist.toLowerCase() == 'unknown')
+          ? res.artist
+          : latest.artist;
+      var updated = latest.copyWith(
+        artist: betterArtist,
+        rawLyrics: res.rawLyrics,
+        cues: res.cues,
+        timingSource: res.timingSource,
+        syncConfidence: res.synced ? 0.92 : null,
+        durationSec: latest.durationSec > 0 ? latest.durationSec : res.durationSec,
+        tracks: const {},
+      );
+      updated = await widget.repo.upsertSong(updated, urgentSync: true);
+      if (widget.sync.autoTranslateOnImport && widget.sync.geminiApiKey.isNotEmpty) {
+        updated = await MediaImporter.maybeAutoTranslateSong(
+          song: updated,
+          repo: widget.repo,
+          enabled: true,
+          targetLang: widget.sync.autoTranslateLang,
+          apiKey: widget.sync.geminiApiKey,
+          model: widget.sync.geminiModel,
+        );
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            res.synced
+                ? 'Loaded ${updated.cues.length} synced lines (${res.source})!'
+                : 'Loaded plain lyrics (${res.source}).',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not fetch lyrics: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyFetchLyrics = false);
+    }
+  }
+
   void _showVolumeSheet() {
     showModalBottomSheet(
       context: context,
@@ -798,13 +868,13 @@ class _HomeScreenState extends State<HomeScreen> {
             final p = widget.player;
             final deck = p.playingSong;
             return SafeArea(
-              child: Padding(
+              child: SingleChildScrollView(
                 padding: const EdgeInsets.all(20),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    const Text('Deck Controls',
+                    const Text('Deck & Practice Controls',
                         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800)),
                     const SizedBox(height: 12),
                     Row(
@@ -842,7 +912,116 @@ class _HomeScreenState extends State<HomeScreen> {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    // Pitch / Key Shift (-6 .. +6 semitones)
+                    Row(
+                      children: [
+                        const Icon(Icons.music_note_rounded, size: 17),
+                        const SizedBox(width: 6),
+                        const Text(
+                          'Key / Pitch Shift',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                        ),
+                        const Spacer(),
+                        if (p.pitchSemitones != 0)
+                          TextButton(
+                            onPressed: () => p.setPitchSemitones(0),
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('Reset'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        IconButton.filledTonal(
+                          onPressed: p.pitchSemitones > -6
+                              ? () => p.setPitchSemitones(p.pitchSemitones - 1)
+                              : null,
+                          icon: const Icon(Icons.remove, size: 18),
+                          tooltip: 'Lower 1 semitone',
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 16),
+                          child: Text(
+                            p.pitchSemitones == 0
+                                ? 'Original Key (0 st)'
+                                : '${p.pitchSemitones > 0 ? '+' : ''}${p.pitchSemitones} semitone${p.pitchSemitones.abs() == 1 ? '' : 's'}',
+                            style: const TextStyle(
+                              fontWeight: FontWeight.w700,
+                              fontFamily: 'monospace',
+                            ),
+                          ),
+                        ),
+                        IconButton.filledTonal(
+                          onPressed: p.pitchSemitones < 6
+                              ? () => p.setPitchSemitones(p.pitchSemitones + 1)
+                              : null,
+                          icon: const Icon(Icons.add, size: 18),
+                          tooltip: 'Raise 1 semitone',
+                        ),
+                      ],
+                    ),
                     const SizedBox(height: 12),
+                    // A-B Practice Loop
+                    Row(
+                      children: [
+                        const Icon(Icons.repeat_rounded, size: 17),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            p.hasActiveLoop
+                                ? 'A–B Loop (${formatDuration(p.loopA!)} → ${formatDuration(p.loopB!)})'
+                                : p.loopA != null
+                                    ? 'A–B Loop (A: ${formatDuration(p.loopA!)} · set B)'
+                                    : 'A–B Practice Loop',
+                            style: const TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (p.hasLoopPoints)
+                          TextButton(
+                            onPressed: p.clearLoop,
+                            style: TextButton.styleFrom(
+                              visualDensity: VisualDensity.compact,
+                            ),
+                            child: const Text('Clear'),
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton.tonalIcon(
+                          onPressed: deck == null ? null : () => p.setLoopA(),
+                          icon: const Icon(Icons.first_page_rounded, size: 16),
+                          label: Text(
+                            p.loopA != null
+                                ? 'A: ${formatDuration(p.loopA!)}'
+                                : 'Set A (${formatDuration(p.currentSec)})',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                        FilledButton.tonalIcon(
+                          onPressed: deck == null ? null : () => p.setLoopB(),
+                          icon: const Icon(Icons.last_page_rounded, size: 16),
+                          label: Text(
+                            p.loopB != null
+                                ? 'B: ${formatDuration(p.loopB!)}'
+                                : 'Set B (${formatDuration(p.currentSec)})',
+                            style: const TextStyle(fontSize: 12),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 14),
                     Row(
                       children: [
                         const Icon(Icons.bedtime_outlined, size: 17),
@@ -2140,7 +2319,48 @@ class _HomeScreenState extends State<HomeScreen> {
                           onPressed: () => _openEditSong(song, tapSync: true),
                         ),
                       ),
-                    if (_busyTransform)
+                    if (song.cues.isEmpty || song.timingSource == 'bpm')
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.auto_awesome_rounded, size: 14),
+                          label: Text(
+                            _busyFetchLyrics ? 'Searching…' : 'Fetch Lyrics',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _busyFetchLyrics ? null : () => _fetchLyricsForSong(song),
+                        ),
+                      ),
+                    if (widget.player.pitchSemitones != 0)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.music_note_rounded, size: 14),
+                          label: Text(
+                            'Key ${widget.player.pitchSemitones > 0 ? '+' : ''}${widget.player.pitchSemitones} st',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _showVolumeSheet,
+                        ),
+                      ),
+                    if (widget.player.hasLoopPoints)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 6),
+                        child: ActionChip(
+                          avatar: const Icon(Icons.repeat_rounded, size: 14),
+                          label: Text(
+                            widget.player.hasActiveLoop
+                                ? 'Loop ${formatDuration(widget.player.loopA!)}–${formatDuration(widget.player.loopB!)}'
+                                : 'Loop A ${formatDuration(widget.player.loopA!)}',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          visualDensity: VisualDensity.compact,
+                          onPressed: _showVolumeSheet,
+                        ),
+                      ),
+                    if (_busyTransform || _busyFetchLyrics)
                       const Padding(
                         padding: EdgeInsets.only(left: 6),
                         child: SizedBox(
@@ -2167,10 +2387,61 @@ class _HomeScreenState extends State<HomeScreen> {
         const Divider(height: 1, color: Color(0x1FFFFFFF)),
         Expanded(
           child: song.cues.isEmpty
-              ? const Center(
-                  child: Text(
-                    'No timed lyrics yet for this track.',
-                    style: TextStyle(color: Color(0x88FFE0F0)),
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.lyrics_outlined, size: 42, color: pal.accent),
+                        const SizedBox(height: 10),
+                        const Text(
+                          'No timed lyrics yet for this track.',
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xDDFFE0F0),
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 6),
+                        const Text(
+                          'Search embedded ID3 tags & free LRCLIB synced lyrics, or paste your own.',
+                          style: TextStyle(fontSize: 12, color: Color(0x88FFE0F0)),
+                          textAlign: TextAlign.center,
+                        ),
+                        const SizedBox(height: 16),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.center,
+                          children: [
+                            FilledButton.icon(
+                              onPressed: _busyFetchLyrics
+                                  ? null
+                                  : () => _fetchLyricsForSong(song),
+                              icon: _busyFetchLyrics
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.auto_awesome_rounded, size: 17),
+                              label: Text(
+                                _busyFetchLyrics
+                                    ? 'Searching LRCLIB…'
+                                    : 'Fetch Synced Lyrics (Free)',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: () => _openEditSong(song),
+                              icon: const Icon(Icons.edit_note_rounded, size: 17),
+                              label: const Text('Paste / Edit Lyrics'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 )
               : ListView.builder(

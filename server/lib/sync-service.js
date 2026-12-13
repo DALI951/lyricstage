@@ -597,7 +597,7 @@ function ghHeaders(token) {
 export async function ensurePrivateGitHubRepo(token, repoFullName, { createIfMissing = true, fetchImpl = fetch } = {}) {
   const cleanRepo = String(repoFullName || '').trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '');
   if (!REPO_NAME_RE.test(cleanRepo)) {
-    throw new Error('Repository must be in "owner/repo" format (e.g. DALI951/lyricstage-sync).');
+    throw new Error('Repository must be in "owner/repo" format (e.g. username/lyricstage-sync).');
   }
   if (!token) {
     throw new Error('GitHub Personal Access Token (with repo scope) is required.');

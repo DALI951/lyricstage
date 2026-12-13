@@ -53,14 +53,10 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
       text: widget.sync.pcLanUrl.isNotEmpty ? widget.sync.pcLanUrl : '',
     );
     _repoCtrl = TextEditingController(
-      text: widget.sync.cloudRepo.isNotEmpty
-          ? widget.sync.cloudRepo
-          : 'DALI951/lyricstage-sync',
+      text: widget.sync.cloudRepo,
     );
     _dbUrlCtrl = TextEditingController(
-      text: widget.sync.cloudDbUrl.isNotEmpty
-          ? widget.sync.cloudDbUrl
-          : 'https://modali.powerpme.com/lyricstage/api.php',
+      text: widget.sync.cloudDbUrl,
     );
     _driveUrlCtrl = TextEditingController(
       text: widget.sync.driveBackupUrl,
@@ -244,7 +240,7 @@ class _SyncSettingsScreenState extends State<SyncSettingsScreen> {
                     keyboardType: TextInputType.url,
                     decoration: const InputDecoration(
                       labelText: 'Cloud DB API URL',
-                      hintText: 'https://modali.powerpme.com/lyricstage/api.php',
+                      hintText: 'https://your-server.example.com/lyricstage/api.php',
                     ),
                   ),
                   const SizedBox(height: 8),

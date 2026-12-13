@@ -82,6 +82,10 @@ class PlayerController extends ChangeNotifier {
   double volume = 0.9;
   bool muted = false;
   double playbackRate = 1.0;
+  int pitchSemitones = 0; // -6 .. +6 semitones
+  double? loopA;
+  double? loopB;
+  bool _loopSeeking = false;
   bool shuffle = false;
   RepeatModeKind repeatMode = RepeatModeKind.off;
 
@@ -286,7 +290,9 @@ class PlayerController extends ChangeNotifier {
       } else if (_isBpmTimer) {
         final maxD = max(10.0, durationSec > 0 ? durationSec : (deck.durationSec > 0 ? deck.durationSec : 180.0));
         final next = currentSec + dt * playbackRate;
-        if (next >= maxD) {
+        if (hasActiveLoop && next >= loopB!) {
+          currentSec = loopA!;
+        } else if (next >= maxD) {
           currentSec = maxD;
           isPlaying = false;
           unawaited(_handleTrackEnded());
@@ -298,6 +304,9 @@ class PlayerController extends ChangeNotifier {
         final pos = _audio.position.inMilliseconds / 1000.0;
         _guardStall(pos);
         currentSec = pos;
+        if (hasActiveLoop && pos >= loopB! && !_loopSeeking) {
+          _triggerLoopSeek();
+        }
         _maybePersistPlaybackPosition();
         notifyListeners();
       }
@@ -605,6 +614,8 @@ class PlayerController extends ChangeNotifier {
     if (!isPlaying && _playingSongId != s.id) {
       _playingSongId = s.id;
       _ensureQueueIndex(s.id);
+      loopA = null;
+      loopB = null;
       currentSec = 0;
       durationSec = s.durationSec;
       _isBpmTimer = false;
@@ -642,6 +653,10 @@ class PlayerController extends ChangeNotifier {
     }
 
     _userTookControl();
+    if (_playingSongId != song.id) {
+      loopA = null;
+      loopB = null;
+    }
     // Stop previous engine cleanly
     await ytBridge.pause?.call();
     await _audio.stop();
@@ -758,6 +773,9 @@ class PlayerController extends ChangeNotifier {
         await _audio.setAudioSource(source);
         await _audio.setVolume(muted ? 0 : volume);
         await _audio.setSpeed(playbackRate);
+        try {
+          await _audio.setPitch(pitchFactorForSemitones(pitchSemitones));
+        } catch (_) {}
         if (clampedStart > 0) {
           await _audio.seek(Duration(milliseconds: (clampedStart * 1000).round()));
         }
@@ -901,6 +919,84 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  // ---- Practice Tools: Pitch / Key Shift & A-B Loop ----
+
+  static double pitchFactorForSemitones(int semitones) =>
+      pow(2.0, semitones.clamp(-6, 6) / 12.0).toDouble();
+
+  bool get hasActiveLoop =>
+      loopA != null && loopB != null && loopB! > loopA! + 0.35;
+
+  bool get hasLoopPoints => loopA != null || loopB != null;
+
+  Future<void> setPitchSemitones(int semitones) async {
+    final clamped = semitones.clamp(-6, 6);
+    pitchSemitones = clamped;
+    try {
+      await _audio.setPitch(pitchFactorForSemitones(clamped));
+    } catch (_) {}
+    notifyListeners();
+  }
+
+  void setLoopA([double? sec]) {
+    final maxD = durationSec > 0
+        ? durationSec
+        : (playingSong?.durationSec ?? 0) > 0
+            ? playingSong!.durationSec
+            : 36000.0;
+    final val = (sec ?? currentSec).clamp(0.0, maxD);
+    loopA = val;
+    if (loopB != null && loopB! <= val + 0.35) {
+      loopB = null;
+    }
+    notifyListeners();
+  }
+
+  void setLoopB([double? sec]) {
+    final maxD = durationSec > 0
+        ? durationSec
+        : (playingSong?.durationSec ?? 0) > 0
+            ? playingSong!.durationSec
+            : 36000.0;
+    final val = (sec ?? currentSec).clamp(0.0, maxD);
+    loopA ??= 0.0;
+    if (val <= loopA! + 0.35) {
+      // If user tapped B before A, treat the new earlier point as A and old A as B.
+      final oldA = loopA!;
+      if (oldA > val + 0.35) {
+        loopA = val;
+        loopB = oldA;
+      } else {
+        loopB = min(maxD, loopA! + 1.0);
+      }
+    } else {
+      loopB = val;
+    }
+    notifyListeners();
+  }
+
+  void clearLoop() {
+    if (loopA == null && loopB == null) return;
+    loopA = null;
+    loopB = null;
+    notifyListeners();
+  }
+
+  void _triggerLoopSeek() {
+    final target = loopA;
+    if (target == null) return;
+    _loopSeeking = true;
+    currentSec = target;
+    unawaited(() async {
+      try {
+        await _audio.seek(Duration(milliseconds: (target * 1000).round()));
+      } catch (_) {
+      } finally {
+        _loopSeeking = false;
+      }
+    }());
+  }
+
   void toggleShuffle() {
     shuffle = !shuffle;
     notifyListeners();
@@ -958,6 +1054,11 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _handleTrackEnded() async {
+    if (hasActiveLoop && playingSong != null) {
+      await seekTo(loopA!);
+      if (!isPlaying) await togglePlay();
+      return;
+    }
     if (sleepTimerMode == SleepTimerMode.endOfTrack) {
       cancelSleepTimer();
       isPlaying = false;

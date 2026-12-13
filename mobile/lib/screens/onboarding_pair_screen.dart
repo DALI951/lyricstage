@@ -25,7 +25,7 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
   final _codeCtrl = TextEditingController();
   final _setupCodeCtrl = TextEditingController();
   final _setupPinCtrl = TextEditingController();
-  final _repoCtrl = TextEditingController(text: 'DALI951/lyricstage-sync');
+  final _repoCtrl = TextEditingController();
   final _tokenCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
@@ -227,7 +227,7 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                             ),
                           ),
                           Text(
-                            'First-time setup · Sync from PC',
+                            'Welcome · Choose how you want to start',
                             style: TextStyle(color: Color(0xCCFFE0F0), fontSize: 13),
                           ),
                         ],
@@ -235,36 +235,88 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                     ),
                   ],
                 ),
+                const SizedBox(height: 18),
+                Container(
+                  padding: const EdgeInsets.all(16),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.06),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: const Color(0x44FF8CC6)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      const Text(
+                        'Start Offline Right Away',
+                        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                      ),
+                      const SizedBox(height: 4),
+                      const Text(
+                        'No account or PC required. Download YouTube/Suno tracks, scan phone MP3s with free synced LRCLIB/ID3 lyrics, and pair or add cloud sync anytime later in the Sync tab.',
+                        style: TextStyle(fontSize: 12.2, color: Color(0xCCFFE0F0), height: 1.4),
+                      ),
+                      const SizedBox(height: 12),
+                      FilledButton.icon(
+                        onPressed: _working
+                            ? null
+                            : () async {
+                                await widget.sync.markOnboardingComplete();
+                                if (mounted) widget.onDone();
+                              },
+                        icon: const Icon(Icons.play_arrow_rounded),
+                        label: const Text('Start Offline (Local Only)'),
+                        style: FilledButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
                 const SizedBox(height: 22),
                 const Text(
-                  'Pair with your PC once to pull your Gemini API key, cloud vault, synced karaoke songs, and local MP3s automatically.',
-                  style: TextStyle(color: Color(0xB8FFE0F0), height: 1.45),
+                  'Or sync an existing PC / Cloud library:',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xDDFFE0F0),
+                  ),
                 ),
-                const SizedBox(height: 18),
-                SegmentedButton<int>(
-                  segments: const [
-                    ButtonSegment(
-                      value: 0,
-                      icon: Icon(Icons.wifi, size: 16),
-                      label: Text('PC Wi-Fi'),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      selected: _tab == 0,
+                      avatar: const Icon(Icons.wifi, size: 16),
+                      label: const Text('PC Wi-Fi'),
+                      onSelected: (_) => setState(() {
+                        _tab = 0;
+                        _error = null;
+                        _success = null;
+                      }),
                     ),
-                    ButtonSegment(
-                      value: 1,
-                      icon: Icon(Icons.lock_outline, size: 16),
-                      label: Text('Setup Code'),
+                    ChoiceChip(
+                      selected: _tab == 1,
+                      avatar: const Icon(Icons.lock_outline, size: 16),
+                      label: const Text('Setup Code'),
+                      onSelected: (_) => setState(() {
+                        _tab = 1;
+                        _error = null;
+                        _success = null;
+                      }),
                     ),
-                    ButtonSegment(
-                      value: 2,
-                      icon: Icon(Icons.cloud_outlined, size: 16),
-                      label: Text('Manual'),
+                    ChoiceChip(
+                      selected: _tab == 2,
+                      avatar: const Icon(Icons.cloud_outlined, size: 16),
+                      label: const Text('GitHub Cloud'),
+                      onSelected: (_) => setState(() {
+                        _tab = 2;
+                        _error = null;
+                        _success = null;
+                      }),
                     ),
                   ],
-                  selected: {_tab},
-                  onSelectionChanged: (s) => setState(() {
-                    _tab = s.first;
-                    _error = null;
-                    _success = null;
-                  }),
                 ),
                 const SizedBox(height: 18),
                 if (_tab == 0) ...[
@@ -334,7 +386,7 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                     controller: _urlCtrl,
                     decoration: const InputDecoration(
                       labelText: 'PC Wi-Fi Address',
-                      hintText: '10.235.107.40:4785 or 192.168.1.50:4785',
+                      hintText: '192.168.1.50:4785',
                       prefixIcon: Icon(Icons.computer),
                     ),
                     keyboardType: TextInputType.url,
@@ -437,7 +489,7 @@ class _OnboardingPairScreenState extends State<OnboardingPairScreen> {
                     controller: _repoCtrl,
                     decoration: const InputDecoration(
                       labelText: 'Private GitHub Sync Repo (owner/repo)',
-                      hintText: 'DALI951/lyricstage-sync',
+                      hintText: 'username/lyricstage-sync',
                       prefixIcon: Icon(Icons.lock_outline),
                     ),
                   ),

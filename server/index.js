@@ -101,6 +101,7 @@ import {
   resolveMusicFolderDir,
 } from './lib/music-folder.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
+import { resolveLocalTrackLyrics } from './lib/local-lyrics.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
 import { downloadRemoteAudioUrl, downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
@@ -2299,13 +2300,42 @@ app.post(
         ? path.basename(audioFile.originalname, path.extname(audioFile.originalname))
         : '';
 
-      const parsed = parseLyricBlock(rawLyrics, {
-        title: req.body?.title?.trim() || defaultTitleFromFile || undefined,
-        artist: req.body?.artist?.trim() || '',
+      // If an audio file was attached without pasted lyrics, automatically check
+      // embedded ID3/FLAC tags and free LRCLIB synced lyrics!
+      let autoLyricsResult = null;
+      if (savedAudio && !rawLyrics) {
+        const audioPath = getMediaFilePath(songId, savedAudio.fileName);
+        autoLyricsResult = await resolveLocalTrackLyrics({
+          filePath: audioPath,
+          title: req.body?.title?.trim() || defaultTitleFromFile,
+          artist: req.body?.artist?.trim() || '',
+          durationSec,
+        }).catch(() => null);
+      }
+
+      const resolvedTitle =
+        req.body?.title?.trim() || autoLyricsResult?.title || defaultTitleFromFile || undefined;
+      const resolvedArtist = req.body?.artist?.trim() || autoLyricsResult?.artist || '';
+      const resolvedRawLyrics = rawLyrics || autoLyricsResult?.rawLyrics || '';
+
+      const parsed = parseLyricBlock(resolvedRawLyrics, {
+        title: resolvedTitle,
+        artist: resolvedArtist,
         styleTags: req.body?.styleTags?.trim() || '',
         bpm: bpmOverride,
-        durationSec,
+        durationSec: durationSec || autoLyricsResult?.durationSec || 0,
       });
+
+      const finalCues =
+        autoLyricsResult?.found && autoLyricsResult.synced && autoLyricsResult.cues?.length > 0
+          ? autoLyricsResult.cues
+          : parsed.cues;
+      const finalTimingSource =
+        autoLyricsResult?.found && autoLyricsResult.synced && autoLyricsResult.cues?.length > 0
+          ? autoLyricsResult.timingSource
+          : parsed.cues.length > 0
+            ? 'bpm'
+            : 'none';
 
       const mood = inferMood({
         title: parsed.title,
@@ -2328,17 +2358,17 @@ app.post(
         coverFile: savedCover?.fileName || '',
         coverUrl: savedCover ? mediaUrl(songId, savedCover.fileName) : '',
         avatarUrl: '',
-        durationSec: parsed.durationSec,
+        durationSec: parsed.durationSec || autoLyricsResult?.durationSec || 0,
         bpm: parsed.bpm,
         styleTags: parsed.styleTags,
         displayTags: parsed.displayTags,
         rawLyrics: parsed.rawLyrics,
         sections: parsed.sections,
-        cues: parsed.cues,
+        cues: finalCues,
         tracks: {},
         sourceLanguage: 'auto',
-        timingSource: parsed.cues.length > 0 ? 'bpm' : 'none',
-        syncConfidence: null,
+        timingSource: finalTimingSource,
+        syncConfidence: autoLyricsResult?.synced ? 0.92 : null,
         syncOffsetMs: 0,
         mood,
         favorite: false,
@@ -2531,6 +2561,59 @@ app.post('/api/songs/:id/sync', async (req, res) => {
       error: err?.message || 'AI vocal sync failed.',
       code: err?.code || 'SYNC_ERROR',
     });
+  }
+});
+
+app.post('/api/songs/:id/fetch-lyrics', async (req, res) => {
+  try {
+    const song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+
+    const audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : '';
+    const titleOverride = String(req.body?.title || '').trim();
+    const artistOverride = String(req.body?.artist || '').trim();
+    const result = await resolveLocalTrackLyrics({
+      filePath: audioPath && fs.existsSync(audioPath) ? audioPath : '',
+      title: titleOverride || song.title,
+      artist: artistOverride || song.artist,
+      durationSec: song.durationSec || 0,
+    });
+
+    if (!result || !result.found || (!result.cues?.length && !result.rawLyrics)) {
+      return res.status(404).json({
+        error: 'No embedded ID3 lyrics or LRCLIB match found for this track.',
+      });
+    }
+
+    const patch = {
+      rawLyrics: result.rawLyrics,
+      cues: result.cues,
+      timingSource: result.timingSource,
+      syncConfidence: result.synced ? 0.92 : null,
+      tracks: {},
+    };
+    if (result.durationSec > 0 && !(song.durationSec > 0)) {
+      patch.durationSec = result.durationSec;
+    }
+    if (
+      result.artist &&
+      (!song.artist || /^(local track|custom track|unknown)$/i.test(song.artist.trim()))
+    ) {
+      patch.artist = result.artist;
+    }
+
+    let updated = updateSong(song.id, patch);
+    const autoTr = await maybeAutoTranslateSong(updated.id).catch(() => null);
+    if (autoTr) updated = autoTr;
+
+    res.json({
+      ok: true,
+      source: result.source,
+      synced: result.synced,
+      song: updated,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Failed to fetch lyrics.' });
   }
 });
 

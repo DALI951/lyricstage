@@ -178,6 +178,12 @@ export const api = {
       body: JSON.stringify(opts),
     }),
 
+  fetchSongLyrics: (id, opts = {}) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/fetch-lyrics`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
   transformSong: (id, { mode, targetLang, force = false }) =>
     requestJson(`/api/songs/${encodeURIComponent(id)}/transform`, {
       method: 'POST',
