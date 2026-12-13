@@ -121,6 +121,7 @@ export function summarizeSong(song) {
     avatarUrl: song.avatarUrl || '',
     coverUrl: song.coverUrl || '',
     hasAudio: Boolean(song.audioUrl || song.youtubeId),
+    hasStems: Boolean(song.stems?.instrumentalUrl && song.stems?.vocalsUrl),
     audioUrl: song.audioUrl || '',
     youtubeId: song.youtubeId || '',
     durationSec: song.durationSec || 0,
@@ -551,6 +552,13 @@ function mergeTwoSongs(local, incoming) {
       return p && fs.existsSync(p);
     })()
   );
+  const hasLocalStemsOnDisk = Boolean(
+    local.stems?.instrumentalFile && local.stems?.vocalsFile && (() => {
+      const pi = getMediaFilePath(local.id, local.stems.instrumentalFile);
+      const pv = getMediaFilePath(local.id, local.stems.vocalsFile);
+      return pi && pv && fs.existsSync(pi) && fs.existsSync(pv);
+    })()
+  );
 
   const mergedCues = keepLoserCues ? loser.cues : winner.cues || loser.cues || [];
   const mergedTracks = mergeTrackMaps(
@@ -587,6 +595,7 @@ function mergeTwoSongs(local, incoming) {
         (winner.youtubeId ? `https://i.ytimg.com/vi/${winner.youtubeId}/hqdefault.jpg` : ''),
     avatarFile: local.avatarFile || '',
     avatarUrl: local.avatarUrl || '',
+    stems: hasLocalStemsOnDisk ? local.stems : undefined,
   };
 }
 

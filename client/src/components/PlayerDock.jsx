@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   Download,
   FileUp,
+  Film,
   Heart,
   ListMusic,
   Maximize2,
@@ -76,6 +77,7 @@ export default function PlayerDock({
   onAttachAudio,
   onImportSubtitles,
   onOpenEdit,
+  onOpenVideoExport = null,
   onOpenStudio,
   onOpenQueue,
   onToggleFocus,
@@ -546,6 +548,19 @@ export default function PlayerDock({
                         <a href={api.exportUrl(song.id, { format: 'ass', track: primaryTrack, secondary: secondaryTrack })} className="btn-ghost btn-xs" download title="VLC / ffmpeg progressive \\kf karaoke wipe">
                           <Download size={12} /> .ASS
                         </a>
+                        {onOpenVideoExport && (
+                          <button
+                            type="button"
+                            className="btn-ghost btn-xs"
+                            onClick={() => {
+                              setSyncMenuOpen(false);
+                              onOpenVideoExport();
+                            }}
+                            title="Render 9:16 or 16:9 karaoke MP4 video"
+                          >
+                            <Film size={12} /> .MP4
+                          </button>
+                        )}
                       </div>
                     </>
                   )}

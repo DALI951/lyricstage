@@ -1,11 +1,30 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Mic, MicOff, Repeat, RotateCcw, Sliders, Sparkles, Volume2, X } from 'lucide-react';
+import {
+  Disc3,
+  Loader2,
+  Mic,
+  MicOff,
+  Radio,
+  RefreshCw,
+  Repeat,
+  RotateCcw,
+  Sliders,
+  Sparkles,
+  Trash2,
+  Volume2,
+  X,
+} from 'lucide-react';
 import { EQ_BANDS, EQ_PRESETS, MicPitchMonitor } from '../lib/audio-engine.js';
 import { formatTime } from '../lib/karaoke.js';
 
 export default function AudioStudioDrawer({
   open,
+  song = null,
   hasHtmlAudio,
+  stemsStatus = null,
+  stemJob = null,
+  stemMode = 'original', // 'original' | 'instrumental' | 'vocals'
+  stemGuideLevel = 0, // 0..1 guide vocals blend during instrumental mode
   vocalRemoval,
   eqGains,
   eqPreset,
@@ -15,6 +34,12 @@ export default function AudioStudioDrawer({
   loopB,
   currentSec,
   onClose,
+  onStemModeChange = null,
+  onStemGuideLevelChange = null,
+  onSeparateStems = null,
+  onDeleteStems = null,
+  onRefreshStemsStatus = null,
+  onOpenRecordStudio = null,
   onVocalRemovalChange,
   onEqBandChange,
   onSelectEqPreset,
@@ -89,12 +114,155 @@ export default function AudioStudioDrawer({
         <div className="drawer-body">
           {!hasHtmlAudio && (
             <div className="studio-notice">
-              Vocal Remover, EQ &amp; Reverb apply to <strong>Suno AI</strong> &amp; <strong>local audio</strong> tracks (YouTube iframe blocks browser audio hooks). A-B Loop &amp; Mic Pitch Tuner work everywhere!
+              AI Stems, Vocal Remover, EQ &amp; Reverb apply to <strong>Suno AI</strong> &amp; <strong>local audio</strong> tracks (attach or download MP3 first). A-B Loop &amp; Mic Pitch Tuner work everywhere!
             </div>
           )}
 
-          {/* Mid/Side Vocal Remover */}
+          {/* True AI Vocal / Instrumental Stems (Optional Local Demucs) */}
           <section className={`studio-card ${!hasHtmlAudio ? 'is-dim' : ''}`}>
+            <div className="sc-row-head">
+              <span className="sc-label">
+                <Disc3 size={13} /> AI Vocal / Instrumental Stems
+              </span>
+              {song?.stems?.instrumentalUrl ? (
+                <span className="mono-val" style={{ color: 'var(--accent)' }}>
+                  {stemMode === 'instrumental' ? 'Instrumental' : stemMode === 'vocals' ? 'Vocals Only' : 'Full Mix'}
+                </span>
+              ) : stemJob?.status === 'running' ? (
+                <span className="mono-val">{stemJob.progress || 0}%</span>
+              ) : (
+                <span className="mono-val">{stemsStatus?.available ? 'Demucs Ready' : 'Optional'}</span>
+              )}
+            </div>
+
+            {song?.stems?.instrumentalUrl ? (
+              <>
+                <div className="studio-quick-row">
+                  {[
+                    { id: 'original', label: 'Full Mix' },
+                    { id: 'instrumental', label: 'AI Instrumental' },
+                    { id: 'vocals', label: 'AI Vocals' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      disabled={!hasHtmlAudio}
+                      className={`chip-mini ${stemMode === opt.id ? 'active' : ''}`}
+                      onClick={() => onStemModeChange?.(opt.id)}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                  {onDeleteStems && (
+                    <button
+                      type="button"
+                      className="chip-mini"
+                      onClick={() => onDeleteStems(song.id)}
+                      title="Delete cached AI stems to free disk space"
+                      style={{ marginLeft: 'auto' }}
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  )}
+                </div>
+                {stemMode === 'instrumental' && (
+                  <div style={{ marginTop: 10 }}>
+                    <div className="sc-row-head" style={{ marginBottom: 4 }}>
+                      <span className="studio-hint" style={{ margin: 0 }}>Guide Vocals Blend</span>
+                      <span className="mono-val">{Math.round(stemGuideLevel * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.02"
+                      value={stemGuideLevel}
+                      disabled={!hasHtmlAudio}
+                      onChange={(e) => onStemGuideLevelChange?.(parseFloat(e.target.value))}
+                      className="studio-slider"
+                    />
+                  </div>
+                )}
+                <p className="studio-hint">
+                  True AI-separated stems cached locally ({song.stems.model || 'htdemucs'}). Works with EQ, Reverb &amp; Sing/Record!
+                </p>
+              </>
+            ) : stemJob?.status === 'running' ? (
+              <div style={{ marginTop: 6 }}>
+                <div className="stem-progress-track">
+                  <div className="stem-progress-fill" style={{ width: `${Math.max(6, stemJob.progress || 5)}%` }} />
+                </div>
+                <p className="studio-hint" style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+                  <Loader2 size={12} className="spin" />
+                  <span>{stemJob.message || 'Separating vocals & instrumental…'}</span>
+                </p>
+              </div>
+            ) : stemsStatus?.available ? (
+              <>
+                <button
+                  type="button"
+                  className="btn-accent btn-sm full-w"
+                  disabled={!hasHtmlAudio || !song?.id}
+                  onClick={() => song?.id && onSeparateStems?.(song.id)}
+                  style={{ marginTop: 6 }}
+                >
+                  <Sparkles size={13} />
+                  Separate AI Stems (Demucs)
+                </button>
+                <p className="studio-hint">
+                  Splits vocals &amp; clean studio backing locally on your PC and caches them for this song.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="studio-hint" style={{ marginTop: 4 }}>
+                  Want true studio-grade vocal removal? Install free local <strong>Demucs</strong> once:
+                </p>
+                <div className="stem-install-cmd">
+                  <code>pip install demucs</code>
+                  {onRefreshStemsStatus && (
+                    <button
+                      type="button"
+                      className="chip-mini"
+                      onClick={onRefreshStemsStatus}
+                      title="Re-check if Demucs is installed"
+                    >
+                      <RefreshCw size={11} /> Re-check
+                    </button>
+                  )}
+                </div>
+                <p className="studio-hint">Until then, use the instant Mid/Side Vocal Remover below.</p>
+              </>
+            )}
+          </section>
+
+          {/* Sing & Record Studio Launcher */}
+          {onOpenRecordStudio && (
+            <section className={`studio-card ${!hasHtmlAudio ? 'is-dim' : ''}`}>
+              <div className="sc-row-head">
+                <span className="sc-label">
+                  <Radio size={13} /> Sing &amp; Record Cover
+                </span>
+                <button
+                  type="button"
+                  className="chip-mini active"
+                  disabled={!hasHtmlAudio || !song?.id}
+                  onClick={() => {
+                    onClose?.();
+                    onOpenRecordStudio();
+                  }}
+                >
+                  Open Recorder
+                </button>
+              </div>
+              <p className="studio-hint">
+                Record your voice over the backing track with automatic mic latency calibration &amp; WAV export.
+              </p>
+            </section>
+          )}
+
+          {/* Mid/Side Vocal Remover */}
+          <section className={`studio-card ${!hasHtmlAudio || stemMode !== 'original' ? 'is-dim' : ''}`}>
             <div className="sc-row-head">
               <span className="sc-label">
                 <Sparkles size={13} /> Vocal Remover (Mid/Side)

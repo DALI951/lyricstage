@@ -203,6 +203,7 @@ export const api = {
     }),
 
   // Live LAN Remote SSE helpers
+  getRemoteState: () => requestJson('/api/remote/state'),
   pushRemoteState: (payload) =>
     requestJson('/api/remote/state', { method: 'POST', body: JSON.stringify(payload) }),
   sendRemoteCommand: (command, payload = {}) =>
@@ -210,6 +211,42 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ command, ...payload }),
     }),
+
+  // Optional Local AI Stem Separation (Demucs)
+  getStemsStatus: () => requestJson('/api/stems/status'),
+  getSongStems: (id) => requestJson(`/api/songs/${encodeURIComponent(id)}/stems`),
+  separateSongStems: (id, { force = false, model = '' } = {}) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/stems/separate`, {
+      method: 'POST',
+      body: JSON.stringify({ force, ...(model ? { model } : {}) }),
+    }),
+  deleteSongStems: (id) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/stems`, { method: 'DELETE' }),
+
+  // Karaoke Lyric Video Export (9:16 / 16:9 / 1:1 MP4)
+  getVideoExportStatus: () => requestJson('/api/export-video/status'),
+  exportSongVideoBlob: async (id, payload = {}) => {
+    const res = await fetch(`/api/songs/${encodeURIComponent(id)}/export-video`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      let msg = `Video export failed (${res.status})`;
+      try {
+        const j = await res.json();
+        if (j?.error) msg = j.error;
+      } catch {
+        // ignore
+      }
+      throw new Error(msg);
+    }
+    const cd = res.headers.get('content-disposition') || '';
+    const m = /filename="([^"]+)"/i.exec(cd);
+    const filename = m ? m[1] : 'lyricstage-karaoke.mp4';
+    const blob = await res.blob();
+    return { blob, filename };
+  },
 
   // Bidirectional Phone LAN & Private GitHub Cloud Sync
   getSyncStatus: () => requestJson('/api/sync/status'),

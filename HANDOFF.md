@@ -4,8 +4,27 @@ _Updated 2026-12-13_
 
 ## State
 
-- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), Milestone 2 (`4f10719`), and Milestone 3 (auto-fetched synced LRCLIB & embedded ID3/FLAC lyrics on PC + Android, mobile A–B practice loop & ±6 semitone pitch/key shift, and clean first-run onboarding with personal defaults removed).
-- `npm test`: 30/30 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
+- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), Milestone 2 (`4f10719`), Milestone 3 (`e7accf4`), and Milestone 4 (optional local AI vocal/instrumental stem separation via Demucs, Sing & Record Studio with automatic mic latency calibration & WAV mixdown, 9:16/16:9/1:1 karaoke lyric video MP4 export via bundled FFmpeg, and live-synced Party / TV Cast full-screen stage mode).
+- `npm test`: 37/37 pass (including real end-to-end 9:16 MP4 FFmpeg smoke render). `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
+
+## Done in Milestone 4 (2026-12-13)
+
+- **Optional Local AI Vocal / Instrumental Stem Separation (Desktop):**
+  - Added `server/lib/stem-separator.js` with non-cached Demucs auto-detection (`DEMUCS_PATH`, PATH/Python Scripts, `python -m demucs`), 2-stem `--two-stems=vocals` (`htdemucs`) execution, tqdm progress parsing over SSE (`stems_progress` / `stems_ready`), MP3 stem encoding via `convertAudioToMp3`, and local disk cache management (`stem_vocals.mp3`, `stem_instrumental.mp3`).
+  - Added `GET /api/stems/status`, `GET /api/songs/:id/stems`, `POST /api/songs/:id/stems/separate`, and `DELETE /api/songs/:id/stems` in `server/index.js`; preserved local stems across cloud/LAN merges in `server/lib/library-store.js`.
+  - Upgraded `AudioStudioDrawer.jsx` and `App.jsx` with seamless **Full Mix / AI Instrumental / AI Vocals** switching (preserving exact playback position & DSP chain), a **Guide Vocals Blend** slider synced to the main deck, live progress bar, and graceful `pip install demucs` setup instructions when Demucs isn't installed.
+- **Sing & Record Studio with Mic Latency Calibration:**
+  - Added `client/src/lib/recorder.js` (pure 16-bit PCM WAV encoder, 4-click transient peak detector `detectClapLatencyMs` + `runAutoLatencyCalibration`, and `OfflineAudioContext` aligned mixdown with peak normalization).
+  - Added `client/src/components/RecordStudioModal.jsx` with live synced karaoke teleprompter, 3-2-1 countdown, live mic level meter, AI Instrumental or Original backing selection, persistent latency calibration (`-300..+500 ms` + Auto-Calibrate), real-time aligned preview with vocal/backing gain sliders, and local `.WAV` download (Mixed Cover or Vocals Only).
+- **Karaoke Lyric Video Export (9:16 Reels/TikTok, 16:9 YouTube, 1:1 Square):**
+  - Added `ffmpeg-static` direct fallback in `findFfmpegBinary()` (`server/lib/youtube-extractor.js`) so video export works out of the box in both Electron and Node dev/start mode.
+  - Extended `exportSongAss` (`server/lib/subtitle-io.js`) with custom `PlayResX`/`PlayResY`, optional Title/Artist header overlay, and clip trim shifting.
+  - Added `server/lib/video-exporter.js` + `GET /api/export-video/status` & `POST /api/songs/:id/export-video` rendering blurred cover backdrop + centered cover card + progressive `\kf` karaoke wipe subtitles muxed with Original or AI Instrumental audio into H.264/AAC MP4.
+  - Added `client/src/components/VideoExportModal.jsx` with live aspect preview, track/dual-line selectors, full-song or custom clip / A–B loop trim, and live SSE render progress.
+- **Party / TV Cast Mode (Full-Screen LAN Lyric Stage):**
+  - Added `GET /api/remote/state` and TV LAN URL metadata (`tvLanUrls`, `tvLocalUrl`, `sseClients`) in `/api/network-info`.
+  - Wired live deck state broadcasting (`POST /api/remote/state` + 1.5s playing heartbeat) and remote command handling (`togglePlay`, `next`, `prev`, `seek`) in `client/src/App.jsx`.
+  - Added `client/src/components/TvCastStage.jsx` (routed at `/tv`, `/party`, or `?mode=tv` in `client/src/main.jsx`) featuring 60fps local clock interpolation, full-bleed `MoodStageCanvas`, cinema-scale `KaraokeLine` word sweep, dual-track translations, countdown ring, and auto-hiding hover controls, plus `client/src/components/TvCastModal.jsx` in the top bar for one-click LAN URL copy or second-monitor/Chromecast window launch.
 
 ## Done in Milestone 3 (2026-12-13)
 

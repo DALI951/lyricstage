@@ -3968,3 +3968,611 @@ kbd {
   font-size: 12.5px;
   font-weight: 600;
 }
+
+/* ---------------------------------------------------------------------------
+   Milestone 4: AI Stems, Sing & Record Studio, Lyric Video Export, Party TV
+   --------------------------------------------------------------------------- */
+
+.stem-progress-track {
+  width: 100%;
+  height: 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.stem-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--accent, #ff8cc6), var(--accent-2, #8b5cf6));
+  transition: width 0.25s ease;
+}
+
+.stem-install-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: rgba(0, 0, 0, 0.34);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.stem-install-cmd code {
+  font-size: 12px;
+  color: #ffd0ea;
+  user-select: all;
+}
+
+/* Sing & Record Studio Modal */
+.modal-record {
+  width: min(720px, calc(100vw - 28px));
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.rec-prompter {
+  border-radius: 16px;
+  padding: 16px 18px;
+  margin-bottom: 14px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.rec-prompter.is-live {
+  border-color: rgba(251, 113, 133, 0.55);
+  box-shadow: 0 0 28px rgba(251, 113, 133, 0.18);
+}
+
+.rec-prompter-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.rec-prompter.is-live .rec-prompter-meta > span:first-child {
+  color: #fb7185;
+}
+
+.rec-countdown-big {
+  font-size: 56px;
+  font-weight: 800;
+  text-align: center;
+  color: var(--accent, #ff8cc6);
+  line-height: 1.1;
+  padding: 8px 0;
+}
+
+.rec-prompter-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-align: center;
+  padding: 6px 4px;
+}
+
+.rec-line-active {
+  font-size: 21px;
+  font-weight: 700;
+  color: #fff;
+  line-height: 1.3;
+}
+
+.rec-line-sub {
+  font-size: 14px;
+  color: var(--accent, #ffb3db);
+}
+
+.rec-line-next {
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.rec-level-wrap {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: #fb7185;
+}
+
+.rec-level-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.rec-level-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #34d399, #fbbf24 70%, #fb7185);
+  transition: width 0.06s linear;
+}
+
+.rec-controls-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.rec-mix-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 8px;
+}
+
+.rec-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  justify-content: flex-end;
+}
+
+.btn-danger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 12px;
+  border: 1px solid rgba(251, 113, 133, 0.5);
+  background: linear-gradient(135deg, #e11d48, #be123c);
+  color: #fff;
+  font-weight: 700;
+  font-size: 13.5px;
+  cursor: pointer;
+}
+
+.btn-danger:hover {
+  filter: brightness(1.08);
+}
+
+/* Karaoke Lyric Video Export Modal */
+.modal-video-export {
+  width: min(820px, calc(100vw - 28px));
+  max-height: 90vh;
+  overflow-y: auto;
+}
+
+.video-export-layout {
+  display: grid;
+  grid-template-columns: 1.15fr 0.85fr;
+  gap: 16px;
+  align-items: start;
+}
+
+.video-export-options {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.video-select-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.video-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.video-preview-col {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+}
+
+.video-preview-frame {
+  position: relative;
+  width: 100%;
+  max-height: 360px;
+  border-radius: 16px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 14px 20px;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.55);
+}
+
+.video-preview-frame.aspect-9-16 {
+  width: 202px;
+  aspect-ratio: 9 / 16;
+}
+
+.video-preview-frame.aspect-16-9 {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+}
+
+.video-preview-frame.aspect-1-1 {
+  width: 260px;
+  aspect-ratio: 1 / 1;
+}
+
+.video-preview-bg {
+  position: absolute;
+  inset: -16px;
+  width: calc(100% + 32px);
+  height: calc(100% + 32px);
+  object-fit: cover;
+  filter: blur(18px) brightness(0.45) saturate(1.25);
+  z-index: 0;
+}
+
+.video-preview-scrim {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(0, 0, 0, 0.42), rgba(0, 0, 0, 0.18) 45%, rgba(0, 0, 0, 0.65));
+  z-index: 1;
+}
+
+.video-preview-header,
+.video-preview-art,
+.video-preview-lyrics {
+  position: relative;
+  z-index: 2;
+}
+
+.video-preview-header {
+  text-align: center;
+  width: 100%;
+}
+
+.vp-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.vp-artist {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.video-preview-art {
+  width: 44%;
+  max-width: 120px;
+  aspect-ratio: 1 / 1;
+  object-fit: cover;
+  border-radius: 10px;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.55);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+}
+
+.video-preview-lyrics {
+  text-align: center;
+  padding: 0 6px;
+}
+
+.vp-line {
+  font-size: 13px;
+  font-weight: 800;
+  text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+  line-height: 1.25;
+}
+
+.vp-sub {
+  font-size: 10.5px;
+  color: rgba(255, 255, 255, 0.85);
+  margin-top: 3px;
+}
+
+/* Party / TV Cast Modal */
+.modal-tv-cast {
+  width: min(620px, calc(100vw - 28px));
+}
+
+.tv-url-hero {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.35);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.tv-url-code {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 700;
+  color: #fff;
+  word-break: break-all;
+  user-select: all;
+}
+
+.tv-alt-urls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tv-tips-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-muted);
+  padding: 0 4px;
+}
+
+/* Full-Screen Party / TV Cast Stage (/tv) */
+.tv-stage-root {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--bg-deep, #09070f);
+  color: #fff;
+  font-family: var(--font-ui, 'Plus Jakarta Sans', system-ui, sans-serif);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+}
+
+.tv-top-bar {
+  position: relative;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24px 36px 0;
+  gap: 16px;
+}
+
+.tv-song-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 18px 10px 10px;
+  border-radius: 999px;
+  background: rgba(10, 8, 18, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(16px);
+  max-width: 68vw;
+}
+
+.tv-cover {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.tv-cover-fallback {
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, var(--accent, #ff8cc6), var(--accent-2, #8b5cf6));
+  color: #fff;
+}
+
+.tv-song-meta {
+  min-width: 0;
+}
+
+.tv-song-title {
+  font-size: 18px;
+  font-weight: 800;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-song-artist {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.72);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tv-conn-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.tv-conn-badge.is-live {
+  background: rgba(52, 211, 153, 0.16);
+  border-color: rgba(52, 211, 153, 0.45);
+  color: #86efac;
+}
+
+.tv-lyrics-center {
+  position: relative;
+  z-index: 4;
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px 6vw;
+  text-align: center;
+}
+
+.tv-standby {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  max-width: 640px;
+}
+
+.tv-standby-icon {
+  color: var(--accent, #ff8cc6);
+  opacity: 0.9;
+}
+
+.tv-standby h1 {
+  margin: 0;
+  font-size: clamp(28px, 4vw, 48px);
+  font-weight: 800;
+}
+
+.tv-standby p {
+  margin: 0;
+  font-size: clamp(15px, 1.8vw, 22px);
+  color: rgba(255, 255, 255, 0.72);
+  line-height: 1.5;
+}
+
+.tv-cue-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(16px, 2.6vh, 30px);
+  width: 100%;
+  max-width: 1280px;
+}
+
+.tv-line-prev {
+  font-size: calc(clamp(18px, 2.2vw, 30px) * var(--tv-scale, 1.15));
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.34);
+  line-height: 1.3;
+  transition: opacity 0.3s ease;
+}
+
+.tv-line-active-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.tv-line-active {
+  font-family: var(--font-lyrics, 'Plus Jakarta Sans', system-ui, sans-serif);
+  font-size: calc(clamp(32px, 4.6vw, 68px) * var(--tv-scale, 1.15));
+  font-weight: var(--lyric-weight, 800);
+  letter-spacing: var(--lyric-tracking, -0.02em);
+  line-height: 1.22;
+  text-shadow: 0 8px 34px rgba(0, 0, 0, 0.65);
+}
+
+.tv-line-waiting {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.tv-line-secondary {
+  font-size: calc(clamp(19px, 2.4vw, 34px) * var(--tv-scale, 1.15));
+  font-weight: 600;
+  color: var(--accent, #ffb3db);
+  opacity: 0.94;
+  text-shadow: 0 4px 18px rgba(0, 0, 0, 0.6);
+}
+
+.tv-line-next {
+  font-size: calc(clamp(20px, 2.6vw, 36px) * var(--tv-scale, 1.15));
+  font-weight: 600;
+  color: rgba(255, 255, 255, 0.56);
+  line-height: 1.3;
+}
+
+.tv-line-after {
+  font-size: calc(clamp(16px, 1.9vw, 25px) * var(--tv-scale, 1.15));
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.28);
+}
+
+.tv-countdown {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  font-size: 20px;
+  color: rgba(255, 255, 255, 0.8);
+}
+
+.tv-countdown-ring {
+  width: 88px;
+  height: 88px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 40px;
+  font-weight: 800;
+  color: #fff;
+  border: 3px solid var(--accent, #ff8cc6);
+  background: rgba(255, 140, 198, 0.16);
+  box-shadow: 0 0 36px var(--lit-glow, rgba(255, 140, 198, 0.45));
+}
+
+.tv-hover-controls {
+  position: relative;
+  z-index: 6;
+  margin: 0 auto 24px;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 14px;
+  border-radius: 999px;
+  background: rgba(12, 10, 20, 0.76);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  backdrop-filter: blur(16px);
+  opacity: 0;
+  transform: translateY(10px);
+  pointer-events: none;
+  transition: opacity 0.25s ease, transform 0.25s ease;
+}
+
+.tv-hover-controls.is-visible,
+.tv-hover-controls:hover {
+  opacity: 1;
+  transform: translateY(0);
+  pointer-events: auto;
+}
+
+.tv-ctrl-sep {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.tv-select {
+  height: 28px;
+  padding: 0 8px;
+  font-size: 12px;
+  border-radius: 999px;
+}
+
+@media (max-width: 780px) {
+  .rec-controls-grid,
+  .video-export-layout {
+    grid-template-columns: 1fr;
+  }
+}

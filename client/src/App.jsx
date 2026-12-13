@@ -4,6 +4,7 @@ import {
   BookOpen,
   Captions,
   ChevronDown,
+  Film,
   Globe,
   Image as ImageIcon,
   Languages,
@@ -11,6 +12,7 @@ import {
   Loader2,
   PictureInPicture2,
   Plus,
+  Radio,
   RefreshCw,
   Search,
   Settings,
@@ -37,6 +39,9 @@ import AudioStudioDrawer from './components/AudioStudioDrawer.jsx';
 import QueuePanel from './components/QueuePanel.jsx';
 import InsightsModal from './components/InsightsModal.jsx';
 import PosterModal from './components/PosterModal.jsx';
+import RecordStudioModal from './components/RecordStudioModal.jsx';
+import VideoExportModal from './components/VideoExportModal.jsx';
+import TvCastModal from './components/TvCastModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import LoginGate from './components/LoginGate.jsx';
 
@@ -119,6 +124,9 @@ export default function App() {
   const [queueOpen, setQueueOpen] = useState(false);
   const [insightsOpen, setInsightsOpen] = useState(false);
   const [posterOpen, setPosterOpen] = useState(false);
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [videoExportOpen, setVideoExportOpen] = useState(false);
+  const [tvCastOpen, setTvCastOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState(null);
@@ -158,6 +166,13 @@ export default function App() {
   const [loopA, setLoopA] = useState(null);
   const [loopB, setLoopB] = useState(null);
 
+  // Optional AI Stems (Demucs) & Video Export Progress
+  const [stemsStatus, setStemsStatus] = useState(null);
+  const [stemJobs, setStemJobs] = useState({});
+  const [stemMode, setStemMode] = useState('original'); // 'original' | 'instrumental' | 'vocals'
+  const [stemGuideLevel, setStemGuideLevel] = useState(0);
+  const [videoExportProgress, setVideoExportProgress] = useState(null);
+
   const [busyAction, setBusyAction] = useState(null); // 'sync' | 'english' | 'phonetic' | 'mood' | 'lang:...'
   const [toast, setToast] = useState(null);
 
@@ -177,6 +192,9 @@ export default function App() {
 
   // Refs for 60fps smooth clock & Web Audio FFT
   const audioRef = useRef(null);
+  const guideVocalsRef = useRef(null);
+  const pendingStemSwitchRef = useRef(null);
+  const remoteCmdRef = useRef({});
   const ytRef = useRef(null);
   const isPlayingRef = useRef(false);
   isPlayingRef.current = isPlaying;
@@ -516,6 +534,62 @@ export default function App() {
       }
     });
 
+    es.addEventListener('stems_progress', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        if (!data.songId) return;
+        setStemJobs((prev) => ({ ...prev, [data.songId]: data }));
+        if (data.status === 'error' && data.message) {
+          showToast(data.message, 'error', 5200);
+        }
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('stems_ready', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        if (data.song) {
+          applyUpdatedSong(data.song);
+          refreshLibrary().catch(() => {});
+        }
+        if (data.songId) {
+          setStemJobs((prev) => {
+            const next = { ...prev };
+            delete next[data.songId];
+            return next;
+          });
+        }
+        showToast('AI vocal & instrumental stems ready!', 'good', 4200);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('video_export_progress', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        setVideoExportProgress(data);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('command', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        if (data.command === 'togglePlay') remoteCmdRef.current.togglePlay?.();
+        else if (data.command === 'next') remoteCmdRef.current.next?.(true);
+        else if (data.command === 'prev') remoteCmdRef.current.prev?.();
+        else if (data.command === 'seek' && Number.isFinite(Number(data.sec))) {
+          remoteCmdRef.current.seek?.(Number(data.sec));
+        }
+      } catch {
+        // ignore
+      }
+    });
+
     return () => es.close();
   }, [applyUpdatedSong, refreshLibrary, showToast]);
 
@@ -571,22 +645,131 @@ export default function App() {
   const isViewingPlaying = Boolean(activeSong && deckSong && activeSong.id === deckSong.id);
   const isViewingOther = Boolean(activeSong && playingSong && activeSong.id !== playingSong.id);
 
+  // Check local Demucs AI stem availability when Audio Studio opens
+  const refreshStemsStatus = useCallback(() => {
+    api
+      .getStemsStatus()
+      .then((res) => setStemsStatus(res))
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (studioOpen) refreshStemsStatus();
+  }, [studioOpen, refreshStemsStatus]);
+
+  // Reset stemMode if the newly active deck track does not have separated stems
+  useEffect(() => {
+    if (!deckSong?.stems?.instrumentalUrl && stemMode !== 'original') {
+      setStemMode('original');
+    }
+  }, [deckSong?.id, deckSong?.stems?.instrumentalUrl, stemMode]);
+
+  const activeDeckAudioUrl = useMemo(() => {
+    if (!deckSong) return '';
+    if (stemMode === 'instrumental' && deckSong.stems?.instrumentalUrl) {
+      return deckSong.stems.instrumentalUrl;
+    }
+    if (stemMode === 'vocals' && deckSong.stems?.vocalsUrl) {
+      return deckSong.stems.vocalsUrl;
+    }
+    return deckSong.audioUrl || '';
+  }, [deckSong, stemMode]);
+
+  const hasGuideVocalsActive = Boolean(
+    stemMode === 'instrumental' && stemGuideLevel > 0.01 && deckSong?.stems?.vocalsUrl
+  );
+
+  const handleStemModeChange = useCallback(
+    (nextMode) => {
+      if (nextMode === stemMode) return;
+      const el = audioRef.current;
+      if (el && deckSong?.id) {
+        pendingStemSwitchRef.current = {
+          songId: deckSong.id,
+          sec: el.currentTime || 0,
+          wasPlaying: !el.paused,
+        };
+      }
+      setStemMode(nextMode);
+    },
+    [stemMode, deckSong?.id]
+  );
+
+  const handleSeparateStems = useCallback(
+    async (songId) => {
+      try {
+        const res = await api.separateSongStems(songId);
+        if (res.cached && res.song) {
+          applyUpdatedSong(res.song);
+          showToast('Cached AI stems loaded!', 'good', 2400);
+        } else if (res.job) {
+          setStemJobs((prev) => ({ ...prev, [songId]: res.job }));
+          showToast('AI stem separation started (Demucs)…', 'info', 3400);
+        }
+      } catch (err) {
+        showToast(err?.message || 'Could not start AI stem separation.', 'error', 5200);
+      }
+    },
+    [applyUpdatedSong, showToast]
+  );
+
+  const handleDeleteStems = useCallback(
+    async (songId) => {
+      try {
+        if (deckSong?.id === songId && stemMode !== 'original') {
+          handleStemModeChange('original');
+        }
+        const res = await api.deleteSongStems(songId);
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          refreshLibrary().catch(() => {});
+        }
+        showToast('Cached AI stems deleted.', 'info', 2200);
+      } catch (err) {
+        showToast(err?.message || 'Could not delete stems.', 'error');
+      }
+    },
+    [deckSong?.id, stemMode, handleStemModeChange, applyUpdatedSong, refreshLibrary, showToast]
+  );
+
   // Sync volume/mute/speed/pitch + Web Audio Studio DSP params on the single playback deck
   useEffect(() => {
     const pitchRatio = Math.pow(2, pitchSemitones / 12);
+    const rate = Math.max(0.5, Math.min(2.0, playbackRate * pitchRatio));
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
       audioRef.current.preservesPitch = pitchSemitones === 0;
-      audioRef.current.playbackRate = Math.max(0.5, Math.min(2.0, playbackRate * pitchRatio));
+      audioRef.current.playbackRate = rate;
+    }
+    if (guideVocalsRef.current) {
+      guideVocalsRef.current.volume = muted ? 0 : Math.min(1, volume * stemGuideLevel);
+      guideVocalsRef.current.preservesPitch = pitchSemitones === 0;
+      guideVocalsRef.current.playbackRate = rate;
+      if (hasGuideVocalsActive && isPlaying && audioRef.current) {
+        const target = audioRef.current.currentTime || 0;
+        if (Math.abs((guideVocalsRef.current.currentTime || 0) - target) > 0.08) {
+          try {
+            guideVocalsRef.current.currentTime = target;
+          } catch {
+            // ignore
+          }
+        }
+        if (guideVocalsRef.current.paused) {
+          guideVocalsRef.current.play().catch(() => {});
+        }
+      } else if (!guideVocalsRef.current.paused) {
+        guideVocalsRef.current.pause();
+      }
     }
     ytRef.current?.setVolume?.(volume);
     ytRef.current?.setMuted?.(muted);
     ytRef.current?.setPlaybackRate?.(playbackRate);
-  }, [volume, muted, playbackRate, pitchSemitones, deckSong?.id]);
+  }, [volume, muted, playbackRate, pitchSemitones, deckSong?.id, stemGuideLevel, hasGuideVocalsActive, isPlaying]);
 
   useEffect(() => {
-    reactiveRef.current.setVocalRemoval(vocalRemoval);
-  }, [vocalRemoval]);
+    // Disable Mid/Side vocal remover automatically when playing isolated AI stems
+    reactiveRef.current.setVocalRemoval(stemMode === 'original' ? vocalRemoval : 0);
+  }, [vocalRemoval, stemMode]);
 
   useEffect(() => {
     reactiveRef.current.setEqGains(eqGains);
@@ -855,6 +1038,13 @@ export default function App() {
       setCurrentSec(clamped);
       if (hasPlayingHtmlAudio && audioRef.current) {
         audioRef.current.currentTime = clamped;
+        if (guideVocalsRef.current && hasGuideVocalsActive) {
+          try {
+            guideVocalsRef.current.currentTime = clamped;
+          } catch {
+            // ignore
+          }
+        }
       } else if (isPlayingYouTube && ytRef.current) {
         ytClockRef.current = { lastPollPerf: performance.now(), lastYtTime: clamped };
         ytRef.current.seekTo(clamped);
@@ -967,6 +1157,73 @@ export default function App() {
     },
     [showToast]
   );
+
+  // Broadcast live playback state for Party / TV Cast Mode (SSE /api/remote/state)
+  const pushLiveRemoteState = useCallback(
+    (overrideSec = null) => {
+      const tSec =
+        overrideSec !== null
+          ? overrideSec
+          : hasPlayingHtmlAudio && audioRef.current
+            ? audioRef.current.currentTime || 0
+            : currentSec;
+      api
+        .pushRemoteState({
+          songId: deckSong?.id || '',
+          title: deckSong?.title || '',
+          artist: deckSong?.artist || '',
+          coverUrl: deckSong?.coverUrl || '',
+          isPlaying,
+          currentSec: tSec,
+          durationSec: durationSec || deckSong?.durationSec || 0,
+          playbackRate,
+          syncOffsetMs: deckSong?.syncOffsetMs || 0,
+          primaryTrack,
+          secondaryTrack,
+          mood: effectiveMood,
+        })
+        .catch(() => {});
+    },
+    [
+      deckSong?.id,
+      deckSong?.title,
+      deckSong?.artist,
+      deckSong?.coverUrl,
+      deckSong?.durationSec,
+      deckSong?.syncOffsetMs,
+      hasPlayingHtmlAudio,
+      isPlaying,
+      currentSec,
+      durationSec,
+      playbackRate,
+      primaryTrack,
+      secondaryTrack,
+      effectiveMood,
+    ]
+  );
+
+  // Push immediately on song/play/track/mood changes
+  useEffect(() => {
+    pushLiveRemoteState();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [deckSong?.id, isPlaying, primaryTrack, secondaryTrack, playbackRate, deckSong?.syncOffsetMs, effectiveMood?.id]);
+
+  // Lightweight 1.5s sync heartbeat while playing so Party / TV browsers stay locked in
+  useEffect(() => {
+    if (!isPlaying || !deckSong?.id) return undefined;
+    const id = setInterval(() => pushLiveRemoteState(), 1500);
+    return () => clearInterval(id);
+  }, [isPlaying, deckSong?.id, pushLiveRemoteState]);
+
+  remoteCmdRef.current = {
+    togglePlay,
+    next: handleNextSong,
+    prev: handlePrevSong,
+    seek: (sec) => {
+      seekToSec(sec);
+      pushLiveRemoteState(sec);
+    },
+  };
 
   // Sleep timer countdown ticker
   useEffect(() => {
@@ -1907,8 +2164,18 @@ export default function App() {
     return key;
   };
 
-  const anyModalOpen = addOpen || settingsOpen || editOpen || insightsOpen || posterOpen || paletteOpen;
+  const anyModalOpen =
+    addOpen ||
+    settingsOpen ||
+    editOpen ||
+    insightsOpen ||
+    posterOpen ||
+    recordOpen ||
+    videoExportOpen ||
+    tvCastOpen ||
+    paletteOpen;
   const studioActive =
+    stemMode !== 'original' ||
     vocalRemoval > 0.02 ||
     reverbMix > 0.02 ||
     pitchSemitones !== 0 ||
@@ -1962,9 +2229,25 @@ export default function App() {
       {/* Hidden HTML5 Audio Engine (bound strictly to deckSong so browsing never stops audio) */}
       <audio
         ref={audioRef}
-        src={hasPlayingHtmlAudio ? deckSong.audioUrl : undefined}
+        src={hasPlayingHtmlAudio ? activeDeckAudioUrl : undefined}
         preload="auto"
         onCanPlay={(e) => {
+          const sw = pendingStemSwitchRef.current;
+          if (sw && deckSong && sw.songId === deckSong.id) {
+            pendingStemSwitchRef.current = null;
+            try {
+              e.currentTarget.currentTime = sw.sec;
+            } catch {
+              // ignore
+            }
+            setCurrentSec(sw.sec);
+            if (sw.wasPlaying) {
+              reactiveRef.current.attach(e.currentTarget);
+              reactiveRef.current.resume();
+              e.currentTarget.play().catch(() => {});
+            }
+            return;
+          }
           const req = pendingAutoPlayRef.current;
           if (req && deckSong && req.songId === deckSong.id) {
             pendingAutoPlayRef.current = null;
@@ -1977,8 +2260,21 @@ export default function App() {
         onPlay={() => {
           reactiveRef.current.resume();
           setIsPlaying(true);
+          if (guideVocalsRef.current && hasGuideVocalsActive) {
+            try {
+              guideVocalsRef.current.currentTime = audioRef.current?.currentTime || 0;
+            } catch {
+              // ignore
+            }
+            guideVocalsRef.current.play().catch(() => {});
+          }
         }}
-        onPause={() => setIsPlaying(false)}
+        onPause={() => {
+          setIsPlaying(false);
+          if (guideVocalsRef.current && !guideVocalsRef.current.paused) {
+            guideVocalsRef.current.pause();
+          }
+        }}
         onEnded={handleTrackEnded}
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
@@ -2003,6 +2299,14 @@ export default function App() {
         onError={() => {
           if (hasPlayingHtmlAudio) showToast('Could not play audio file.', 'error');
         }}
+      />
+
+      {/* Optional synced Guide Vocals stem (active when blending guide vocals over AI Instrumental) */}
+      <audio
+        ref={guideVocalsRef}
+        src={deckSong?.stems?.vocalsUrl || undefined}
+        preload="none"
+        style={{ display: 'none' }}
       />
 
       {/* Full-bleed Living Mood Canvas Background */}
@@ -2262,8 +2566,38 @@ export default function App() {
               >
                 <ImageIcon size={16} />
               </button>
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={() => setVideoExportOpen(true)}
+                title="Export Karaoke Lyric Video (9:16 Reels / 16:9 YouTube MP4)"
+              >
+                <Film size={16} />
+              </button>
+              {hasViewedHtmlAudio && (
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={() => {
+                    if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+                    setRecordOpen(true);
+                  }}
+                  title="Sing & Record Cover (with Mic Latency Calibration)"
+                >
+                  <Radio size={16} />
+                </button>
+              )}
             </>
           )}
+
+          <button
+            type="button"
+            className="icon-btn"
+            onClick={() => setTvCastOpen(true)}
+            title="Party / TV Cast Mode (Full-Screen LAN Lyric Stage)"
+          >
+            <Tv size={16} />
+          </button>
 
           <button
             type="button"
@@ -2492,6 +2826,10 @@ export default function App() {
           if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
           setEditOpen(true);
         }}
+        onOpenVideoExport={() => {
+          if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
+          setVideoExportOpen(true);
+        }}
         onOpenStudio={() => setStudioOpen((v) => !v)}
         onOpenQueue={() => setQueueOpen((v) => !v)}
         onToggleFocus={() => setFocusMode((f) => !f)}
@@ -2595,7 +2933,12 @@ export default function App() {
 
       <AudioStudioDrawer
         open={studioOpen}
+        song={deckSong}
         hasHtmlAudio={hasPlayingHtmlAudio}
+        stemsStatus={stemsStatus}
+        stemJob={deckSong?.id ? stemJobs[deckSong.id] || null : null}
+        stemMode={stemMode}
+        stemGuideLevel={stemGuideLevel}
         vocalRemoval={vocalRemoval}
         eqGains={eqGains}
         eqPreset={eqPreset}
@@ -2605,6 +2948,15 @@ export default function App() {
         loopB={loopB}
         currentSec={currentSec}
         onClose={() => setStudioOpen(false)}
+        onStemModeChange={handleStemModeChange}
+        onStemGuideLevelChange={setStemGuideLevel}
+        onSeparateStems={handleSeparateStems}
+        onDeleteStems={handleDeleteStems}
+        onRefreshStemsStatus={refreshStemsStatus}
+        onOpenRecordStudio={() => {
+          if (audioRef.current && !audioRef.current.paused) audioRef.current.pause();
+          setRecordOpen(true);
+        }}
         onVocalRemovalChange={setVocalRemoval}
         onEqBandChange={(idx, val) => {
           setEqPreset('custom');
@@ -2630,6 +2982,8 @@ export default function App() {
           setLoopB(null);
         }}
         onResetAll={() => {
+          if (stemMode !== 'original') handleStemModeChange('original');
+          setStemGuideLevel(0);
           setVocalRemoval(0);
           setEqPreset('flat');
           setEqGains([0, 0, 0, 0, 0]);
@@ -2693,6 +3047,35 @@ export default function App() {
         primaryTrack={primaryTrack}
         secondaryTrack={secondaryTrack}
         onClose={() => setPosterOpen(false)}
+      />
+
+      <RecordStudioModal
+        open={recordOpen}
+        song={activeSong || deckSong}
+        primaryTrack={primaryTrack}
+        secondaryTrack={secondaryTrack}
+        initialStartSec={isViewingPlaying ? currentSec : 0}
+        onClose={() => setRecordOpen(false)}
+        onNotify={showToast}
+      />
+
+      <VideoExportModal
+        open={videoExportOpen}
+        song={activeSong || deckSong}
+        mood={effectiveMood}
+        primaryTrack={primaryTrack}
+        secondaryTrack={secondaryTrack}
+        loopA={loopA}
+        loopB={loopB}
+        progressEvent={videoExportProgress}
+        onClose={() => setVideoExportOpen(false)}
+        onNotify={showToast}
+      />
+
+      <TvCastModal
+        open={tvCastOpen}
+        onClose={() => setTvCastOpen(false)}
+        onNotify={showToast}
       />
 
       <CommandPalette

@@ -318,27 +318,57 @@ export function exportSongVtt(song, trackKey = 'original', secondaryKey = 'none'
  * Exports SubStation Alpha `.ass` with true progressive `\kf` karaoke highlight tags
  * matching the song's active mood palette — works directly in VLC, mpv & ffmpeg!
  */
-export function exportSongAss(song, trackKey = 'original', secondaryKey = 'none') {
+export function exportSongAss(song, trackKey = 'original', secondaryKey = 'none', options = {}) {
   const offset = song.syncOffsetMs || 0;
+  const playResX = Number(options.playResX) || 1920;
+  const playResY = Number(options.playResY) || 1080;
+  const isVertical = playResY > playResX;
+  const fontSize = Number(options.fontSize) || (isVertical ? 58 : 64);
+  const secondaryFontSize = Number(options.secondaryFontSize) || (isVertical ? 36 : 38);
+  const marginH = Number(options.marginH) || (isVertical ? 72 : 80);
+  const marginV = Number(options.marginV) || (isVertical ? 320 : 108);
+  const secMarginV = Number(options.secondaryMarginV) || Math.max(40, marginV - Math.round(fontSize * 1.15));
+  const trimStartMs = Math.max(0, Number(options.trimStartMs) || 0);
+  const trimEndMs = Number(options.trimEndMs) > trimStartMs ? Number(options.trimEndMs) : null;
+  const showHeader = Boolean(options.showHeader);
+  const totalDurationMs = Math.max(
+    1000,
+    Number(options.totalDurationMs) ||
+      (trimEndMs ? trimEndMs - trimStartMs : Math.round((song.durationSec || 240) * 1000))
+  );
+
   const palette = song.mood?.palette || {};
   const litColor = hexToAssBgr(palette.lit || '#ffb3db', '00');
   const unlitColor = hexToAssBgr('#e5e7eb', '55');
   const outlineColor = hexToAssBgr(palette.bgDeep || '#0a0810', '18');
   const subColor = hexToAssBgr('#ffffff', '28');
+  const titleColor = hexToAssBgr('#ffffff', '00');
+  const artistColor = hexToAssBgr(palette.accent || '#ffb3db', '18');
+
+  const titleFontSize = isVertical ? 48 : 42;
+  const artistFontSize = isVertical ? 30 : 28;
+  const headerTopMargin = isVertical ? 115 : 54;
+  const artistTopMargin = headerTopMargin + titleFontSize + 14;
 
   const header = [
     '[Script Info]',
     `Title: ${song.title || 'LyricStage Karaoke'}`,
     'ScriptType: v4.00+',
     'WrapStyle: 0',
-    'PlayResX: 1920',
-    'PlayResY: 1080',
+    `PlayResX: ${playResX}`,
+    `PlayResY: ${playResY}`,
     'ScaledBorderAndShadow: yes',
     '',
     '[V4+ Styles]',
     'Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding',
-    `Style: Karaoke,Plus Jakarta Sans,64,${litColor},${unlitColor},${outlineColor},&H80000000,-1,0,0,0,100,100,0,0,1,3.2,1.8,2,80,80,108,1`,
-    `Style: Secondary,Plus Jakarta Sans,38,${subColor},${subColor},${outlineColor},&H80000000,0,0,0,0,100,100,0,0,1,2.2,1.2,2,80,80,52,1`,
+    `Style: Karaoke,Plus Jakarta Sans,${fontSize},${litColor},${unlitColor},${outlineColor},&H80000000,-1,0,0,0,100,100,0,0,1,3.2,1.8,2,${marginH},${marginH},${marginV},1`,
+    `Style: Secondary,Plus Jakarta Sans,${secondaryFontSize},${subColor},${subColor},${outlineColor},&H80000000,0,0,0,0,100,100,0,0,1,2.2,1.2,2,${marginH},${marginH},${secMarginV},1`,
+    ...(showHeader
+      ? [
+          `Style: TitleHeader,Plus Jakarta Sans,${titleFontSize},${titleColor},${titleColor},${outlineColor},&H80000000,-1,0,0,0,100,100,0,0,1,2.4,1.2,8,${marginH},${marginH},${headerTopMargin},1`,
+          `Style: ArtistHeader,Plus Jakarta Sans,${artistFontSize},${artistColor},${artistColor},${outlineColor},&H80000000,0,0,0,0,100,100,0,0,1,1.8,1.0,8,${marginH},${marginH},${artistTopMargin},1`,
+        ]
+      : []),
     '',
     '[Events]',
     'Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text',
@@ -346,15 +376,33 @@ export function exportSongAss(song, trackKey = 'original', secondaryKey = 'none'
 
   const escapeAss = (t) => String(t || '').replace(/\r?\n/g, '\\N').replace(/[{}]/g, '');
 
+  if (showHeader) {
+    const endFull = formatAssTime(totalDurationMs);
+    if (song.title) {
+      header.push(`Dialogue: 2,0:00:00.00,${endFull},TitleHeader,,0,0,0,,${escapeAss(song.title)}`);
+    }
+    if (song.artist) {
+      header.push(`Dialogue: 2,0:00:00.00,${endFull},ArtistHeader,,0,0,0,,${escapeAss(song.artist)}`);
+    }
+  }
+
   for (const cue of song.cues || []) {
-    const startMs = Math.max(0, cue.startMs + offset);
-    const endMs = Math.max(startMs + 450, cue.endMs + offset);
+    const rawStartMs = Math.max(0, cue.startMs + offset);
+    const rawEndMs = Math.max(rawStartMs + 450, cue.endMs + offset);
+    if (trimEndMs !== null && rawStartMs >= trimEndMs) continue;
+    if (rawEndMs <= trimStartMs) continue;
+
+    const startMs = Math.max(0, rawStartMs - trimStartMs);
+    const endMs = Math.max(
+      startMs + 300,
+      (trimEndMs !== null ? Math.min(rawEndMs, trimEndMs) : rawEndMs) - trimStartMs
+    );
     const start = formatAssTime(startMs);
     const end = formatAssTime(endMs);
 
     let karaokeText = '';
     if (trackKey === 'original' && Array.isArray(cue.words) && cue.words.length > 0) {
-      let prevEnd = startMs;
+      let prevEnd = rawStartMs;
       const tokens = [];
       for (const w of cue.words) {
         const ws = Math.max(prevEnd, w.startMs + offset);

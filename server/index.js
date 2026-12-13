@@ -102,6 +102,14 @@ import {
 } from './lib/music-folder.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { resolveLocalTrackLyrics } from './lib/local-lyrics.js';
+import {
+  detectStemEngine,
+  getStemJob,
+  removeSongStemFiles,
+  resolveCachedStems,
+  separateSongStems,
+} from './lib/stem-separator.js';
+import { renderSongLyricVideo, VIDEO_ASPECTS } from './lib/video-exporter.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
 import { downloadRemoteAudioUrl, downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
@@ -453,6 +461,9 @@ app.get('/api/network-info', (_req, res) => {
     localUrl: `http://127.0.0.1:${port}`,
     lanUrls: interfaces.map((i) => i.url),
     lanInterfaces: interfaces,
+    tvLocalUrl: `http://127.0.0.1:${port}/tv`,
+    tvLanUrls: interfaces.map((i) => `${i.url}/tv`),
+    sseClients: _sseClients.size,
     hasFfmpeg: Boolean(findFfmpegBinary()),
   });
 });
@@ -817,6 +828,10 @@ app.get('/api/remote/stream', (req, res) => {
     clearInterval(keepAlive);
     _sseClients.delete(res);
   });
+});
+
+app.get('/api/remote/state', (_req, res) => {
+  res.json({ state: _latestRemoteState });
 });
 
 app.post('/api/remote/state', (req, res) => {
@@ -1247,6 +1262,227 @@ app.get('/api/songs/:id/export', (req, res) => {
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
   res.setHeader('Content-Disposition', `attachment; filename="${safeDownloadFilename(song.title, 'lrc')}"`);
   return res.send(content);
+});
+
+// ---------------------------------------------------------------------------
+// Optional Local AI Stem Separation (Demucs)
+// ---------------------------------------------------------------------------
+
+app.get('/api/stems/status', (_req, res) => {
+  const status = detectStemEngine();
+  res.json({
+    available: status.available,
+    engine: status.engine,
+    model: status.model,
+    installHint: status.installHint,
+    hasFfmpeg: Boolean(findFfmpegBinary()),
+  });
+});
+
+app.get('/api/songs/:id/stems', (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found.' });
+  const mediaDir = ensureSongMediaDir(song.id);
+  const cached = resolveCachedStems(song, mediaDir);
+  const job = getStemJob(song.id);
+  res.json({
+    stems: cached
+      ? {
+          engine: cached.engine,
+          model: cached.model,
+          vocalsFile: cached.vocalsFile,
+          instrumentalFile: cached.instrumentalFile,
+          vocalsUrl: mediaUrl(song.id, cached.vocalsFile),
+          instrumentalUrl: mediaUrl(song.id, cached.instrumentalFile),
+          createdAt: cached.createdAt,
+        }
+      : null,
+    job: job
+      ? {
+          songId: job.songId,
+          status: job.status,
+          stage: job.stage,
+          progress: job.progress,
+          message: job.message,
+        }
+      : null,
+  });
+});
+
+app.post('/api/songs/:id/stems/separate', requireLocalOnly, async (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found.' });
+  const force = Boolean(req.body?.force);
+  const mediaDir = ensureSongMediaDir(song.id);
+
+  if (!force) {
+    const cached = resolveCachedStems(song, mediaDir);
+    if (cached) {
+      return res.json({
+        cached: true,
+        song,
+        stems: song.stems,
+      });
+    }
+  }
+
+  const audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    return res.status(400).json({
+      error: 'This track has no local audio file yet. Attach an MP3/WAV or download YouTube audio first.',
+    });
+  }
+
+  const engine = detectStemEngine();
+  if (!engine.available) {
+    return res.status(400).json({
+      code: 'DEMUCS_NOT_INSTALLED',
+      error: `Local AI stem separator (Demucs) is not installed on this PC. ${engine.installHint}`,
+      installHint: engine.installHint,
+    });
+  }
+
+  const existingJob = getStemJob(song.id);
+  if (existingJob) {
+    return res.status(202).json({
+      started: true,
+      alreadyRunning: true,
+      job: {
+        songId: existingJob.songId,
+        status: existingJob.status,
+        stage: existingJob.stage,
+        progress: existingJob.progress,
+        message: existingJob.message,
+      },
+    });
+  }
+
+  const model = String(req.body?.model || '').trim() || undefined;
+  const onProgress = (evt) => broadcastSse('stems_progress', evt);
+
+  separateSongStems({
+    songId: song.id,
+    audioPath,
+    mediaDir,
+    title: song.title,
+    artist: song.artist,
+    model,
+    onProgress,
+  })
+    .then((result) => {
+      const stems = {
+        ...result,
+        vocalsUrl: mediaUrl(song.id, result.vocalsFile),
+        instrumentalUrl: mediaUrl(song.id, result.instrumentalFile),
+      };
+      const updated = updateSong(song.id, { stems });
+      broadcastSse('stems_ready', { songId: song.id, song: updated, stems });
+    })
+    .catch((err) => {
+      broadcastSse('stems_progress', {
+        songId: song.id,
+        status: 'error',
+        stage: 'error',
+        progress: 0,
+        message: err?.message || 'AI stem separation failed.',
+      });
+    });
+
+  return res.status(202).json({
+    started: true,
+    job: {
+      songId: song.id,
+      status: 'running',
+      stage: 'separating',
+      progress: 5,
+      message: 'Starting Demucs AI vocal/instrumental separation…',
+    },
+  });
+});
+
+app.delete('/api/songs/:id/stems', requireLocalOnly, (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found.' });
+  const mediaDir = ensureSongMediaDir(song.id);
+  removeSongStemFiles(mediaDir);
+  const updated = updateSong(song.id, { stems: null });
+  res.json({ ok: true, song: updated });
+});
+
+// ---------------------------------------------------------------------------
+// Karaoke Lyric Video Export (9:16 Reels/TikTok, 16:9 YouTube, 1:1 Square MP4)
+// ---------------------------------------------------------------------------
+
+app.get('/api/export-video/status', (_req, res) => {
+  res.json({
+    ffmpegAvailable: Boolean(findFfmpegBinary()),
+    aspects: Object.values(VIDEO_ASPECTS).map(({ id, label, width, height }) => ({
+      id,
+      label,
+      width,
+      height,
+    })),
+  });
+});
+
+app.post('/api/songs/:id/export-video', async (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found.' });
+
+  const aspect = String(req.body?.aspect || '9:16');
+  const track = String(req.body?.track || 'original');
+  const secondary = String(req.body?.secondary || 'none');
+  const audioSource = String(req.body?.audioSource || 'original');
+  const trimStartSec = Number(req.body?.trimStartSec) || 0;
+  const trimEndSec = req.body?.trimEndSec != null ? Number(req.body.trimEndSec) : null;
+
+  let audioPath = null;
+  if (audioSource === 'instrumental' && song.stems?.instrumentalFile) {
+    audioPath = getMediaFilePath(song.id, song.stems.instrumentalFile);
+  }
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+  }
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    return res.status(400).json({
+      error: 'Local audio file is required to export a lyric video. Attach an MP3 or download YouTube audio first.',
+    });
+  }
+
+  let coverPath = song.coverFile ? getMediaFilePath(song.id, song.coverFile) : null;
+  if (coverPath && !fs.existsSync(coverPath)) coverPath = null;
+
+  try {
+    const rendered = await renderSongLyricVideo({
+      song,
+      audioPath,
+      coverPath,
+      aspect,
+      track,
+      secondary,
+      trimStartSec,
+      trimEndSec,
+      onProgress: (evt) => broadcastSse('video_export_progress', { songId: song.id, ...evt }),
+    });
+
+    const aspectTag = rendered.spec.id.replace(':', 'x');
+    const fileName = safeDownloadFilename(`${song.title || 'karaoke'}-${aspectTag}`, 'mp4');
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+
+    const stream = fs.createReadStream(rendered.outputPath);
+    stream.on('close', () => rendered.cleanup());
+    stream.on('error', () => {
+      rendered.cleanup();
+      if (!res.headersSent) res.status(500).end();
+    });
+    res.on('close', () => rendered.cleanup());
+    stream.pipe(res);
+  } catch (err) {
+    res.status(err?.code === 'FFMPEG_NOT_FOUND' ? 400 : 500).json({
+      error: err?.message || 'Could not render lyric video.',
+    });
+  }
 });
 
 app.post('/api/songs/:id/played', (req, res) => {

@@ -34,6 +34,18 @@ export function findFfmpegBinary() {
   if (_cachedFfmpeg !== undefined) return _cachedFfmpeg;
   const envPath = String(process.env.FFMPEG_PATH || '').trim();
   if (envPath && fs.existsSync(envPath)) { _cachedFfmpeg = envPath; return _cachedFfmpeg; }
+  try {
+    const rawBundled = require('ffmpeg-static');
+    const bundled = typeof rawBundled === 'string'
+      ? rawBundled.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1')
+      : '';
+    if (bundled && fs.existsSync(bundled)) {
+      _cachedFfmpeg = bundled;
+      return _cachedFfmpeg;
+    }
+  } catch {
+    // ffmpeg-static optional
+  }
   const candidates = [
     path.join(os.homedir(), 'AppData', 'Local', 'Microsoft', 'WinGet', 'Links', 'ffmpeg.exe'),
     path.join(os.homedir(), 'Tools', 'bin', 'ffmpeg.exe'),
