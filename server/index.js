@@ -879,6 +879,124 @@ app.post('/api/settings/import-extension-key', requireLocalOnly, (_req, res) => 
 });
 
 // ---------------------------------------------------------------------------
+// Direct Browser Extension Setup (Windows Chrome / Edge / Brave / Opera / Vivaldi)
+// ---------------------------------------------------------------------------
+
+function resolveExtensionInstallerPaths() {
+  const resourcesPath = process.resourcesPath || '';
+  const scriptCandidates = [
+    resourcesPath ? path.join(resourcesPath, 'scripts', 'install-extension.ps1') : '',
+    path.join(ROOT_DIR, 'desktop', 'install-extension.ps1'),
+  ].filter(Boolean);
+  const scriptPath = scriptCandidates.find((p) => fs.existsSync(p)) || null;
+
+  const sourceCandidates = [
+    resourcesPath ? path.join(resourcesPath, 'extension') : '',
+    path.join(ROOT_DIR, 'extension'),
+  ].filter(Boolean);
+  const sourceDir = sourceCandidates.find((p) => fs.existsSync(path.join(p, 'manifest.json'))) || null;
+
+  return { scriptPath, sourceDir };
+}
+
+async function runExtensionInstallerScript(action = 'Status', { openBrowser = false } = {}) {
+  if (process.platform !== 'win32') {
+    return {
+      ok: false,
+      supported: false,
+      error: 'Automatic browser extension installer is currently Windows-only.',
+    };
+  }
+  const { scriptPath, sourceDir } = resolveExtensionInstallerPaths();
+  if (!scriptPath) {
+    return {
+      ok: false,
+      supported: false,
+      error: 'Extension installer script was not found in this build.',
+    };
+  }
+
+  // If running from source (dev mode) and dist-extension/ hasn't been packed yet, pack CRX3 first
+  const distCrx = path.join(ROOT_DIR, 'dist-extension', 'lyricstage-extension.crx');
+  const effectiveSource = sourceDir;
+  let stagedDir = null;
+  if (
+    (action === 'Install' || action === 'Update') &&
+    sourceDir === path.join(ROOT_DIR, 'extension')
+  ) {
+    try {
+      const packerPath = path.join(ROOT_DIR, 'scripts', 'pack-extension-crx.mjs');
+      if (fs.existsSync(packerPath) && !fs.existsSync(distCrx)) {
+        const mod = await import(`file:///${packerPath.replace(/\\/g, '/')}`);
+        mod.packExtensionToDir?.();
+      }
+      if (fs.existsSync(distCrx)) {
+        stagedDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-ext-stage-'));
+        fs.cpSync(sourceDir, stagedDir, { recursive: true });
+        fs.cpSync(path.join(ROOT_DIR, 'dist-extension'), stagedDir, { recursive: true });
+      }
+    } catch {
+      // Fall back to unpacked sourceDir
+    }
+  }
+
+  const args = [
+    '-NoProfile',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    scriptPath,
+    '-Action',
+    action,
+    '-Json',
+  ];
+  if (stagedDir || effectiveSource) {
+    args.push('-SourceDir', stagedDir || effectiveSource);
+  }
+  if (openBrowser) {
+    args.push('-OpenBrowser');
+  }
+
+  try {
+    const { stdout } = await execFileAsync('powershell.exe', args, {
+      timeout: 25000,
+      windowsHide: true,
+    });
+    const trimmed = String(stdout || '').trim().split(/\r?\n/).pop() || '{}';
+    const parsed = JSON.parse(trimmed);
+    return { supported: true, ...parsed };
+  } catch (err) {
+    return {
+      ok: false,
+      supported: true,
+      error: err?.message || 'Could not run browser extension installer.',
+    };
+  } finally {
+    if (stagedDir) {
+      try {
+        fs.rmSync(stagedDir, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+  }
+}
+
+app.get('/api/extension/status', requireLocalOnly, async (_req, res) => {
+  const result = await runExtensionInstallerScript('Status');
+  res.json(result);
+});
+
+app.post('/api/extension/install', requireLocalOnly, async (req, res) => {
+  const openBrowser = req.body?.openBrowser !== false;
+  const result = await runExtensionInstallerScript('Install', { openBrowser });
+  if (!result.ok) {
+    return res.status(400).json(result);
+  }
+  return res.json(result);
+});
+
+// ---------------------------------------------------------------------------
 // Local cached media streaming (with HTTP Range / 206 support for scrubbing!)
 // ---------------------------------------------------------------------------
 

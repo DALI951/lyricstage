@@ -154,7 +154,7 @@ void main() {
     final env = await CryptoVault.encryptEnvelope(
       {
         'apiKey': 'test-gemini-key',
-        'cloudSync': {'enabled': true, 'repo': 'DALI951/lyricstage-sync', 'token': 'tok_123'},
+        'cloudSync': {'enabled': true, 'repo': 'example-user/lyricstage-sync', 'token': 'tok_123'},
       },
       '778899',
     );
@@ -164,7 +164,7 @@ void main() {
       '778899',
     );
     expect(decoded['apiKey'], 'test-gemini-key');
-    expect((decoded['cloudSync'] as Map)['repo'], 'DALI951/lyricstage-sync');
+    expect((decoded['cloudSync'] as Map)['repo'], 'example-user/lyricstage-sync');
     expect(
       () => SyncManager.decodeEncryptedSetupCode('ls-setup-v1:$unpadded', '000000'),
       throwsException,
@@ -176,12 +176,12 @@ void main() {
     expect(UpdaterService.compareSemver('v2.3.0', '2.3.0'), 0);
     expect(UpdaterService.compareSemver('v2.2.9', '2.3.0'), lessThan(0));
     expect(
-      SyncManager.normalizeCloudDbUrl('https://modali.powerpme.com/lyricstage/'),
-      'https://modali.powerpme.com/lyricstage/api.php',
+      SyncManager.normalizeCloudDbUrl('https://sync.example.com/lyricstage/'),
+      'https://sync.example.com/lyricstage/api.php',
     );
     expect(
-      SyncManager.normalizeCloudDbUrl('https://modali.powerpme.com/lyricstage/api.php?x=1'),
-      'https://modali.powerpme.com/lyricstage/api.php',
+      SyncManager.normalizeCloudDbUrl('https://sync.example.com/lyricstage/api.php?x=1'),
+      'https://sync.example.com/lyricstage/api.php',
     );
     final ytSong = SongRecord(
       id: 'yt_1',

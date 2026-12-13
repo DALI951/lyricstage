@@ -70,6 +70,8 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
   const [acctGoogleClientSecret, setAcctGoogleClientSecret] = useState('');
   const [acctBusy, setAcctBusy] = useState(false);
   const [acctServerInfo, setAcctServerInfo] = useState(null);
+  const [extInfo, setExtInfo] = useState(null);
+  const [extBusy, setExtBusy] = useState(false);
   const [status, setStatus] = useState(null);
   const restoreInputRef = useRef(null);
 
@@ -115,8 +117,30 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
         if (info?.pairing?.code) setPairing((prev) => prev || info.pairing);
         if (info?.lanUrls?.[0]) setSelectedLanUrl((prev) => (prev && info.lanUrls.includes(prev) ? prev : info.lanUrls[0]));
       }).catch(() => {});
+      api.getExtensionStatus().then((info) => {
+        setExtInfo(info);
+      }).catch(() => {});
     }
   }, [open, settings]);
+
+  const handleInstallExtension = async () => {
+    setExtBusy(true);
+    setStatus(null);
+    try {
+      const res = await api.installBrowserExtension(true);
+      setExtInfo(res);
+      setStatus({
+        ok: true,
+        message: res.storeMode
+          ? `Registered in ${(res.registeredIn || []).join(', ') || 'your browser'}! Restart your browser to enable.`
+          : `Installed to ${res.extensionDir} & opened ${res.openedBrowser || 'your browser'}. Turn ON Developer mode and drag lyricstage-extension.crx onto the page (or click Load unpacked → Ctrl+V).`,
+      });
+    } catch (err) {
+      setStatus({ ok: false, message: err?.message || 'Could not set up browser extension.' });
+    } finally {
+      setExtBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -524,7 +548,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
     setAcctBusy(true);
     setStatus(null);
     try {
-      const payload = { ownerEmail: acctEmail.trim() || 'minod9349@gmail.com' };
+      const payload = { ownerEmail: acctEmail.trim() };
       if (acctPassword.trim().length >= 4) payload.password = acctPassword.trim();
       if (acctGoogleClientId.trim()) payload.googleClientId = acctGoogleClientId.trim();
       if (acctGoogleClientSecret.trim()) payload.googleClientSecret = acctGoogleClientSecret.trim();
@@ -1346,14 +1370,35 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
             )}
           </div>
 
-          {/* Chrome / Edge / Brave Extension quick instructions */}
+          {/* Chrome / Edge / Brave Extension direct installer */}
           <div className="settings-mini-box">
-            <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Puzzle size={12} />
-              Chrome / Edge Browser Extension (YouTube &amp; Suno 1-Click Send)
+            <div
+              className="shortcuts-title"
+              style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+            >
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <Puzzle size={12} />
+                Browser Extension (Chrome / Edge / Brave / Opera / Vivaldi)
+              </span>
+              {extInfo?.supported !== false && (
+                <button
+                  type="button"
+                  className="btn-accent btn-xs"
+                  disabled={extBusy}
+                  onClick={handleInstallExtension}
+                >
+                  {extBusy ? 'Installing…' : extInfo?.installed ? 'Re-Install / Open in Browser' : 'Install in Browser'}
+                </button>
+              )}
             </div>
-            <p className="studio-hint" style={{ margin: 0 }}>
-              Open <code>chrome://extensions</code> (or <code>edge://extensions</code>), enable <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and pick the <code>extension</code> folder inside your LyricStage directory. Adds a floating <strong>Send to LyricStage</strong> button on YouTube &amp; Suno pages!
+            <p className="studio-hint" style={{ margin: '6px 0 0' }}>
+              Adds a floating <strong>Send to LyricStage</strong> button on YouTube &amp; Suno pages (like IDM).
+              {extInfo?.registeredIn?.length > 0 && (
+                <> Registered in <strong>{extInfo.registeredIn.join(', ')}</strong> (v{extInfo.version || 'latest'}).</>
+              )}
+            </p>
+            <p className="studio-hint" style={{ margin: '4px 0 0' }}>
+              Clicking <strong>Install in Browser</strong> writes the browser registry keys, copies the extension folder path to your clipboard, and opens your browser&apos;s Extensions page so you can drag <code>lyricstage-extension.crx</code> right in (or click <strong>Load unpacked</strong> → <code>Ctrl+V</code>).
             </p>
           </div>
 

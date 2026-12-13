@@ -46,8 +46,8 @@ test('Google OAuth PKCE start + callback applies full connection bundle', async 
         json: async () => ({
           ok: true,
           account: {
-            email: 'minod9349@gmail.com',
-            name: 'Dali',
+            email: 'owner@example.com',
+            name: 'Test User',
             picture: 'https://example.com/p.png',
             provider: 'google',
           },
@@ -58,7 +58,7 @@ test('Google OAuth PKCE start + callback applies full connection bundle', async 
             driveBackupToken: 'drv_secret_token_123456',
             apiKey: 'AIzaSyTestKey123456',
             cloudSyncEnabled: true,
-            cloudSyncRepo: 'DALI951/lyricstage-sync',
+            cloudSyncRepo: 'example-user/lyricstage-sync',
             cloudSyncToken: 'ghp_testtoken1234567890',
           },
         }),
@@ -68,13 +68,13 @@ test('Google OAuth PKCE start + callback applies full connection bundle', async 
   };
 
   const started = await createGoogleAuthStart(
-    { serverUrl: 'https://modali.powerpme.com/lyricstage/api.php', port: 4785 },
+    { serverUrl: 'https://sync.example.com/lyricstage/api.php', port: 4785 },
     mockFetch
   );
   assert.equal(started.ok, true);
   assert.ok(started.authUrl.includes('accounts.google.com/o/oauth2/v2/auth'));
   // No personal default email should be forced; login_hint may be absent/empty.
-  assert.ok(!started.authUrl.includes('minod9349'));
+  assert.ok(!started.authUrl.includes('owner@example.com'));
   assert.ok(started.authUrl.includes('code_challenge_method=S256'));
 
   const done = await completeGoogleAuthCallback(
@@ -82,10 +82,10 @@ test('Google OAuth PKCE start + callback applies full connection bundle', async 
     mockFetch
   );
   assert.equal(done.ok, true);
-  assert.equal(done.account.email, 'minod9349@gmail.com');
+  assert.equal(done.account.email, 'owner@example.com');
 
   const st = readSettings();
-  assert.equal(st.accountEmail, 'minod9349@gmail.com');
+  assert.equal(st.accountEmail, 'owner@example.com');
   assert.equal(st.accountProvider, 'google');
   assert.equal(st.cloudDbEnabled, true);
   assert.equal(st.cloudDbToken, 'lsdb_' + 'a'.repeat(64));
@@ -102,14 +102,14 @@ test('Email + password login and publishAccountBundleToServer work end-to-end', 
     const u = String(url);
     if (u.includes('action=account_login')) {
       const body = JSON.parse(opts.body);
-      assert.equal(body.email, 'minod9349@gmail.com');
+      assert.equal(body.email, 'owner@example.com');
       assert.equal(body.password, 'my-secret-pass');
       return {
         ok: true,
         status: 200,
         json: async () => ({
           ok: true,
-          account: { email: 'minod9349@gmail.com', name: 'Dali', provider: 'password' },
+          account: { email: 'owner@example.com', name: 'Test User', provider: 'password' },
           bundle: {
             cloudDbToken: 'lsdb_' + 'b'.repeat(64),
             driveBackupUrl: 'https://script.google.com/macros/s/drive2/exec',
@@ -131,8 +131,8 @@ test('Email + password login and publishAccountBundleToServer work end-to-end', 
 
   const res = await loginWithPassword(
     {
-      serverUrl: 'https://modali.powerpme.com/lyricstage/api.php',
-      email: 'minod9349@gmail.com',
+      serverUrl: 'https://sync.example.com/lyricstage/api.php',
+      email: 'owner@example.com',
       password: 'my-secret-pass',
     },
     mockFetch
@@ -145,7 +145,7 @@ test('Email + password login and publishAccountBundleToServer work end-to-end', 
     mockFetch
   );
   assert.equal(pub.ok, true);
-  assert.equal(capturedPublish.ownerEmail, 'minod9349@gmail.com');
+  assert.equal(capturedPublish.ownerEmail, 'owner@example.com');
   assert.equal(capturedPublish.bundle.driveBackupToken, 'drv_token_2');
   assert.equal(capturedPublish.googleClientId, 'cid.apps.googleusercontent.com');
 
@@ -156,8 +156,8 @@ test('Email + password login and publishAccountBundleToServer work end-to-end', 
 
 test('applyAccountBundleToSettings cleanup', () => {
   applyAccountBundleToSettings(
-    'https://modali.powerpme.com/lyricstage/api.php',
-    { email: 'minod9349@gmail.com', provider: 'google' },
+    'https://sync.example.com/lyricstage/api.php',
+    { email: 'owner@example.com', provider: 'google' },
     { cloudDbToken: 'lsdb_1234567890123456' }
   );
   assert.equal(readSettings().cloudDbEnabled, true);

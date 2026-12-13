@@ -48,6 +48,30 @@
     DetailPrint "yt-dlp install skipped by user."
   yt_done:
 
+  ; Browser Extension (Chrome / Edge / Brave / Vivaldi / Opera) — IDM-style direct setup.
+  ; Bundled unpacked files + signed CRX3 live in $INSTDIR\resources\extension and are
+  ; mirrored to %LOCALAPPDATA%\LyricStage\extension so they survive app upgrades.
+  IfFileExists "$INSTDIR\resources\scripts\install-extension.ps1" 0 ext_done
+  IfFileExists "$LOCALAPPDATA\LyricStage\extension\.installed" ext_silent_update 0
+  MessageBox MB_YESNO|MB_ICONQUESTION "Set up the LyricStage Browser Extension (Chrome / Edge / Brave / Opera / Vivaldi) now?$\n$\nAdds a 1-click 'Send to LyricStage' button on YouTube & Suno pages (like IDM).$\n$\nChoose Yes to register the extension in your browser and open its Extensions page." /SD IDNO IDNO ext_skip
+  DetailPrint "Installing LyricStage Browser Extension..."
+  nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\install-extension.ps1" -Action Install -SourceDir "$INSTDIR\resources\extension" -OpenBrowser'
+  Pop $0
+  StrCmp $0 "0" 0 ext_fail
+  MessageBox MB_OK|MB_ICONINFORMATION "LyricStage Browser Extension files & browser registry keys have been installed!$\n$\nIf your browser opened its Extensions page:$\n1. Turn ON 'Developer mode' (top-right)$\n2. Drag 'lyricstage-extension.crx' from the opened folder onto the browser window$\n   (or click 'Load unpacked' and press Ctrl+V — the folder path is already copied!)." /SD IDOK
+  Goto ext_done
+  ext_silent_update:
+    DetailPrint "Updating LyricStage Browser Extension files & registry..."
+    nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\install-extension.ps1" -Action Update -SourceDir "$INSTDIR\resources\extension" -Silent'
+    Pop $0
+    Goto ext_done
+  ext_fail:
+    DetailPrint "Browser extension setup could not complete automatically. You can re-run it anytime from LyricStage Settings."
+    Goto ext_done
+  ext_skip:
+    DetailPrint "Browser extension setup skipped by user (available anytime in Settings)."
+  ext_done:
+
   DetailPrint "LyricStage installed. User data/library preserved at %APPDATA%\LyricStage\data."
 !macroend
 
@@ -57,5 +81,10 @@
   ; The legacy $INSTDIR entry is cleaned up too (added by v2.4.7 installers).
   nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -Command "$$p=[Environment]::GetEnvironmentVariable(''Path'',''User''); if($$p){ $$parts=$$p.Split('';'') | Where-Object { $$_ -and $$_ -ne ''$INSTDIR'' -and $$_ -ne ''$INSTDIR\bin'' -and $$_ -ne ''$LOCALAPPDATA\LyricStage\bin'' }; [Environment]::SetEnvironmentVariable(''Path'',($$parts -join '';''),''User'') }"'
   Pop $0
+  ; Remove only our browser extension registry entries (re-added automatically on upgrade).
+  IfFileExists "$INSTDIR\resources\scripts\install-extension.ps1" 0 ext_uninst_done
+    nsExec::ExecToLog 'powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\scripts\install-extension.ps1" -Action Uninstall -Silent'
+    Pop $0
+  ext_uninst_done:
   DetailPrint "LyricStage program removed. Your library/data were kept in %APPDATA%\LyricStage."
 !macroend

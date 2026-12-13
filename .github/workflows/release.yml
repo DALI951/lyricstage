@@ -35,6 +35,9 @@ jobs:
           Get-ChildItem "dist-desktop\*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName "dist\" -Force
           }
+          if (Test-Path "dist-extension\lyricstage-extension.crx") {
+            Copy-Item "dist-extension\lyricstage-extension.crx" "dist\lyricstage-extension.crx" -Force
+          }
           Compress-Archive -Path "extension\*" -DestinationPath "dist\lyricstage-extension.zip" -Force
 
           # Legacy portable ZIP (source-layout) so older in-app updaters (<=2.4.5) can self-update.

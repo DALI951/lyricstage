@@ -17,7 +17,7 @@ return [
     // Generate token:  python -c "import secrets,hashlib; t=secrets.token_hex(32); print('token:',t); print('hash:',hashlib.sha256(t.encode()).hexdigest())"
     'tokenHash' => 'REPLACE_WITH_SHA256_HEX_OF_API_TOKEN',
     // Account login (zero-Firebase Google OAuth 2.0 + email/password fallback)
-    'ownerEmail' => 'minod9349@gmail.com',
+    'ownerEmail' => 'you@example.com',
     // 64-hex random key used to AES-256-GCM encrypt your synced account bundle at rest in MySQL
     'accountSecret' => 'REPLACE_WITH_64_HEX_RANDOM_SECRET',
     // Optional Google OAuth 2.0 Desktop Client ID & Secret (can also be set later from LyricStage Settings)

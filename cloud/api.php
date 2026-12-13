@@ -16,7 +16,7 @@ declare(strict_types=1);
  * and are served ONLY via authenticated `action=download_media` with HTTP Range (206).
  */
 
-const LS_CLOUD_VERSION = '2.5.0';
+const LS_CLOUD_VERSION = '2.5.1';
 const LS_TIMING_RANK = [
     'ai-word'    => 6,
     'manual'     => 5,
@@ -666,7 +666,7 @@ function ls_owner_email(PDO $pdo): string
     $metaEmail = trim((string)(ls_meta_get($pdo, 'owner_email') ?? ''));
     if ($metaEmail !== '') return strtolower($metaEmail);
     $cfgEmail = trim((string)(ls_cfg()['ownerEmail'] ?? ''));
-    return strtolower($cfgEmail !== '' ? $cfgEmail : 'minod9349@gmail.com');
+    return strtolower($cfgEmail);
 }
 
 function ls_mask_email(string $email): string

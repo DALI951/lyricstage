@@ -98,8 +98,8 @@ describe('suno-extractor', () => {
           id: 'f6e47c6a-a20c-41c4-8758-3d1e446a6cbc',
           entity_type: 'song_schema',
           title: 'Pink Static',
-          display_name: 'Othman',
-          handle: 'minod9349',
+          display_name: 'Synth Artist',
+          handle: 'synth_artist',
           is_public: false,
           audio_url: 'https://studio-api.prod.suno.com/api/forbidden',
           media_urls: [
@@ -133,7 +133,7 @@ describe('suno-extractor', () => {
       'https://suno.com/song/f6e47c6a-a20c-41c4-8758-3d1e446a6cbc?sh=test'
     );
     assert.equal(parsed.title, 'Pink Static');
-    assert.equal(parsed.artist, 'Othman');
+    assert.equal(parsed.artist, 'Synth Artist');
     assert.equal(parsed.isPublic, false);
     assert.equal(
       parsed.remoteAudioUrl,
@@ -142,25 +142,6 @@ describe('suno-extractor', () => {
     assert.equal(parsed.rawLyrics, lyrics);
     assert.equal(parsed.durationSec, 175.08);
     assert.equal(parsed.partial, false);
-  });
-
-  it('parses captured real Suno sample HTML if present in scratch', () => {
-    const samplePath =
-      'C:/Users/Dali/.gemini/antigravity/brain/5b185ef1-0690-475e-9fbd-92a98b0f6550/scratch/suno_sample.html';
-    if (!fs.existsSync(samplePath)) return;
-    const html = fs.readFileSync(samplePath, 'utf8');
-    const parsed = parseSunoSongHtml(
-      html,
-      'https://suno.com/song/f6e47c6a-a20c-41c4-8758-3d1e446a6cbc?sh=1G5vzZh7D276OA9N'
-    );
-    assert.equal(parsed.title, 'Pink Static');
-    assert.equal(parsed.artist, 'Othman Mohamed ali');
-    assert.equal(parsed.artistHandle, 'minod9349');
-    assert.equal(parsed.isPublic, false);
-    assert.equal(parsed.partial, false);
-    assert.match(parsed.remoteAudioUrl, /cloudfront\.net.*\.m4a$/);
-    assert.match(parsed.rawLyrics, /I woke up in the glow of a screen/);
-    assert.match(parsed.rawLyrics, /only world I've ever loved ❤️/);
   });
 });
 

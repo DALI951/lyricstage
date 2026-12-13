@@ -43,6 +43,12 @@ export const api = {
     }),
   importExtensionKey: () =>
     requestJson('/api/settings/import-extension-key', { method: 'POST' }),
+  getExtensionStatus: () => requestJson('/api/extension/status'),
+  installBrowserExtension: (openBrowser = true) =>
+    requestJson('/api/extension/install', {
+      method: 'POST',
+      body: JSON.stringify({ openBrowser }),
+    }),
 
   getMoods: () => requestJson('/api/moods'),
 

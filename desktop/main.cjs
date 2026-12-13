@@ -243,6 +243,16 @@ app.whenReady().then(async () => {
           label: 'Open Data Folder',
           click: () => shell.openPath(resolveDataDir()),
         },
+        {
+          label: 'Install Browser Extension (Chrome / Edge / Brave)',
+          click: () => {
+            fetch(`${APP_URL}/api/extension/install`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ openBrowser: true }),
+            }).catch(() => {});
+          },
+        },
         { type: 'separator' },
         { role: 'quit' },
       ],

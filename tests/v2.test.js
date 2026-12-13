@@ -352,7 +352,7 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       cfgMod.writeSettings({
         apiKey: 'fake-gemini-key-000000000000',
         cloudSyncEnabled: true,
-        cloudSyncRepo: 'DALI951/lyricstage-sync',
+        cloudSyncRepo: 'example-user/lyricstage-sync',
         cloudSyncToken: 'fake-cloud-token-000000',
       });
       const sc = syncSvc.createEncryptedSetupCode({
@@ -364,7 +364,7 @@ describe('LyricStage v2.1.0 dual sync, tombstones & encrypted vault', () => {
       assert.equal(sc.setupCode.includes('fake-cloud-token'), false);
       const decSc = syncSvc.decodeEncryptedSetupCode(sc.setupCode, '654321');
       assert.equal(decSc.apiKey, 'fake-gemini-key-000000000000');
-      assert.equal(decSc.cloudSync.repo, 'DALI951/lyricstage-sync');
+      assert.equal(decSc.cloudSync.repo, 'example-user/lyricstage-sync');
       assert.throws(() => syncSvc.decodeEncryptedSetupCode(sc.setupCode, '000000'), /Wrong passphrase/);
 
       // LAN interface ranking prefers active Wi-Fi over Ethernet and ignores virtual/APIPA

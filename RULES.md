@@ -11,7 +11,7 @@ Monorepo: React/Vite client + Node server (`server/`), PHP/MySQL cloud API (`clo
 
 ## Conventions
 
-- Version lives in `package.json` (and `package-lock.json`), `mobile/pubspec.yaml` (`version: X.Y.Z+CODE`, code = 230/240/250…), `extension/manifest.json`, `cloud/api.php` (`LS_CLOUD_VERSION`), `client/index.html`, and `mobile/lib/services/updater_service.dart` (`defaultValue`). **Always bump the version across all of these together whenever making code changes.**
+- Version lives in `package.json` (and `package-lock.json`), `mobile/pubspec.yaml` (`version: X.Y.Z+CODE`, code = 230/240/250…), `extension/manifest.json`, `cloud/api.php` (`LS_CLOUD_VERSION`), `client/index.html`, and `mobile/lib/services/updater_service.dart` (`defaultValue`). **Always bump the version across all of these together whenever making code changes, push `main`, AND create + push the `vX.Y.Z` tag so GitHub Releases publishes the new Windows EXEs, Browser Extension (ZIP + CRX), and Android APK.**
 - Never hardcode a version in code. `server/index.js` reads `APP_VERSION` from `package.json`; the APK gets it from `--dart-define=APP_VERSION` (set in `release.yml` from `pubspec.yaml`). `tests/version-consistency.test.js` fails the build if package.json / pubspec / extension manifest / `LS_CLOUD_VERSION` / title drift apart.
 - Library order is "most recently updated first" (`mobile/lib/services/library_repo.dart` `_sortSongs`); never derive playback order from it — use `PlaybackQueue` (`mobile/lib/services/playback_queue.dart`).
 - Play statistics must never touch `updatedAt` or re-sort (`recordPlay`).

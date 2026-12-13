@@ -4,7 +4,7 @@ _Updated 2026-12-13_
 
 ## State
 
-- Version bumped to `2.5.0` (`2.5.0+250` on Android) across all surfaces. `v2.4.7` was the previous tag at `b6d0510`; `main` now includes the media-session/installer review pass (`4984fb3`) plus Milestones 1–4 (`7b44b20`, `4f10719`, `e7accf4`, `84e6bbe`).
+- Version bumped to `2.5.1` (`2.5.1+251` on Android) across all surfaces and tagged `v2.5.1` for GitHub Releases (Setup EXE, Portable EXE, Extension ZIP + CRX3, Android APK). Includes the media-session/installer review pass (`4984fb3`), Milestones 1–4 (`7b44b20`, `4f10719`, `e7accf4`, `84e6bbe`), and IDM-style direct Browser Extension Setup (`scripts/pack-extension-crx.mjs`, `desktop/install-extension.ps1`, `desktop/installer.nsh`, `SettingsModal.jsx`).
 - `npm test`: 37/37 pass (including real end-to-end 9:16 MP4 FFmpeg smoke render). `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
 
 ## Done in Milestone 4 (2026-12-13)
@@ -36,7 +36,7 @@ _Updated 2026-12-13_
   - Extended `PlayerController` (`mobile/lib/services/player_controller.dart`) with `pitchSemitones` (`-6..+6`, applied via `just_audio` `setPitch(pow(2, st / 12))`) and A–B loop points (`loopA`, `loopB`, `setLoopA`, `setLoopB`, `clearLoop`, enforced in the 55 ms clock tick & track-end handler and cleared on track change).
   - Upgraded Deck Controls (`_showVolumeSheet` in `home_screen.dart`) into a scrollable **Deck & Practice Controls** sheet with Key/Pitch Shift (`-`/`+`/`Reset`) and A–B Practice Loop (`Set A`, `Set B`, `Clear`), plus active indicator chips on the Stage header.
 - **Clean First-Run Onboarding & Removed Personal Defaults:**
-  - Removed hardcoded personal defaults (`DALI951/lyricstage-sync`, `https://modali.powerpme.com/lyricstage/api.php`, personal LAN IP & deploy script host/db defaults) from `SettingsModal.jsx`, `onboarding_pair_screen.dart`, `sync_settings_screen.dart`, `sync_manager.dart`, `sync-service.js`, and `scripts/deploy-cloud.py`, replacing them with empty defaults and generic placeholders (`https://your-server.example.com/lyricstage/api.php`, `username/lyricstage-sync`).
+  - Removed hardcoded personal defaults (personal email, private sync repo, private PHP server URL, personal LAN IP & deploy host/db defaults) across client, server, cloud, mobile, scripts, and test fixtures, replacing them with empty defaults and generic placeholders (`https://your-server.example.com/lyricstage/api.php`, `username/lyricstage-sync`, `you@example.com`).
   - Improved mobile first-run onboarding (`onboarding_pair_screen.dart`) with a prominent **Start Offline (Local Only)** quick-start card at the top and `ChoiceChip` sync tabs below; improved desktop `LoginGate.jsx` (auto-showing Server URL when unconfigured + clear offline button) and empty-library `welcome-hero` in `App.jsx`.
 
 ## Done in Milestone 2 (2026-12-13)
