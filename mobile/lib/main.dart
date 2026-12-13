@@ -48,6 +48,7 @@ class _LyricStageAppState extends State<LyricStageApp>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.detached) {
+      unawaited(_player.persistPlaybackState(force: true));
       unawaited(_sync.flushPendingSync());
     }
   }
@@ -55,6 +56,7 @@ class _LyricStageAppState extends State<LyricStageApp>
   Future<void> _boot() async {
     await _repo.init();
     await _sync.init();
+    await _player.restoreLastPlaybackPosition();
     await PhoneMediaBridge.requestNotificationPermissionIfNeeded();
     if (mounted) setState(() => _ready = true);
   }

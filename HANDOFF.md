@@ -4,8 +4,26 @@ _Updated 2026-12-13_
 
 ## State
 
-- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`) plus Milestone 1 (on-device `yt-dlp` on Android, YouTube/Suno download + PC LAN proxy fallback, default song display language & optional auto-translate on import on PC + Android).
-- `npm test`: 23/23 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 52/52 pass (2026-12-13).
+- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), and Milestone 2 (Android Share-Sheet, Stage wakelock, resume position & sleep timer, mobile dual-track lyrics, Up Next queue drawer, mobile song editor & Tap-to-Sync, and library sorting / playlist drag-to-reorder / multi-select batch actions on PC + Android).
+- `npm test`: 23/23 pass. `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 60/60 pass. `flutter build apk --release`: pass (2026-12-13).
+
+## Done in Milestone 2 (2026-12-13)
+
+- **Android Share-Sheet (`ACTION_SEND`, `text/plain`) & Stage Wakelock:**
+  - Added `ACTION_SEND` intent filter in `mobile/android/app/src/main/AndroidManifest.xml` and handled `onCreate`/`onNewIntent` in `MainActivity.kt` (`consumeInitialSharedText` + live `onSharedText` callback) + `setKeepScreenOn` (`FLAG_KEEP_SCREEN_ON`) + native `pickImageFile`.
+  - `HomeScreen` + `AddSongSheet` automatically switch to the Add tab and pre-fill/route shared YouTube/Suno links or lyric blocks, and keep the screen awake while actively playing on the Stage tab (toggleable in Deck Controls).
+- **Remember Last Playback Position & Sleep Timer (PC + Android):**
+  - Mobile (`player_controller.dart`, `main.dart`, `home_screen.dart`): persists last playing track & position in `SharedPreferences` (throttled + on pause/lifecycle) and restores paused on launch; added Sleep Timer (`Off`, `15m`, `30m`, `60m`, `End of song`) in Deck Controls with countdown badge in Player Dock.
+  - Desktop (`client/src/App.jsx`, `client/src/components/PlayerDock.jsx`): persists & restores `lyricstage_last_pos` paused on launch; added Sleep Timer popover + live countdown pill in Player Dock.
+- **Mobile Dual-Track Lyrics & Up Next Queue Drawer:**
+  - `HomeScreen` Stage now supports a secondary lyric line (`Off`, `Original`, `English`, `Sounds Like`, or any `lang:<code>`) rendered underneath each primary karaoke line, configurable in the language sheet & Stage `2nd Line` chip.
+  - Extended `PlaybackQueue` & `PlayerController` (`playNextInQueue`, `addToQueue`, `reorderQueue`, `removeFromQueueAt`, `playQueueIndex`, `clearUpcomingQueue`); added interactive **Up Next Queue** bottom sheet (`ReorderableListView` + swipe-to-remove + tap-to-jump) and Library long-press **Play Next** / **Add to Queue**.
+- **Mobile Song/Lyric Editor & Tap-to-Sync:**
+  - Created `mobile/lib/screens/edit_song_screen.dart` to edit title, artist, style tags, custom cover photo, and raw lyrics (preserving existing timestamps when line count matches), plus live **Tap-to-Sync** mode to stamp each line's timing as audio plays.
+- **Library Sorting, Playlist Drag-to-Reorder & Multi-Select Batch Actions (PC + Android):**
+  - Added view-level sorting (`Recent`, `A–Z`, `Artist`, `Most Played`, `Newest`) without mutating canonical `LibraryRepository` order (`mobile/lib/services/library_sort.dart`, `home_screen.dart`, `LibrarySidebar.jsx`).
+  - Added drag-to-reorder inside playlists on both mobile (`ReorderableListView` + `LibraryRepository.reorderPlaylistSongs`) and desktop (HTML5 drag-and-drop + `PATCH /api/playlists/:pid`).
+  - Added multi-select batch mode on mobile (Add to Playlist, Download Audio, Delete) and desktop (Add to Playlist, Queue, Delete).
 
 ## Done in Milestone 1 (2026-12-13)
 

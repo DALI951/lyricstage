@@ -4,6 +4,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
@@ -12,6 +13,8 @@ import 'playback_queue.dart';
 import 'sync_manager.dart';
 
 enum RepeatModeKind { off, all, one }
+
+enum SleepTimerMode { off, timed, endOfTrack }
 
 /// Imperative hook attached by the single persistent chrome-free YouTube WebView.
 class YouTubeBridge {
@@ -84,6 +87,18 @@ class PlayerController extends ChangeNotifier {
 
   String primaryTrack = 'original'; // original | english | phonetic
   String secondaryTrack = 'none';
+
+  // ---- Sleep timer ----
+  SleepTimerMode sleepTimerMode = SleepTimerMode.off;
+  DateTime? _sleepEndsAt;
+  Timer? _sleepTimer;
+
+  // ---- Last playback position persistence ----
+  static const String _prefLastSongId = 'ls_last_playing_song_id_v1';
+  static const String _prefLastPosSec = 'ls_last_playing_pos_sec_v1';
+  DateTime _lastPosSaveAt = DateTime.fromMillisecondsSinceEpoch(0);
+  double _lastSavedPosSec = -1;
+  String? _lastSavedSongId;
 
   bool _isBpmTimer = false;
   double _ytLastSec = 0;
@@ -228,6 +243,7 @@ class PlayerController extends ChangeNotifier {
       if (isPlaying != st.playing) {
         isPlaying = st.playing;
         _maybeRecordPlay();
+        if (!isPlaying) unawaited(persistPlaybackState(force: true));
         _publishSessionState();
         notifyListeners();
       }
@@ -282,6 +298,7 @@ class PlayerController extends ChangeNotifier {
         final pos = _audio.position.inMilliseconds / 1000.0;
         _guardStall(pos);
         currentSec = pos;
+        _maybePersistPlaybackPosition();
         notifyListeners();
       }
     });
@@ -390,6 +407,182 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Inserts [songId] right after the currently playing track.
+  void playNextInQueue(String songId) {
+    if (repo.getById(songId) == null) return;
+    if (_queue.isEmpty && playingSong != null) {
+      _ensureQueueIndex(playingSong!.id);
+    }
+    _queue.insertNext(songId);
+    notifyListeners();
+  }
+
+  /// Appends [songId] to the end of the Up Next queue.
+  void addToQueue(String songId) {
+    if (repo.getById(songId) == null) return;
+    if (_queue.isEmpty && playingSong != null) {
+      _ensureQueueIndex(playingSong!.id);
+    }
+    _queue.enqueue(songId);
+    notifyListeners();
+  }
+
+  /// Reorders the playback queue (Flutter ReorderableListView semantics).
+  void reorderQueue(int oldIndex, int newIndex) {
+    _queue.move(oldIndex, newIndex);
+    notifyListeners();
+  }
+
+  /// Removes the queue entry at [index] without stopping an unrelated track.
+  void removeFromQueueAt(int index) {
+    if (index < 0 || index >= _queue.length) return;
+    final wasCurrent = index == _queue.index;
+    _queue.removeAt(index);
+    if (wasCurrent && _queue.currentId != null && isPlaying) {
+      unawaited(playSong(_queue.currentId!));
+    }
+    notifyListeners();
+  }
+
+  /// Jumps directly to [index] in the queue and begins playing it.
+  Future<void> playQueueIndex(int index) async {
+    final target = _queue.jumpTo(index);
+    if (target != null) {
+      await playSong(target, forceRestart: true);
+    }
+  }
+
+  void clearUpcomingQueue() {
+    _queue.clearUpcoming();
+    notifyListeners();
+  }
+
+  // ---- Sleep Timer ----
+
+  bool get hasSleepTimer => sleepTimerMode != SleepTimerMode.off;
+
+  Duration? get sleepTimerRemaining {
+    if (sleepTimerMode != SleepTimerMode.timed || _sleepEndsAt == null) {
+      return null;
+    }
+    final diff = _sleepEndsAt!.difference(DateTime.now());
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  String get sleepTimerLabel {
+    if (sleepTimerMode == SleepTimerMode.endOfTrack) return 'End of song';
+    if (sleepTimerMode == SleepTimerMode.timed) {
+      final rem = sleepTimerRemaining ?? Duration.zero;
+      final totalSec = rem.inSeconds;
+      final m = totalSec ~/ 60;
+      final s = totalSec % 60;
+      return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+    return '';
+  }
+
+  void setSleepTimerMinutes(int minutes) {
+    _sleepTimer?.cancel();
+    if (minutes <= 0) {
+      cancelSleepTimer();
+      return;
+    }
+    sleepTimerMode = SleepTimerMode.timed;
+    _sleepEndsAt = DateTime.now().add(Duration(minutes: minutes));
+    _sleepTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      final rem = sleepTimerRemaining;
+      if (rem == null || rem <= Duration.zero) {
+        unawaited(_triggerSleepPause('Sleep timer paused playback.'));
+      } else {
+        notifyListeners();
+      }
+    });
+    notifyListeners();
+  }
+
+  void setSleepTimerEndOfTrack() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepEndsAt = null;
+    sleepTimerMode = SleepTimerMode.endOfTrack;
+    notifyListeners();
+  }
+
+  void cancelSleepTimer() {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepEndsAt = null;
+    if (sleepTimerMode != SleepTimerMode.off) {
+      sleepTimerMode = SleepTimerMode.off;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _triggerSleepPause(String reason) async {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepEndsAt = null;
+    sleepTimerMode = SleepTimerMode.off;
+    if (isPlaying) {
+      await _pause();
+    }
+    statusNotice = reason;
+    unawaited(persistPlaybackState(force: true));
+    notifyListeners();
+  }
+
+  // ---- Last Playback Position Persistence ----
+
+  void _maybePersistPlaybackPosition() {
+    final now = DateTime.now();
+    if (now.difference(_lastPosSaveAt) < const Duration(seconds: 5)) return;
+    unawaited(persistPlaybackState());
+  }
+
+  Future<void> persistPlaybackState({bool force = false}) async {
+    final deck = playingSong;
+    if (deck == null) return;
+    final rounded = (currentSec * 10).round() / 10.0;
+    if (!force &&
+        _lastSavedSongId == deck.id &&
+        (rounded - _lastSavedPosSec).abs() < 1.0) {
+      return;
+    }
+    _lastPosSaveAt = DateTime.now();
+    _lastSavedSongId = deck.id;
+    _lastSavedPosSec = rounded;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefLastSongId, deck.id);
+      await prefs.setDouble(_prefLastPosSec, rounded);
+    } catch (_) {}
+  }
+
+  /// Restores the last playing track & timestamp (paused) after app restart.
+  Future<bool> restoreLastPlaybackPosition() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final savedId = prefs.getString(_prefLastSongId);
+      final savedSec = prefs.getDouble(_prefLastPosSec) ?? 0.0;
+      if (savedId == null || savedId.isEmpty) return false;
+      final song = repo.getById(savedId);
+      if (song == null) return false;
+      _viewedSongId = song.id;
+      _playingSongId = song.id;
+      primaryTrack = sync?.resolvePreferredTrackForSong(song) ?? 'original';
+      _ensureQueueIndex(song.id);
+      durationSec = song.durationSec;
+      final maxD = song.durationSec > 0 ? song.durationSec : 36000.0;
+      currentSec = savedSec.clamp(0.0, maxD);
+      _lastSavedSongId = song.id;
+      _lastSavedPosSec = currentSec;
+      notifyListeners();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Serialises track changes so a manual Next racing the "completed" event
   /// can never advance twice.
   Future<void> _guardedAdvance(Future<void> Function() body) async {
@@ -463,6 +656,7 @@ class PlayerController extends ChangeNotifier {
     durationSec = song.durationSec;
     _ytLastSec = clampedStart;
     _ytLastPoll = DateTime.now();
+    unawaited(persistPlaybackState(force: true));
     notifyListeners();
 
     // Local, Suno, or YouTube audio-only -> plays via the Android foreground
@@ -676,6 +870,7 @@ class PlayerController extends ChangeNotifier {
       await _audio.seek(Duration(milliseconds: (clamped * 1000).round()));
     }
     _publishSessionState();
+    unawaited(persistPlaybackState(force: true));
     notifyListeners();
   }
 
@@ -763,6 +958,15 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _handleTrackEnded() async {
+    if (sleepTimerMode == SleepTimerMode.endOfTrack) {
+      cancelSleepTimer();
+      isPlaying = false;
+      currentSec = 0;
+      statusNotice = 'Sleep timer paused at end of track.';
+      unawaited(persistPlaybackState(force: true));
+      notifyListeners();
+      return;
+    }
     if (repeatMode == RepeatModeKind.one && playingSong != null) {
       // `forceRestart` because a completed player would otherwise fall into the
       // "already loaded" early-return of playSong and stay silent.
@@ -799,6 +1003,7 @@ class PlayerController extends ChangeNotifier {
   @override
   void dispose() {
     _clockTimer?.cancel();
+    _sleepTimer?.cancel();
     if (_ownsAudio) _audio.dispose();
     super.dispose();
   }

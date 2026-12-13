@@ -10,10 +10,12 @@ import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
 import android.os.Environment
 import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import com.yausername.youtubedl_android.YoutubeDL
@@ -28,15 +30,52 @@ import java.nio.ByteBuffer
 class MainActivity : AudioServiceActivity() {
     private val channelName = "dev.dali951.lyricstage/media_store"
     private val pickAudioReqCode = 47851
+    private val pickImageReqCode = 47852
+    private var mediaChannel: MethodChannel? = null
     private var pendingPickResult: MethodChannel.Result? = null
+    private var pendingImageResult: MethodChannel.Result? = null
+    private var pendingSharedText: String? = null
     @Volatile private var ytDlpInitialized = false
     @Volatile private var ytDlpAutoUpdatedSession = false
     private val ytDlpLock = Any()
 
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        extractSharedText(intent)?.let { pendingSharedText = it }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val shared = extractSharedText(intent)
+        if (!shared.isNullOrBlank()) {
+            val ch = mediaChannel
+            if (ch != null) {
+                runOnUiThread {
+                    ch.invokeMethod("onSharedText", shared)
+                }
+            } else {
+                pendingSharedText = shared
+            }
+        }
+    }
+
+    private fun extractSharedText(intent: Intent?): String? {
+        if (intent == null) return null
+        if (intent.action == Intent.ACTION_SEND && intent.type?.startsWith("text/") == true) {
+            val txt = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+            if (!txt.isNullOrEmpty()) return txt
+            val subj = intent.getStringExtra(Intent.EXTRA_SUBJECT)?.trim()
+            if (!subj.isNullOrEmpty()) return subj
+        }
+        return null
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
-            .setMethodCallHandler { call, result ->
+        val ch = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, channelName)
+        mediaChannel = ch
+        ch.setMethodCallHandler { call, result ->
                 when (call.method) {
                     "scanAudioFiles" -> {
                         Thread {
@@ -124,6 +163,35 @@ class MainActivity : AudioServiceActivity() {
                         }
                         @Suppress("DEPRECATION")
                         startActivityForResult(intent, pickAudioReqCode)
+                    }
+                    "pickImageFile" -> {
+                        if (pendingImageResult != null) {
+                            result.error("BUSY", "Image picker already open", null)
+                            return@setMethodCallHandler
+                        }
+                        pendingImageResult = result
+                        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                            addCategory(Intent.CATEGORY_OPENABLE)
+                            type = "image/*"
+                        }
+                        @Suppress("DEPRECATION")
+                        startActivityForResult(intent, pickImageReqCode)
+                    }
+                    "consumeInitialSharedText" -> {
+                        val txt = pendingSharedText
+                        pendingSharedText = null
+                        result.success(txt)
+                    }
+                    "setKeepScreenOn" -> {
+                        val enabled = call.argument<Boolean>("enabled") ?: false
+                        runOnUiThread {
+                            if (enabled) {
+                                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            } else {
+                                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                            }
+                            result.success(true)
+                        }
                     }
                     "ytDlpDownloadAudio" -> {
                         val url = call.argument<String>("url") ?: ""
@@ -303,9 +371,10 @@ class MainActivity : AudioServiceActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        if (requestCode == pickAudioReqCode) {
-            val cb = pendingPickResult
-            pendingPickResult = null
+        if (requestCode == pickAudioReqCode || requestCode == pickImageReqCode) {
+            val isImage = requestCode == pickImageReqCode
+            val cb = if (isImage) pendingImageResult else pendingPickResult
+            if (isImage) pendingImageResult = null else pendingPickResult = null
             if (cb == null) return
             if (resultCode != Activity.RESULT_OK || data?.data == null) {
                 cb.success(null)
@@ -314,7 +383,7 @@ class MainActivity : AudioServiceActivity() {
             val uri = data.data!!
             Thread {
                 try {
-                    var displayName = "track.mp3"
+                    var displayName = if (isImage) "cover.jpg" else "track.mp3"
                     contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                         if (c.moveToFirst()) {
                             val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -322,10 +391,11 @@ class MainActivity : AudioServiceActivity() {
                         }
                     }
                     val safeName = displayName.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                    val tmp = File(cacheDir, "ls_pick_${System.currentTimeMillis()}_$safeName")
+                    val prefix = if (isImage) "ls_img_" else "ls_pick_"
+                    val tmp = File(cacheDir, "${prefix}${System.currentTimeMillis()}_$safeName")
                     contentResolver.openInputStream(uri)?.use { inp ->
                         FileOutputStream(tmp).use { out -> inp.copyTo(out) }
-                    } ?: throw IllegalStateException("Cannot read selected audio file")
+                    } ?: throw IllegalStateException("Cannot read selected file")
                     runOnUiThread {
                         cb.success(mapOf("path" to tmp.absolutePath, "name" to displayName))
                     }

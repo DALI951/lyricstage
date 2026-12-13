@@ -59,6 +59,45 @@ class PhoneMediaBridge {
       MethodChannel('dev.dali951.lyricstage/media_store');
   static const String _ignoredPrefKey = 'ls_scan_ignored_v1';
   static const String _importedPrefKey = 'ls_scan_imported_v1';
+  static void Function(String text)? _sharedTextHandler;
+  static bool _channelHandlerBound = false;
+
+  /// Registers a listener for live Android Share-Sheet (`ACTION_SEND`) payloads
+  /// while the app is already running.
+  static void setSharedTextListener(void Function(String text)? onSharedText) {
+    _sharedTextHandler = onSharedText;
+    if (!_channelHandlerBound) {
+      _channelHandlerBound = true;
+      _ch.setMethodCallHandler((call) async {
+        if (call.method == 'onSharedText') {
+          final text = (call.arguments ?? '').toString().trim();
+          if (text.isNotEmpty) {
+            _sharedTextHandler?.call(text);
+          }
+        }
+      });
+    }
+  }
+
+  /// Returns and clears any Android Share-Sheet text that launched the app.
+  static Future<String?> consumeInitialSharedText() async {
+    if (!Platform.isAndroid) return null;
+    try {
+      final text = await _ch.invokeMethod<String>('consumeInitialSharedText');
+      final clean = text?.trim() ?? '';
+      return clean.isEmpty ? null : clean;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Toggles Android `FLAG_KEEP_SCREEN_ON` (used while singing on the Stage tab).
+  static Future<void> setKeepScreenOn(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('setKeepScreenOn', {'enabled': enabled});
+    } catch (_) {}
+  }
 
   static Future<bool> requestAudioScanPermission() async {
     if (!Platform.isAndroid) return true;
@@ -139,6 +178,15 @@ class PhoneMediaBridge {
     final p = (res['path'] ?? '').toString();
     if (p.isEmpty) return null;
     return (file: File(p), name: (res['name'] ?? 'track.mp3').toString());
+  }
+
+  static Future<({File file, String name})?> pickSingleImageFile() async {
+    if (!Platform.isAndroid) return null;
+    final res = await _ch.invokeMethod<Map<dynamic, dynamic>>('pickImageFile');
+    if (res == null) return null;
+    final p = (res['path'] ?? '').toString();
+    if (p.isEmpty) return null;
+    return (file: File(p), name: (res['name'] ?? 'cover.jpg').toString());
   }
 
   /// Extracts pure compressed audio (.m4a) from a muxed MP4 using Android's native

@@ -407,6 +407,92 @@ class LibraryRepository extends ChangeNotifier {
     onLocalMutation?.call(urgent: true);
   }
 
+  /// Adds multiple songs to a playlist in a single write + sync.
+  Future<void> addSongsToPlaylist(String playlistId, Iterable<String> songIds) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    final cur = _playlists[idx];
+    final nextIds = List<String>.from(cur.songIds);
+    var changed = false;
+    for (final id in songIds) {
+      if (!nextIds.contains(id) && getById(id) != null) {
+        nextIds.add(id);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    _playlists[idx] = PlaylistRecord(
+      id: cur.id,
+      name: cur.name,
+      color: cur.color,
+      songIds: nextIds,
+      createdAt: cur.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _save();
+    notifyListeners();
+    onLocalMutation?.call(urgent: true);
+  }
+
+  /// Reorders songs inside a playlist to final index [newIndex] (`onReorderItem` semantics).
+  Future<void> reorderPlaylistSongs(
+    String playlistId,
+    int oldIndex,
+    int newIndex,
+  ) async {
+    final idx = _playlists.indexWhere((p) => p.id == playlistId);
+    if (idx < 0) return;
+    final cur = _playlists[idx];
+    final nextIds = List<String>.from(cur.songIds);
+    if (oldIndex < 0 || oldIndex >= nextIds.length) return;
+    if (newIndex < 0 || newIndex >= nextIds.length || newIndex == oldIndex) return;
+    final moved = nextIds.removeAt(oldIndex);
+    nextIds.insert(newIndex, moved);
+    _playlists[idx] = PlaylistRecord(
+      id: cur.id,
+      name: cur.name,
+      color: cur.color,
+      songIds: nextIds,
+      createdAt: cur.createdAt,
+      updatedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await _save();
+    notifyListeners();
+    onLocalMutation?.call(urgent: true);
+  }
+
+  /// Deletes multiple songs in one atomic save + sync.
+  Future<void> deleteSongsBatch(Iterable<String> songIds) async {
+    final idSet = songIds.toSet();
+    if (idSet.isEmpty) return;
+    final before = _songs.length;
+    _songs.removeWhere((s) => idSet.contains(s.id));
+    if (_songs.length == before) return;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    for (final id in idSet) {
+      _deletedSongs[id] = now;
+      final dir = Directory('${_mediaDir.path}/${sanitizeId(id)}');
+      if (await dir.exists()) {
+        try {
+          await dir.delete(recursive: true);
+        } catch (_) {}
+      }
+    }
+    _playlists = _playlists
+        .map((p) => PlaylistRecord(
+              id: p.id,
+              name: p.name,
+              color: p.color,
+              songIds: p.songIds.where((id) => !idSet.contains(id)).toList(),
+              createdAt: p.createdAt,
+              updatedAt: p.songIds.any(idSet.contains) ? now : p.updatedAt,
+            ))
+        .toList();
+    await _save();
+    notifyListeners();
+    onLocalMutation?.call(urgent: true);
+  }
+
   Future<void> deletePlaylist(String playlistId) async {
     _playlists.removeWhere((p) => p.id == playlistId);
     _deletedPlaylists[playlistId] = DateTime.now().millisecondsSinceEpoch;

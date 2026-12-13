@@ -49,6 +49,11 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="lyricstage" android:host="pair" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
         </activity>
 
         <!-- Background foreground media service so playback keeps running with screen locked -->

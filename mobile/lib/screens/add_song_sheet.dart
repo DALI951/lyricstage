@@ -20,12 +20,16 @@ class AddSongSheet extends StatefulWidget {
   /// a bottom sheet: no sheet padding, and it never pops the navigator.
   final bool embedded;
 
+  /// Optional live notifier for Android Share-Sheet (`ACTION_SEND`) text/links.
+  final ValueNotifier<String?>? incomingShare;
+
   const AddSongSheet({
     super.key,
     required this.repo,
     required this.sync,
     required this.onImported,
     this.embedded = false,
+    this.incomingShare,
   });
 
   @override
@@ -71,10 +75,46 @@ class _AddSongSheetState extends State<AddSongSheet> {
     super.initState();
     _autoTranslate = widget.sync.autoTranslateOnImport;
     _autoTranslateLang = widget.sync.autoTranslateLang;
+    widget.incomingShare?.addListener(_consumeIncomingShare);
+    _consumeIncomingShare();
+  }
+
+  @override
+  void didUpdateWidget(covariant AddSongSheet oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incomingShare != widget.incomingShare) {
+      oldWidget.incomingShare?.removeListener(_consumeIncomingShare);
+      widget.incomingShare?.addListener(_consumeIncomingShare);
+      _consumeIncomingShare();
+    }
+  }
+
+  void _consumeIncomingShare() {
+    final notifier = widget.incomingShare;
+    if (notifier == null) return;
+    final raw = notifier.value?.trim() ?? '';
+    if (raw.isEmpty) return;
+    notifier.value = null;
+    final link = detectSongLink(raw);
+    if (!mounted) return;
+    setState(() {
+      _error = null;
+      if (link != null && link.kind == 'suno') {
+        _tab = _tabSuno;
+        _sunoUrlCtrl.text = link.url;
+      } else if (link != null && link.kind == 'youtube') {
+        _tab = _tabYouTube;
+        _ytUrlCtrl.text = link.url;
+      } else {
+        _tab = _tabLyrics;
+        _lyricsCtrl.text = raw;
+      }
+    });
   }
 
   @override
   void dispose() {
+    widget.incomingShare?.removeListener(_consumeIncomingShare);
     _sunoUrlCtrl.dispose();
     _sunoLyricsCtrl.dispose();
     _ytUrlCtrl.dispose();

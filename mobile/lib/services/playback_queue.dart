@@ -75,8 +75,82 @@ class PlaybackQueue {
   }
 
   void remove(String id) {
-    _ids.remove(id);
-    if (_index >= _ids.length) _index = _ids.length - 1;
+    final idx = _ids.indexOf(id);
+    if (idx < 0) return;
+    removeAt(idx);
+  }
+
+  /// Inserts [id] immediately after the current track (moving it if already queued).
+  void insertNext(String id) {
+    if (id.isEmpty) return;
+    if (_ids.isEmpty) {
+      _ids.add(id);
+      _index = -1;
+      return;
+    }
+    if (currentId == id) return;
+    final existing = _ids.indexOf(id);
+    if (existing >= 0) {
+      _ids.removeAt(existing);
+      if (existing < _index) _index--;
+    }
+    final target = (_index + 1).clamp(0, _ids.length);
+    _ids.insert(target, id);
+  }
+
+  /// Appends [id] to the end of the queue (moving it there if already queued and not active).
+  void enqueue(String id) {
+    if (id.isEmpty) return;
+    if (currentId == id) return;
+    final existing = _ids.indexOf(id);
+    if (existing >= 0) {
+      _ids.removeAt(existing);
+      if (existing < _index) _index--;
+    }
+    _ids.add(id);
+  }
+
+  /// Reorders an item to final index [newIndex] (Flutter `onReorderItem` semantics)
+  /// while keeping the cursor attached to the same currently playing track.
+  void move(int oldIndex, int newIndex) {
+    if (oldIndex < 0 || oldIndex >= _ids.length) return;
+    if (newIndex < 0 || newIndex >= _ids.length || newIndex == oldIndex) return;
+    final curId = currentId;
+    final item = _ids.removeAt(oldIndex);
+    _ids.insert(newIndex, item);
+    if (curId != null) {
+      _index = _ids.indexOf(curId);
+    }
+  }
+
+  /// Removes the entry at [idx], keeping [_index] aligned with the active track.
+  void removeAt(int idx) {
+    if (idx < 0 || idx >= _ids.length) return;
+    _ids.removeAt(idx);
+    if (_ids.isEmpty) {
+      _index = -1;
+    } else if (idx < _index) {
+      _index--;
+    } else if (_index >= _ids.length) {
+      _index = _ids.length - 1;
+    }
+  }
+
+  /// Clears every entry after the currently playing track.
+  void clearUpcoming() {
+    if (_index < 0) {
+      clear();
+      return;
+    }
+    if (_index + 1 < _ids.length) {
+      _ids.removeRange(_index + 1, _ids.length);
+    }
+  }
+
+  String? jumpTo(int idx) {
+    if (idx < 0 || idx >= _ids.length) return null;
+    _index = idx;
+    return _ids[idx];
   }
 
   void clear() {

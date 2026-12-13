@@ -6,6 +6,7 @@ import {
   ListMusic,
   Maximize2,
   Minimize2,
+  Moon,
   Pause,
   Pencil,
   Play,
@@ -54,6 +55,9 @@ export default function PlayerDock({
   loopB = null,
   studioActive = false,
   queueCount = 0,
+  sleepTimerMode = 'off',
+  sleepTimerLabel = '',
+  onSetSleepTimer = null,
   onTogglePlay,
   onSeekSec,
   onSkipSec,
@@ -82,6 +86,7 @@ export default function PlayerDock({
   const subInputRef = useRef(null);
   const [hoverInfo, setHoverInfo] = useState(null);
   const [syncMenuOpen, setSyncMenuOpen] = useState(false);
+  const [sleepMenuOpen, setSleepMenuOpen] = useState(false);
 
   const safeDur = Math.max(durationSec || song?.durationSec || 0, 0.1);
   const progressPct = Math.min(100, Math.max(0, (currentSec / safeDur) * 100));
@@ -364,6 +369,58 @@ export default function PlayerDock({
               <ListMusic size={16} />
               {queueCount > 0 && <span className="tiny-badge">{queueCount}</span>}
             </button>
+          )}
+
+          {onSetSleepTimer && (
+            <div className="popover-anchor">
+              <button
+                type="button"
+                className={`dock-chip-btn hide-compact ${sleepTimerMode !== 'off' ? 'active' : ''}`}
+                onClick={() => setSleepMenuOpen((v) => !v)}
+                title={sleepTimerMode !== 'off' ? `Sleep Timer: ${sleepTimerLabel}` : 'Sleep Timer'}
+              >
+                <Moon size={13} />
+                {sleepTimerMode !== 'off' && <span>{sleepTimerLabel}</span>}
+              </button>
+              {sleepMenuOpen && (
+                <>
+                  <div className="popover-backdrop" onClick={() => setSleepMenuOpen(false)} />
+                  <div className="floating-popover sync-popover" style={{ minWidth: 180 }}>
+                    <div className="pop-head">
+                      <span>Sleep Timer</span>
+                      {sleepTimerMode !== 'off' && (
+                        <span className="mono-val">{sleepTimerLabel}</span>
+                      )}
+                    </div>
+                    {[
+                      { id: 'off', label: 'Off' },
+                      { id: '15', label: '15 minutes' },
+                      { id: '30', label: '30 minutes' },
+                      { id: '60', label: '60 minutes' },
+                      { id: 'end', label: 'End of current track' },
+                    ].map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        className="pop-action-item"
+                        onClick={() => {
+                          setSleepMenuOpen(false);
+                          onSetSleepTimer(opt.id);
+                        }}
+                      >
+                        <span>
+                          {opt.label}
+                          {(opt.id === 'off' && sleepTimerMode === 'off') ||
+                          (opt.id === 'end' && sleepTimerMode === 'end')
+                            ? ' ✓'
+                            : ''}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </>
+              )}
+            </div>
           )}
 
           <button

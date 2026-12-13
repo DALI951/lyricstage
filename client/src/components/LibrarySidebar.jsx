@@ -1,5 +1,19 @@
 import React, { useMemo, useState } from 'react';
-import { FolderPlus, Heart, ListPlus, Music, Play, Plus, Search, Trash2, X } from 'lucide-react';
+import {
+  ArrowUpDown,
+  CheckSquare,
+  FolderPlus,
+  GripVertical,
+  Heart,
+  ListPlus,
+  Music,
+  Play,
+  Plus,
+  Search,
+  Square,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { formatTime } from '../lib/karaoke.js';
 
 const FILTERS = [
@@ -8,6 +22,14 @@ const FILTERS = [
   { id: 'youtube', label: 'YT' },
   { id: 'local', label: 'Local' },
   { id: 'fav', label: '★' },
+];
+
+const SORT_OPTIONS = [
+  { id: 'recent', label: 'Recent' },
+  { id: 'title', label: 'A–Z' },
+  { id: 'artist', label: 'Artist' },
+  { id: 'mostPlayed', label: 'Most Played' },
+  { id: 'newest', label: 'Newest' },
 ];
 
 export default function LibrarySidebar({
@@ -28,23 +50,43 @@ export default function LibrarySidebar({
   onCreatePlaylist,
   onDeletePlaylist,
   onToggleSongPlaylist,
+  onReorderPlaylist,
+  onBatchAddToPlaylist,
+  onBatchDeleteSongs,
+  onBatchEnqueue,
   onOpenAdd,
 }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState('all');
+  const [sortBy, setSortBy] = useState('recent');
   const [creatingPl, setCreatingPl] = useState(false);
   const [plName, setPlName] = useState('');
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const [batchPlId, setBatchPlId] = useState('');
+  const [dragSongId, setDragSongId] = useState(null);
+  const [dragOverId, setDragOverId] = useState(null);
 
   const activePlaylist = useMemo(
     () => playlists.find((p) => p.id === activePlaylistId) || null,
     [playlists, activePlaylistId]
   );
 
+  const canDragReorder = Boolean(
+    activePlaylist && onReorderPlaylist && !query.trim() && filter === 'all' && !selectMode
+  );
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const plSet = activePlaylist ? new Set(activePlaylist.songIds || []) : null;
-    return (songs || []).filter((s) => {
-      if (plSet && !plSet.has(s.id)) return false;
+    let list;
+    if (activePlaylist) {
+      const byId = new Map((songs || []).map((s) => [s.id, s]));
+      list = (activePlaylist.songIds || []).map((id) => byId.get(id)).filter(Boolean);
+    } else {
+      list = [...(songs || [])];
+    }
+
+    list = list.filter((s) => {
       if (filter === 'suno' && s.source !== 'suno') return false;
       if (filter === 'youtube' && s.source !== 'youtube') return false;
       if (filter === 'local' && s.source !== 'local' && s.source !== 'paste') return false;
@@ -56,7 +98,63 @@ export default function LibrarySidebar({
         (s.styleTags || '').toLowerCase().includes(q)
       );
     });
-  }, [songs, query, filter, activePlaylist]);
+
+    if (!activePlaylist) {
+      if (sortBy === 'title') {
+        list.sort((a, b) => (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' }));
+      } else if (sortBy === 'artist') {
+        list.sort((a, b) => {
+          const aa = (a.artist || '').trim();
+          const bb = (b.artist || '').trim();
+          if (!aa && bb) return 1;
+          if (aa && !bb) return -1;
+          return aa.localeCompare(bb, undefined, { sensitivity: 'base' }) ||
+            (a.title || '').localeCompare(b.title || '', undefined, { sensitivity: 'base' });
+        });
+      } else if (sortBy === 'mostPlayed') {
+        list.sort((a, b) => (b.playCount || 0) - (a.playCount || 0) || (b.updatedAt || 0) - (a.updatedAt || 0));
+      } else if (sortBy === 'newest') {
+        list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+      } else {
+        list.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+      }
+    }
+    return list;
+  }, [songs, query, filter, sortBy, activePlaylist]);
+
+  const toggleSelectMode = () => {
+    setSelectMode((v) => {
+      if (v) setSelectedIds(new Set());
+      return !v;
+    });
+  };
+
+  const toggleSelectId = (id) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const handleDropOnSong = (targetId) => {
+    if (!canDragReorder || !dragSongId || dragSongId === targetId || !activePlaylist) {
+      setDragSongId(null);
+      setDragOverId(null);
+      return;
+    }
+    const curIds = [...(activePlaylist.songIds || [])];
+    const fromIdx = curIds.indexOf(dragSongId);
+    const toIdx = curIds.indexOf(targetId);
+    if (fromIdx >= 0 && toIdx >= 0 && fromIdx !== toIdx) {
+      const [moved] = curIds.splice(fromIdx, 1);
+      curIds.splice(toIdx, 0, moved);
+      onReorderPlaylist?.(activePlaylist.id, curIds);
+    }
+    setDragSongId(null);
+    setDragOverId(null);
+  };
 
   const submitPlaylist = async (e) => {
     e.preventDefault();
@@ -75,6 +173,14 @@ export default function LibrarySidebar({
           <span className="sidebar-count">{filtered.length}</span>
         </div>
         <div className="sidebar-head-actions">
+          <button
+            type="button"
+            className={`icon-btn ${selectMode ? 'is-active' : ''}`}
+            onClick={toggleSelectMode}
+            title={selectMode ? 'Exit multi-select' : 'Select multiple songs'}
+          >
+            <CheckSquare size={15} />
+          </button>
           {onCreatePlaylist && (
             <button
               type="button"
@@ -165,6 +271,105 @@ export default function LibrarySidebar({
         ))}
       </div>
 
+      {!activePlaylist ? (
+        <div className="sidebar-sort-row">
+          <ArrowUpDown size={12} />
+          <span>Sort:</span>
+          <select
+            className="sidebar-sort-select"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value)}
+            aria-label="Sort library"
+          >
+            {SORT_OPTIONS.map((o) => (
+              <option key={o.id} value={o.id}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        </div>
+      ) : canDragReorder && filtered.length > 1 ? (
+        <div className="sidebar-sort-row">
+          <GripVertical size={12} />
+          <span>Drag songs to reorder playlist</span>
+        </div>
+      ) : null}
+
+      {selectMode && (
+        <div className="sidebar-batch-bar">
+          <div className="sidebar-batch-top">
+            <span>{selectedIds.size} selected</span>
+            <button
+              type="button"
+              className="btn-ghost btn-xs"
+              onClick={() => {
+                if (selectedIds.size === filtered.length && filtered.length > 0) {
+                  setSelectedIds(new Set());
+                } else {
+                  setSelectedIds(new Set(filtered.map((s) => s.id)));
+                }
+              }}
+            >
+              {selectedIds.size === filtered.length && filtered.length > 0 ? 'None' : 'All'}
+            </button>
+            <button type="button" className="btn-ghost btn-xs" onClick={toggleSelectMode}>
+              Done
+            </button>
+          </div>
+          {selectedIds.size > 0 && (
+            <div className="sidebar-batch-actions">
+              {playlists.length > 0 && onBatchAddToPlaylist && (
+                <select
+                  className="sidebar-sort-select"
+                  value={batchPlId}
+                  onChange={async (e) => {
+                    const pid = e.target.value;
+                    setBatchPlId('');
+                    if (!pid) return;
+                    await onBatchAddToPlaylist(pid, Array.from(selectedIds));
+                    setSelectedIds(new Set());
+                    setSelectMode(false);
+                  }}
+                >
+                  <option value="">+ Add to playlist…</option>
+                  {playlists.map((pl) => (
+                    <option key={pl.id} value={pl.id}>
+                      {pl.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {onBatchEnqueue && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs"
+                  onClick={() => {
+                    onBatchEnqueue(Array.from(selectedIds));
+                    setSelectedIds(new Set());
+                    setSelectMode(false);
+                  }}
+                >
+                  Queue
+                </button>
+              )}
+              {onBatchDeleteSongs && (
+                <button
+                  type="button"
+                  className="btn-ghost btn-xs danger"
+                  onClick={async () => {
+                    await onBatchDeleteSongs(Array.from(selectedIds));
+                    setSelectedIds(new Set());
+                    setSelectMode(false);
+                  }}
+                >
+                  Delete
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       <div className="sidebar-list">
         {filtered.length === 0 ? (
           <div className="sidebar-empty">
@@ -186,32 +391,65 @@ export default function LibrarySidebar({
           filtered.map((s) => {
             const active = s.id === activeSongId;
             const isNowPlayingTrack = s.id === playingSongId;
+            const isSelected = selectedIds.has(s.id);
             const dotColor = s.mood?.palette?.accent || '#ff8cc6';
             const badge =
               s.source === 'suno' ? 'SUNO' : s.source === 'youtube' ? 'YT' : s.source === 'local' ? 'FILE' : 'TEXT';
             return (
               <div
                 key={s.id}
-                className={`song-card ${active ? 'is-active' : ''} ${isNowPlayingTrack && isPlaying ? 'is-playing-now' : ''}`}
-                onClick={() => onSelectSong(s.id)}
-                onDoubleClick={() => onPlaySong?.(s.id)}
+                draggable={canDragReorder}
+                onDragStart={() => {
+                  if (canDragReorder) setDragSongId(s.id);
+                }}
+                onDragOver={(e) => {
+                  if (!canDragReorder || !dragSongId) return;
+                  e.preventDefault();
+                  if (dragOverId !== s.id) setDragOverId(s.id);
+                }}
+                onDragLeave={() => {
+                  if (dragOverId === s.id) setDragOverId(null);
+                }}
+                onDrop={(e) => {
+                  if (!canDragReorder) return;
+                  e.preventDefault();
+                  handleDropOnSong(s.id);
+                }}
+                onDragEnd={() => {
+                  setDragSongId(null);
+                  setDragOverId(null);
+                }}
+                className={`song-card ${active ? 'is-active' : ''} ${isNowPlayingTrack && isPlaying ? 'is-playing-now' : ''} ${isSelected ? 'is-selected' : ''} ${dragOverId === s.id ? 'is-drag-over' : ''}`}
+                onClick={() => (selectMode ? toggleSelectId(s.id) : onSelectSong(s.id))}
+                onDoubleClick={() => {
+                  if (!selectMode) onPlaySong?.(s.id);
+                }}
                 role="button"
                 tabIndex={0}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
+                  if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectSong(s.id);
-                  } else if (e.key === ' ') {
-                    e.preventDefault();
-                    onSelectSong(s.id);
+                    if (selectMode) toggleSelectId(s.id);
+                    else onSelectSong(s.id);
                   }
                 }}
                 title={
-                  isPlaying && !isNowPlayingTrack
-                    ? 'Click to view without stopping current track · Double-click to play'
-                    : s.title
+                  selectMode
+                    ? 'Click to select or deselect'
+                    : isPlaying && !isNowPlayingTrack
+                      ? 'Click to view without stopping current track · Double-click to play'
+                      : s.title
                 }
               >
+                {selectMode ? (
+                  <span className="sc-select-box" aria-hidden="true">
+                    {isSelected ? <CheckSquare size={16} /> : <Square size={16} />}
+                  </span>
+                ) : canDragReorder ? (
+                  <span className="sc-drag-grip" title="Drag to reorder" aria-hidden="true">
+                    <GripVertical size={14} />
+                  </span>
+                ) : null}
                 <div className="sc-cover">
                   {s.coverUrl ? (
                     <img src={s.coverUrl} alt="" loading="lazy" />

@@ -132,6 +132,15 @@ export default function App() {
   const ytLayerRef = useRef(null);
   const [ytOverlayHost, setYtOverlayHost] = useState(null);
   const pendingAutoPlayRef = useRef(null);
+  const pendingRestoreSecRef = useRef(null);
+  const lastSavedPosAtRef = useRef(0);
+
+  // Sleep Timer ('off' | 'timed' | 'end')
+  const [sleepTimerMode, setSleepTimerMode] = useState('off');
+  const [sleepEndsAt, setSleepEndsAt] = useState(0);
+  const [sleepRemainingSec, setSleepRemainingSec] = useState(0);
+  const sleepTimerModeRef = useRef('off');
+  sleepTimerModeRef.current = sleepTimerMode;
 
   // Playlists, Queue, Shuffle & Repeat
   const [playlists, setPlaylists] = useState([]);
@@ -353,10 +362,27 @@ export default function App() {
           (savedId && lib.songs?.find((s) => s.id === savedId)) || lib.songs?.[0] || null;
         if (initial) {
           const { song } = await api.getSong(initial.id);
+          let restoredSec = 0;
+          try {
+            const rawPos = localStorage.getItem('lyricstage_last_pos');
+            if (rawPos) {
+              const parsed = JSON.parse(rawPos);
+              if (parsed?.songId === song.id && Number.isFinite(parsed.sec) && parsed.sec > 1) {
+                restoredSec = Math.min(parsed.sec, song.durationSec || parsed.sec);
+              }
+            }
+          } catch {
+            // ignore
+          }
           setActiveSong(song);
           setPlayingSong(song);
           setDurationSec(song.durationSec || 0);
           setPrimaryTrack(resolvePreferredTrack(song, st));
+          if (restoredSec > 0) {
+            pendingRestoreSecRef.current = { songId: song.id, sec: restoredSec };
+            setCurrentSec(restoredSec);
+            bpmClockRef.current.sec = restoredSec;
+          }
         }
       } catch (err) {
         showToast(err.message || 'Could not connect to local server.', 'error', 6000);
@@ -914,7 +940,89 @@ export default function App() {
     [queueIds, shuffle, songs, deckSong?.id, deckSongListIdx, repeatMode, isPlaying, playSongById, selectSongById]
   );
 
+  const handleSetSleepTimer = useCallback(
+    (choice) => {
+      if (choice === 'off') {
+        setSleepTimerMode('off');
+        setSleepEndsAt(0);
+        setSleepRemainingSec(0);
+        showToast('Sleep timer cancelled', 'info', 1800);
+        return;
+      }
+      if (choice === 'end') {
+        setSleepTimerMode('end');
+        setSleepEndsAt(0);
+        setSleepRemainingSec(0);
+        showToast('Sleep timer: will pause at end of current track', 'info', 2600);
+        return;
+      }
+      const mins = Number(choice);
+      if (Number.isFinite(mins) && mins > 0) {
+        const ends = Date.now() + mins * 60 * 1000;
+        setSleepTimerMode('timed');
+        setSleepEndsAt(ends);
+        setSleepRemainingSec(mins * 60);
+        showToast(`Sleep timer set for ${mins} min`, 'info', 2400);
+      }
+    },
+    [showToast]
+  );
+
+  // Sleep timer countdown ticker
+  useEffect(() => {
+    if (sleepTimerMode !== 'timed' || !sleepEndsAt) return undefined;
+    const id = setInterval(() => {
+      const rem = Math.max(0, Math.ceil((sleepEndsAt - Date.now()) / 1000));
+      setSleepRemainingSec(rem);
+      if (rem <= 0) {
+        clearInterval(id);
+        setSleepTimerMode('off');
+        setSleepEndsAt(0);
+        if (audioRef.current) audioRef.current.pause();
+        ytRef.current?.pause?.();
+        setIsPlaying(false);
+        showToast('Sleep timer paused playback', 'info', 4000);
+      }
+    }, 1000);
+    return () => clearInterval(id);
+  }, [sleepTimerMode, sleepEndsAt, showToast]);
+
+  const sleepTimerLabel = useMemo(() => {
+    if (sleepTimerMode === 'end') return 'End';
+    if (sleepTimerMode === 'timed') {
+      const m = Math.floor(sleepRemainingSec / 60);
+      const s = sleepRemainingSec % 60;
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
+    }
+    return '';
+  }, [sleepTimerMode, sleepRemainingSec]);
+
+  // Persist last playback position (throttled while playing, immediate on pause/unload)
+  useEffect(() => {
+    const songId = playingSong?.id;
+    if (!songId) return;
+    const now = Date.now();
+    if (isPlaying && now - lastSavedPosAtRef.current < 5000) return;
+    lastSavedPosAtRef.current = now;
+    try {
+      localStorage.setItem(
+        'lyricstage_last_pos',
+        JSON.stringify({ songId, sec: Math.round(currentSec * 10) / 10 })
+      );
+    } catch {
+      // ignore
+    }
+  }, [playingSong?.id, currentSec, isPlaying]);
+
   const handleTrackEnded = useCallback(() => {
+    if (sleepTimerModeRef.current === 'end') {
+      setSleepTimerMode('off');
+      setSleepEndsAt(0);
+      setSleepRemainingSec(0);
+      setIsPlaying(false);
+      showToast('Sleep timer paused at end of track', 'info', 3600);
+      return;
+    }
     if (repeatMode === 'one') {
       seekToSec(0);
       if (hasPlayingHtmlAudio && audioRef.current) {
@@ -1001,6 +1109,60 @@ export default function App() {
     const res = await api.toggleSongInPlaylist(playlistId, songId);
     setPlaylists(res.playlists || []);
     showToast(res.added ? 'Added to playlist' : 'Removed from playlist', 'info', 1600);
+  };
+
+  const handleReorderPlaylist = async (playlistId, nextSongIds) => {
+    try {
+      const res = await api.updatePlaylist(playlistId, { songIds: nextSongIds });
+      setPlaylists(res.playlists || []);
+    } catch (err) {
+      showToast(err.message || 'Could not reorder playlist.', 'error');
+    }
+  };
+
+  const handleBatchAddToPlaylist = async (playlistId, songIds) => {
+    const pl = playlists.find((p) => p.id === playlistId);
+    if (!pl || !songIds.length) return;
+    const merged = Array.from(new Set([...(pl.songIds || []), ...songIds]));
+    try {
+      const res = await api.updatePlaylist(playlistId, { songIds: merged });
+      setPlaylists(res.playlists || []);
+      showToast(`Added ${songIds.length} songs to “${pl.name}”`, 'good', 2200);
+    } catch (err) {
+      showToast(err.message || 'Batch playlist update failed.', 'error');
+    }
+  };
+
+  const handleBatchDeleteSongs = async (songIds) => {
+    if (!songIds.length) return;
+    if (!window.confirm(`Delete ${songIds.length} selected songs?`)) return;
+    try {
+      for (const id of songIds) {
+        await api.deleteSong(id);
+      }
+      const deletedSet = new Set(songIds);
+      const list = await refreshLibrary();
+      setQueueIds((q) => q.filter((id) => !deletedSet.has(id)));
+      if (playingSong && deletedSet.has(playingSong.id)) {
+        if (audioRef.current) audioRef.current.pause();
+        ytRef.current?.pause?.();
+        setIsPlaying(false);
+        setPlayingSong(null);
+      }
+      if (activeSong && deletedSet.has(activeSong.id)) {
+        if (list.length > 0) await selectSongById(list[0].id);
+        else setActiveSong(null);
+      }
+      showToast(`Deleted ${songIds.length} songs`, 'info', 2200);
+    } catch (err) {
+      showToast(err.message || 'Batch delete failed.', 'error');
+    }
+  };
+
+  const handleBatchEnqueue = (songIds) => {
+    if (!songIds.length) return;
+    setQueueIds((prev) => [...prev, ...songIds]);
+    showToast(`Queued ${songIds.length} songs`, 'info', 1800);
   };
 
   const handleImportSubtitles = async (file, targetSong = activeSong) => {
@@ -1794,6 +1956,17 @@ export default function App() {
               api.updateSong(deckSong.id, { durationSec: d }).catch(() => {});
             }
           }
+          const restore = pendingRestoreSecRef.current;
+          if (restore && deckSong && restore.songId === deckSong.id) {
+            pendingRestoreSecRef.current = null;
+            const target = Math.min(restore.sec, Number.isFinite(d) && d > 0 ? d : restore.sec);
+            try {
+              e.currentTarget.currentTime = target;
+            } catch {
+              // ignore
+            }
+            setCurrentSec(target);
+          }
         }}
         onError={() => {
           if (hasPlayingHtmlAudio) showToast('Could not play audio file.', 'error');
@@ -2126,6 +2299,10 @@ export default function App() {
           onCreatePlaylist={handleCreatePlaylist}
           onDeletePlaylist={handleDeletePlaylist}
           onToggleSongPlaylist={handleToggleSongPlaylist}
+          onReorderPlaylist={handleReorderPlaylist}
+          onBatchAddToPlaylist={handleBatchAddToPlaylist}
+          onBatchDeleteSongs={handleBatchDeleteSongs}
+          onBatchEnqueue={handleBatchEnqueue}
           onOpenAdd={() => {
             setDroppedFile(null);
             setAddOpen(true);
@@ -2245,6 +2422,9 @@ export default function App() {
         loopB={loopB}
         studioActive={studioActive}
         queueCount={queueIds.length}
+        sleepTimerMode={sleepTimerMode}
+        sleepTimerLabel={sleepTimerLabel}
+        onSetSleepTimer={handleSetSleepTimer}
         onTogglePlay={togglePlay}
         onSeekSec={seekToSec}
         onSkipSec={skipSec}
