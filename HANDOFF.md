@@ -4,7 +4,7 @@ _Updated 2026-12-13_
 
 ## State
 
-- `v2.4.7` is tagged at `b6d0510`. `main` includes the media-session/installer review pass (`4984fb3`), Milestone 1 (`7b44b20`), Milestone 2 (`4f10719`), Milestone 3 (`e7accf4`), and Milestone 4 (optional local AI vocal/instrumental stem separation via Demucs, Sing & Record Studio with automatic mic latency calibration & WAV mixdown, 9:16/16:9/1:1 karaoke lyric video MP4 export via bundled FFmpeg, and live-synced Party / TV Cast full-screen stage mode).
+- Version bumped to `2.5.0` (`2.5.0+250` on Android) across all surfaces. `v2.4.7` was the previous tag at `b6d0510`; `main` now includes the media-session/installer review pass (`4984fb3`) plus Milestones 1–4 (`7b44b20`, `4f10719`, `e7accf4`, `84e6bbe`).
 - `npm test`: 37/37 pass (including real end-to-end 9:16 MP4 FFmpeg smoke render). `npm run build`: pass. `flutter analyze`: no issues. `flutter test`: 67/67 pass. `flutter build apk --release`: pass (2026-12-13).
 
 ## Done in Milestone 4 (2026-12-13)
