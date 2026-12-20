@@ -1829,11 +1829,13 @@ export default function App() {
         const { song: updated, meta } = await api.syncSong(targetSong.id, forceAi ? { forceAi: true } : {});
         applyUpdatedSong(updated);
         await refreshLibrary();
+        const gapNote =
+          meta?.recoveredGapLines > 0 ? ` (+${meta.recoveredGapLines} missed lines recovered)` : '';
         const label = meta?.fromYouTubeCaptions
           ? `Loaded ${meta.cueCount || updated.cues?.length || 0} YouTube subtitle lines (no AI needed)!`
           : meta?.timingSource === 'ai-word'
-            ? `Word-synced (${Math.round((meta.confidence || 0) * 100)}% match via ${meta.modelUsed})!`
-            : `Audio-synced via ${meta?.modelUsed || 'Gemini'} + vocal cadence!`;
+            ? `Word-synced (${Math.round((meta.confidence || 0) * 100)}% match via ${meta.modelUsed})${gapNote}!`
+            : `Audio-synced via ${meta?.modelUsed || 'Gemini'} + vocal cadence${gapNote}!`;
         showToast(label, 'good', 4200);
       } catch (err) {
         if (err?.code === 'NO_KEY') setSettingsOpen(true);
