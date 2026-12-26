@@ -143,7 +143,8 @@ class PlayerController extends ChangeNotifier {
         _ownsAudio = audio == null {
     repo.addListener(_onRepoChanged);
     _bindSession();
-    _initAudio();
+    _bindAudioStreamsAndClock();
+    unawaited(_initAudioSession());
   }
 
   void _onRepoChanged() {
@@ -253,7 +254,7 @@ class PlayerController extends ChangeNotifier {
   int get deckNowMs =>
       max(0, (currentSec * 1000).round() - (playingSong?.syncOffsetMs ?? 0));
 
-  Future<void> _initAudio() async {
+  Future<void> _initAudioSession() async {
     try {
       final session = await AudioSession.instance;
       await session.configure(const AudioSessionConfiguration.music());
@@ -312,7 +313,12 @@ class PlayerController extends ChangeNotifier {
         }
       });
     } catch (_) {}
+  }
 
+  /// Attaches `just_audio` stream listeners & playback clock SYNCHRONOUSLY in
+  /// the constructor so track completion (`ProcessingState.completed`) can NEVER
+  /// be missed even if `AudioSession.instance` is slow or unavailable.
+  void _bindAudioStreamsAndClock() {
     _audio.playerStateStream.listen((st) {
       if (isPlayingYouTube || _isBpmTimer) return;
       if (st.processingState == ProcessingState.completed) {

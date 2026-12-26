@@ -215,7 +215,6 @@ void main() {
     testWidgets('renders Driving Mode HUD and giant centered lyrics without crashing', (tester) async {
       final repo = LibraryRepository();
       final player = PlayerController(repo);
-      addTearDown(player.dispose);
 
       await tester.pumpWidget(
         MaterialApp(
@@ -225,6 +224,8 @@ void main() {
       );
       expect(find.text('DRIVING MODE'), findsOneWidget);
       expect(find.text('Auto-DJ'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+      player.dispose();
     });
   });
 }

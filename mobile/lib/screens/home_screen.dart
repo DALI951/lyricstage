@@ -2468,7 +2468,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           // Never shrink the playback queue to a 1-song search result!
                           final ctxIds = activePl != null
                               ? activePl.songIds
-                              : (_search.trim().isEmpty && filtered.length > 1
+                              : (_query.trim().isEmpty && filtered.length > 1
                                   ? filtered.map((x) => x.id)
                                   : null);
                           if (ctxIds != null) {

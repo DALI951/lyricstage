@@ -226,21 +226,30 @@ class LibraryRepository extends ChangeNotifier {
     _songs.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
   }
 
-  Future<void> _save() async {
+  Future<void> _saveChain = Future<void>.value();
+
+  Future<void> _save() {
     final cutoff =
         DateTime.now().millisecondsSinceEpoch - (180 * 24 * 60 * 60 * 1000);
     _deletedSongs.removeWhere((_, ts) => ts < cutoff);
     _deletedPlaylists.removeWhere((_, ts) => ts < cutoff);
-    final payload = {
+    final encoded = jsonEncode({
       'version': 2,
       'songs': _songs.map((s) => s.toLocalJson()).toList(),
       'playlists': _playlists.map((p) => p.toJson()).toList(),
       'deletedSongs': _deletedSongs,
       'deletedPlaylists': _deletedPlaylists,
-    };
-    final tmp = File('${_dbFile.path}.tmp');
-    await tmp.writeAsString(jsonEncode(payload));
-    await tmp.rename(_dbFile.path);
+    });
+    // Serialize atomic tmp -> rename writes so rapid track skips + recordPlay
+    // + sync can never collide on `library.json.tmp`.
+    final next = _saveChain.catchError((_) {}).then((_) async {
+      if (!await _dbFile.parent.exists()) return;
+      final tmp = File('${_dbFile.path}.tmp');
+      await tmp.writeAsString(encoded);
+      await tmp.rename(_dbFile.path);
+    });
+    _saveChain = next;
+    return next;
   }
 
   Future<SongRecord> upsertSong(

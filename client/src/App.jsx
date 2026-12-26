@@ -39,6 +39,7 @@ import { findActiveCueIndex, isTrackCached, resolveTrackText } from './lib/karao
 import {
   clearUpcomingQueue,
   createEmptyQueue,
+  currentQueueId,
   deserializeQueue,
   enqueueSongs,
   getNextQueueId,
@@ -228,16 +229,15 @@ export default function App() {
   autoDjRef.current = autoDj;
 
   const commitQueue = useCallback((updater) => {
-    setPlaybackQueue((prev) => {
-      const next = typeof updater === 'function' ? updater(prev) : updater;
-      playbackQueueRef.current = next;
-      try {
-        localStorage.setItem('lyricstage_playback_queue_v1', serializeQueue(next));
-      } catch {
-        // ignore storage quota errors
-      }
-      return next;
-    });
+    const prev = playbackQueueRef.current;
+    const next = typeof updater === 'function' ? updater(prev) : updater;
+    playbackQueueRef.current = next;
+    try {
+      localStorage.setItem('lyricstage_playback_queue_v1', serializeQueue(next));
+    } catch {
+      // ignore storage quota errors
+    }
+    setPlaybackQueue(next);
   }, []);
 
   useEffect(() => {
@@ -1103,6 +1103,45 @@ export default function App() {
   const isViewedYouTube = false;
   const hasViewedHtmlAudio = Boolean(activeSong?.audioUrl);
 
+  const resolveAudioHref = useCallback((url) => {
+    if (!url) return '';
+    try {
+      return new URL(url, window.location.href).href;
+    } catch {
+      return String(url);
+    }
+  }, []);
+
+  const fulfillPendingAutoPlay = useCallback(
+    (el, { requireCurrentSrcMatch = true } = {}) => {
+      const req = pendingAutoPlayRef.current;
+      if (!req || !deckSong || req.songId !== deckSong.id || !el) return false;
+      const expectedHref = resolveAudioHref(activeDeckAudioUrl);
+      if (requireCurrentSrcMatch && expectedHref && el.currentSrc !== expectedHref) {
+        return false;
+      }
+      pendingAutoPlayRef.current = null;
+      if (req.startSec > 0) {
+        try {
+          el.currentTime = req.startSec;
+        } catch {
+          // ignore
+        }
+      }
+      attachAudioEngineIfNeeded(el);
+      el.play().catch((err) => {
+        if (err?.name === 'AbortError') {
+          // Load race during rapid src swap: keep request armed for the real onCanPlay!
+          pendingAutoPlayRef.current = req;
+          return;
+        }
+        showToast(err.message, 'error');
+      });
+      return true;
+    },
+    [deckSong, activeDeckAudioUrl, resolveAudioHref, showToast]
+  );
+
   // Fulfill explicit playSongById() auto-start once deckSong has committed to DOM
   useEffect(() => {
     const req = pendingAutoPlayRef.current;
@@ -1110,13 +1149,15 @@ export default function App() {
 
     if (hasPlayingHtmlAudio && audioRef.current) {
       const el = audioRef.current;
-      if (el.readyState >= 2) {
-        pendingAutoPlayRef.current = null;
-        if (req.startSec > 0) el.currentTime = req.startSec;
-        attachAudioEngineIfNeeded(el);
-        el.play().catch((err) => showToast(err.message, 'error'));
+      const expectedHref = resolveAudioHref(activeDeckAudioUrl);
+      // CRITICAL: Right after React updates `<audio src={newUrl} />`, Chromium's
+      // resource selection runs asynchronously, so `el.readyState` is STILL `4`
+      // from the PREVIOUS ended song! Only start synchronously when `el.currentSrc`
+      // actually matches the new track URL and isn't ended; otherwise let
+      // `<audio onLoadedData / onCanPlay>` start playback once the new song loads.
+      if (expectedHref && el.currentSrc === expectedHref && !el.ended && el.readyState >= 2) {
+        fulfillPendingAutoPlay(el, { requireCurrentSrcMatch: true });
       }
-      // Otherwise handled inside <audio onCanPlay /> when the new src finishes loading
     } else if (deckSong.source === 'youtube' && deckSong.youtubeId) {
       pendingAutoPlayRef.current = null;
       downloadYtAudioRef.current?.(deckSong, { autoPlay: true, startSec: req.startSec || 0 });
@@ -1133,7 +1174,7 @@ export default function App() {
         4600
       );
     }
-  }, [deckSong, deckSong?.id, hasPlayingHtmlAudio, isPlayingBpmOnly, showToast]);
+  }, [deckSong, deckSong?.id, activeDeckAudioUrl, hasPlayingHtmlAudio, isPlayingBpmOnly, resolveAudioHref, fulfillPendingAutoPlay, showToast]);
 
   // Automatically compute real-audio vocal cadence curves in background (~100ms, 100% offline)
   // so line-only tracks adapt speed to real vocal phrasing, fast bursts & trailing silence!
@@ -1334,6 +1375,7 @@ export default function App() {
           bpmClockRef.current.sec = maxDur;
           setCurrentSec(maxDur);
           setIsPlaying(false);
+          trackEndedRef.current?.();
         } else {
           bpmClockRef.current.sec = nextT;
           tSec = nextT;
@@ -1935,7 +1977,13 @@ export default function App() {
       }
       return;
     }
-    const nextId = getNextQueueId(playbackQueueRef.current, {
+    let q = playbackQueueRef.current;
+    const curId = playingSongRef.current?.id || activeSong?.id;
+    if (curId && (q.ids.length === 0 || currentQueueId(q) !== curId)) {
+      q = syncQueueToSong(q, curId, activeContextIds, { shuffle: shuffleRef.current });
+      commitQueue(q);
+    }
+    const nextId = getNextQueueId(q, {
       repeatAll: repeatModeRef.current === 'all',
     });
     if (nextId) {
@@ -1959,7 +2007,7 @@ export default function App() {
     } else {
       setIsPlaying(false);
     }
-  }, [seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, handleNextSong, showToast, activeSong, commitQueue, playSongById]);
+  }, [seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, handleNextSong, showToast, activeSong, activeContextIds, commitQueue, playSongById]);
 
   // Keep Windows media flyout progress bar in sync (throttled safely)
   useEffect(() => {
@@ -3087,6 +3135,9 @@ export default function App() {
         ref={audioRef}
         src={hasPlayingHtmlAudio ? activeDeckAudioUrl : undefined}
         preload="auto"
+        onLoadedData={(e) => {
+          fulfillPendingAutoPlay(e.currentTarget, { requireCurrentSrcMatch: true });
+        }}
         onCanPlay={(e) => {
           const sw = pendingStemSwitchRef.current;
           if (sw && deckSong && sw.songId === deckSong.id) {
@@ -3103,13 +3154,7 @@ export default function App() {
             }
             return;
           }
-          const req = pendingAutoPlayRef.current;
-          if (req && deckSong && req.songId === deckSong.id) {
-            pendingAutoPlayRef.current = null;
-            if (req.startSec > 0) e.currentTarget.currentTime = req.startSec;
-            attachAudioEngineIfNeeded(e.currentTarget);
-            e.currentTarget.play().catch((err) => showToast(err.message, 'error'));
-          }
+          fulfillPendingAutoPlay(e.currentTarget, { requireCurrentSrcMatch: true });
         }}
         onPlay={() => {
           reactiveRef.current.resume();
@@ -3548,7 +3593,12 @@ export default function App() {
           onClose={() => setSidebarOpen(false)}
           onSelectSong={selectSongById}
           onPlaySong={(id, visibleIds) =>
-            playSongById(id, { queueContextIds: Array.isArray(visibleIds) && visibleIds.length > 0 ? visibleIds : null })
+            playSongById(id, {
+              queueContextIds:
+                Array.isArray(visibleIds) && (visibleIds.length > 1 || Boolean(activePlaylistId))
+                  ? visibleIds
+                  : null,
+            })
           }
           onDeleteSong={handleDeleteSong}
           onToggleFavorite={handleToggleFavorite}
