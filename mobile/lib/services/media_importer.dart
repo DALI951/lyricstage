@@ -1394,25 +1394,62 @@ class MediaImporter {
       urgentSync: true,
     ));
 
-    // Fetch real subtitles first if song has none yet
+    // Fetch real synced DB lyrics first (LRCLIB / NetEase), then native YouTube subtitles!
     if (updated.cues.isEmpty) {
+      onProgress?.call('Searching lyric databases (LRCLIB / NetEase)…');
+      try {
+        final db = await LyricsFetcher.resolveLocalTrackLyrics(
+          title: updated.title,
+          artist: updated.artist,
+          durationSec: updated.durationSec,
+        );
+        if (db != null && db.found && db.synced && db.cues.isNotEmpty) {
+          updated = await repo.upsertSong(updated.copyWith(
+            cues: db.cues,
+            rawLyrics: db.rawLyrics,
+            timingSource: db.timingSource,
+            syncConfidence: 0.94,
+          ));
+          return (song: updated, musicPath: dl.musicDisplayPath);
+        }
+        if (db != null && db.found && db.rawLyrics.isNotEmpty) {
+          updated = await repo.upsertSong(updated.copyWith(
+            rawLyrics: db.rawLyrics,
+            cues: db.cues,
+            timingSource: 'bpm',
+          ));
+        }
+      } catch (_) {}
+    }
+
+    if (updated.cues.isEmpty || updated.timingSource == 'bpm') {
       onProgress?.call('Checking native YouTube subtitles…');
       final cap = await _fetchCaptionsViaExplode(song.youtubeId);
-      if (cap.cues.isNotEmpty) {
+      final capNonMusic = cap.cues
+          .where((c) => !RegExp(r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$', caseSensitive: false)
+              .hasMatch(c.text.trim()))
+          .length;
+      if (cap.cues.isNotEmpty && capNonMusic >= 4 && (cap.tier == 'manual' || updated.timingSource != 'bpm')) {
         updated = await repo.upsertSong(updated.copyWith(
           cues: cap.cues,
           rawLyrics: cap.cues.map((c) => c.text).join('\n'),
           sourceLanguage: cap.lang,
           timingSource: cap.tier == 'asr' ? 'yt-asr' : 'yt-cc',
-          syncConfidence: 0.92,
+          syncConfidence: cap.tier == 'manual' ? 0.93 : 0.86,
         ));
         return (song: updated, musicPath: dl.musicDisplayPath);
       }
     }
 
-    // Only scan with Gemini AI if video truly has ZERO native subtitles!
-    if (autoTreatIfNoLyrics && updated.cues.isEmpty && apiKey.isNotEmpty) {
-      onProgress?.call('No subtitles — syncing vocals with Gemini AI…');
+    // Align verified DB plain lyrics (or transcribe if truly zero DB/subtitles exist!)
+    if (autoTreatIfNoLyrics &&
+        (updated.cues.isEmpty || updated.timingSource == 'bpm') &&
+        apiKey.isNotEmpty) {
+      onProgress?.call(
+        updated.rawLyrics.isNotEmpty
+            ? 'Aligning verified database lyrics with Gemini AI…'
+            : 'No subtitles — syncing vocals with Gemini AI…',
+      );
       try {
         final synced = await GeminiClient.syncAudioLyrics(
           apiKey: apiKey,
@@ -1420,13 +1457,16 @@ class MediaImporter {
           audioFile: dl.file,
           mimeType: dl.mime,
           title: updated.title,
+          rawLyrics: updated.rawLyrics,
         );
         if (synced.isNotEmpty) {
           updated = await repo.upsertSong(updated.copyWith(
             cues: synced,
-            rawLyrics: synced.map((c) => c.text).join('\n'),
+            rawLyrics: updated.rawLyrics.isNotEmpty
+                ? updated.rawLyrics
+                : synced.map((c) => c.text).join('\n'),
             timingSource: 'ai-line',
-            syncConfidence: 0.85,
+            syncConfidence: 0.88,
             syncModel: model,
           ));
           return (song: updated, musicPath: dl.musicDisplayPath);
@@ -1471,35 +1511,73 @@ class MediaImporter {
     } catch (_) {}
 
     List<LyricCue> cues = const [];
+    var rawLyricsStr = '';
     var lang = 'auto';
     var timingSource = 'none';
     var durationSec = 0.0;
 
     if (!skipCaptions) {
-      final exCap = await _fetchCaptionsViaExplode(videoId);
-      if (exCap.cues.isNotEmpty) {
-        cues = exCap.cues;
-        lang = exCap.lang;
-        timingSource = exCap.tier == 'asr' ? 'yt-asr' : 'yt-cc';
+      // 1) Check real lyric databases FIRST (LRCLIB / NetEase synced LRC) so we get accurate lyrics!
+      onProgress?.call('Checking lyric databases (LRCLIB / NetEase)…');
+      LocalLyricsResult? dbMatch;
+      try {
+        dbMatch = await LyricsFetcher.resolveLocalTrackLyrics(
+          title: title,
+          artist: artist,
+          durationSec: durationSec,
+        );
+      } catch (_) {}
+
+      if (dbMatch != null && dbMatch.found && dbMatch.synced && dbMatch.cues.isNotEmpty) {
+        cues = dbMatch.cues;
+        rawLyricsStr = dbMatch.rawLyrics;
+        timingSource = dbMatch.timingSource;
       } else {
-        try {
-          final wr = await http
-              .get(
-                Uri.parse('https://www.youtube.com/watch?v=$videoId'),
-                headers: _browserHeaders,
-              )
-              .timeout(const Duration(seconds: 15));
-          if (wr.statusCode == 200) {
-            final dm = RegExp(r'"lengthSeconds":"(\d+)"').firstMatch(wr.body);
-            if (dm != null) durationSec = double.tryParse(dm.group(1)!) ?? 0;
-            final cap = await fetchYouTubeCaptions(videoId, wr.body);
-            if (cap.cues.isNotEmpty) {
-              cues = cap.cues;
-              lang = cap.lang;
-              timingSource = cap.tier == 'asr' ? 'yt-asr' : 'yt-cc';
+        // 2) Check native YouTube captions (manual first, then filtered ASR)
+        final exCap = await _fetchCaptionsViaExplode(videoId);
+        List<LyricCue> ytCues = exCap.cues;
+        var ytLang = exCap.lang;
+        var ytTier = exCap.tier;
+        if (ytCues.isEmpty) {
+          try {
+            final wr = await http
+                .get(
+                  Uri.parse('https://www.youtube.com/watch?v=$videoId'),
+                  headers: _browserHeaders,
+                )
+                .timeout(const Duration(seconds: 15));
+            if (wr.statusCode == 200) {
+              final dm = RegExp(r'"lengthSeconds":"(\d+)"').firstMatch(wr.body);
+              if (dm != null) durationSec = double.tryParse(dm.group(1)!) ?? 0;
+              final cap = await fetchYouTubeCaptions(videoId, wr.body);
+              if (cap.cues.isNotEmpty) {
+                ytCues = cap.cues;
+                ytLang = cap.lang;
+                ytTier = cap.tier;
+              }
             }
-          }
-        } catch (_) {}
+          } catch (_) {}
+        }
+
+        final nonMusicCount = ytCues
+            .where((c) => !RegExp(r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$', caseSensitive: false)
+                .hasMatch(c.text.trim()))
+            .length;
+        final ytUsable = ytCues.isNotEmpty &&
+            nonMusicCount >= 4 &&
+            (ytCues.length < 4 || nonMusicCount / ytCues.length >= 0.45);
+
+        if (ytUsable && (ytTier == 'manual' || dbMatch == null || !dbMatch.found)) {
+          cues = ytCues;
+          rawLyricsStr = ytCues.map((c) => c.text).join('\n');
+          lang = ytLang;
+          timingSource = ytTier == 'asr' ? 'yt-asr' : 'yt-cc';
+        } else if (dbMatch != null && dbMatch.found && dbMatch.rawLyrics.isNotEmpty) {
+          // Verified plain lyrics from DB -> pass into AI alignment instead of letting AI guess!
+          cues = dbMatch.cues;
+          rawLyricsStr = dbMatch.rawLyrics;
+          timingSource = 'bpm';
+        }
       }
     }
 
@@ -1516,11 +1594,11 @@ class MediaImporter {
       title: title,
       artist: artist,
       durationSec: durationSec > 0 ? durationSec : (existing?.durationSec ?? 0),
-      rawLyrics: cues.map((c) => c.text).join('\n'),
+      rawLyrics: rawLyricsStr.isNotEmpty ? rawLyricsStr : cues.map((c) => c.text).join('\n'),
       cues: cues,
       sourceLanguage: lang,
       timingSource: timingSource,
-      syncConfidence: cues.isNotEmpty ? 0.92 : null,
+      syncConfidence: cues.isNotEmpty && timingSource != 'bpm' ? 0.92 : null,
       favorite: existing?.favorite ?? false,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -1650,6 +1728,7 @@ class MediaImporter {
     if (autoSync &&
         apiKey.isNotEmpty &&
         song.timingSource != 'lrclib' &&
+        song.timingSource != 'netease' &&
         song.timingSource != 'id3-synced') {
       final cachedFile = repo.getAudioFile(song);
       if (cachedFile != null) {

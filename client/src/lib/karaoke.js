@@ -449,7 +449,7 @@ export function buildWordSchedule(
     // Song-adaptive ceiling: fast rap lines won't crawl across 4s instrumental tails,
     // and slow ballad lines won't cut off 2s early while the singer holds a note!
     const msPerSyll = songPace?.p75MsPerSyllable || songPace?.msPerSyllable || 260;
-    const maxNatural = Math.max(1900, Math.round(totalSylls * msPerSyll * 1.75 + 450));
+    const maxNatural = Math.max(1150, Math.round(totalSylls * msPerSyll * 1.45 + 350));
     const effDur = isNonVocalCueText(displayText)
       ? vocalDur * 0.94
       : Math.min(vocalDur * 0.95, maxNatural);

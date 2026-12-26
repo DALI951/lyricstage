@@ -514,7 +514,7 @@ KaraokeSchedule buildWordSchedule({
     }
     final msPerSyll =
         songPace?.p75MsPerSyllable ?? songPace?.msPerSyllable ?? 260;
-    final maxNatural = max(1900, (totalSylls * msPerSyll * 1.75 + 450).round());
+    final maxNatural = max(1150, (totalSylls * msPerSyll * 1.45 + 350).round());
     final effDur = isNonVocalCueText(text)
         ? vocalDur * 0.94
         : min(vocalDur * 0.95, maxNatural.toDouble());

@@ -580,6 +580,7 @@ export async function syncLyricsWithAudio({
   styleTags = '',
   sourceLanguage = '',
   trustGuideWindows = false,
+  recoverGapsOnly = false,
 }) {
   const cleanKey = String(apiKey || '').trim();
   if (!cleanKey) {
@@ -699,18 +700,19 @@ export async function syncLyricsWithAudio({
     }
   };
 
-  // Helper: scans for big uncovered vocal gaps and recovers any missed sung lines!
+  // Helper: scans for uncovered vocal gaps (>=7.5s) and recovers any missed sung lines!
   const recoverGapsIfAny = async (initialCues) => {
-    if (!vocalEnv || !findFfmpegBinary()) return { cues: initialCues, recoveredCount: 0, language: '' };
+    if (!vocalEnv || !findFfmpegBinary()) return { cues: initialCues, recoveredCount: 0, language: '', modelUsed: '' };
     const gaps = detectMissedVocalGaps(initialCues, vocalEnv, effDurationSec, {
-      minGapMs: 10000,
-      minVocalSec: 2.2,
-      maxGaps: 4,
+      minGapMs: 7500,
+      minVocalSec: 1.8,
+      maxGaps: 6,
     });
-    if (gaps.length === 0) return { cues: initialCues, recoveredCount: 0, language: '' };
+    if (gaps.length === 0) return { cues: initialCues, recoveredCount: 0, language: '', modelUsed: '' };
 
     const recovered = [];
     let lang = '';
+    let lastModel = '';
     for (const gap of gaps) {
       const seg = await transcribeAudioWindow(
         gap.startMs,
@@ -720,15 +722,36 @@ export async function syncLyricsWithAudio({
       if (seg.cues.length > 0) {
         recovered.push(...seg.cues);
         if (!lang && seg.language) lang = seg.language;
+        if (seg.modelUsed) lastModel = seg.modelUsed;
       }
     }
-    if (recovered.length === 0) return { cues: initialCues, recoveredCount: 0, language: '' };
+    if (recovered.length === 0) return { cues: initialCues, recoveredCount: 0, language: '', modelUsed: lastModel };
     return {
       cues: mergeRecoveredCues(initialCues, recovered, maxAudioMs),
       recoveredCount: recovered.length,
       language: lang,
+      modelUsed: lastModel,
     };
   };
+
+  // Targeted gap-recovery mode (e.g. partial YouTube auto-ASR that missed a verse/chorus):
+  // keeps valid existing lines and ONLY transcribes uncovered vocal sections!
+  if (recoverGapsOnly && Array.isArray(cues) && cues.length > 0) {
+    const rec = await recoverGapsIfAny(cues);
+    const refined = await refineCuesWithAudioCadence(rec.cues, audioPath, {
+      env: vocalEnv,
+      autoCalibrateOffset: true,
+      maxOffsetShiftMs: 3000,
+    }).catch(() => ({ cues: rec.cues }));
+    return {
+      cues: refined.cues,
+      sourceLanguage: rec.language || sourceLanguage || 'auto',
+      timingSource: rec.recoveredCount > 0 ? 'ai-hybrid' : 'yt-asr',
+      confidence: 0.88,
+      modelUsed: rec.modelUsed || multimodalModels[0],
+      recoveredGapLines: rec.recoveredCount,
+    };
+  }
 
   let uploadedFile = null;
   let audioInputPart = null;
@@ -794,9 +817,9 @@ export async function syncLyricsWithAudio({
             const builtRaw = buildCuesFromTranscriptWords(wordAnns);
             const builtScored = repairAndScoreWordTimings(builtRaw, effDurationSec);
             if (builtScored.timingQuality !== 'collapsed') {
-              // Check for big skips (missed vocal sections!) BEFORE trusting Pass 1
+              // Check for missed vocal sections BEFORE trusting Pass 1
               const gaps = vocalEnv
-                ? detectMissedVocalGaps(builtScored.cues, vocalEnv, effDurationSec, { minGapMs: 10000, minVocalSec: 2.2, maxGaps: 5 })
+                ? detectMissedVocalGaps(builtScored.cues, vocalEnv, effDurationSec, { minGapMs: 7500, minVocalSec: 1.8, maxGaps: 6 })
                 : [];
               const missedVocalSec = gaps.reduce((s, g) => s + (g.vocalSec || 0), 0);
               const coveredSec = builtScored.cues.reduce(
@@ -885,10 +908,10 @@ export async function syncLyricsWithAudio({
 
     // Pass 2: Multimodal Gemini audio alignment (precise line start/end seconds + chunked zero-skip transcription!)
     if (cues.length === 0) {
-      // For songs > 105s when FFmpeg is available, transcribe in overlapping ~80s chunks so Gemini
-      // NEVER skips mid-song verses or hits output token truncation!
-      if (effDurationSec > 105 && findFfmpegBinary()) {
-        const chunkMs = 80000;
+      // For songs > 85s when FFmpeg is available, transcribe in tight overlapping 60s chunks so Gemini
+      // NEVER skips mid-song verses, confuses vocals with music, or hits output token truncation!
+      if (effDurationSec > 85 && findFfmpegBinary()) {
+        const chunkMs = 60000;
         const overlapMs = 5000;
         let merged = [];
         let detectedLang = 'auto';
@@ -1168,8 +1191,8 @@ export async function transcribeYouTubeAudio({
   }
 
   const models = getFallbackChain(model, true);
-  // Tight 75s clips with 5s overlap + 8192 output tokens so Gemini NEVER truncates or skips mid-song verses!
-  const clipLen = 75;
+  // Tight 60s clips with 5s overlap + 8192 output tokens so Gemini NEVER truncates or skips mid-song verses!
+  const clipLen = 60;
   const overlapSec = 5;
   const totalSec = durationSec > 0 ? Math.min(durationSec, 1200) : 0;
   const clips = [];

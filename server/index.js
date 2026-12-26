@@ -109,7 +109,12 @@ import {
 } from './lib/music-folder.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { resolveLocalTrackLyrics } from './lib/local-lyrics.js';
-import { isSparseOrNonVocalCaptions, refineCuesWithAudioCadence } from './lib/vocal-cadence.js';
+import {
+  evaluateCaptionQuality,
+  extractAudioVocalEnvelope,
+  isSparseOrNonVocalCaptions,
+  refineCuesWithAudioCadence,
+} from './lib/vocal-cadence.js';
 import {
   detectStemEngine,
   getStemJob,
@@ -2397,16 +2402,23 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         }
       }
 
-      const cues = skipCaptions ? [] : info.cues;
-      const rawLyrics = cues.map((c) => c.text).join('\n');
-      const timingSource =
-        cues.length === 0
-          ? 'none'
-          : info.hasKaraokeBeats
-            ? 'yt-karaoke'
-            : info.captionTier === 'asr'
-              ? 'yt-asr'
-              : 'yt-cc';
+      const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
+      const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
+      const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
+      const resolvedAudioPath = finalAudioFile ? getMediaFilePath(songId, finalAudioFile) : null;
+
+      const smartLyrics = await resolveSmartYouTubeLyrics({
+        title: info.title,
+        artist: info.artist,
+        durationSec: info.durationSec,
+        ytInfo: info,
+        audioPath: resolvedAudioPath,
+        skipCaptions,
+      });
+
+      const cues = smartLyrics.cues;
+      const rawLyrics = smartLyrics.rawLyrics;
+      const timingSource = smartLyrics.timingSource;
 
       const mood = inferMood({ title: info.title, styleTags: info.styleTags, lyrics: rawLyrics.slice(0, 600) });
       if (info.nativePalette?.litColor && /^#[0-9a-fA-F]{6}$/.test(info.nativePalette.litColor)) {
@@ -2417,16 +2429,12 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
       }
 
       const tracks = { ...(existing?.tracks || {}) };
-      if (!skipCaptions) {
+      if (!skipCaptions && !smartLyrics.dbSource) {
         if (info.englishTrackMap && !tracks.english) tracks.english = info.englishTrackMap;
         else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && cues.length > 0 && !tracks.english) {
           tracks.english = Object.fromEntries(cues.map((c) => [c.id, c.text]));
         }
       }
-
-      const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
-      const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
-      const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
 
       let song = upsertSong({
         id: songId,
@@ -2454,30 +2462,37 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         sections: [],
         cues,
         tracks,
-        sourceLanguage: info.sourceLanguage,
+        sourceLanguage: smartLyrics.sourceLanguage || info.sourceLanguage,
         captionTier: info.captionTier,
         selectedTrackLang: info.selectedTrackLang,
         availableCaptions: info.availableCaptions,
         timingSource,
-        syncConfidence: cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
+        syncConfidence: smartLyrics.syncConfidence,
         syncOffsetMs: existing?.syncOffsetMs || 0,
         mood,
         favorite: existing?.favorite || false,
       });
 
       const apiKey = resolveApiKey();
-      const captionsAreWeak = isSparseOrNonVocalCaptions(cues, info.durationSec);
-      const needsAiFallback = Boolean(autoSync && !skipCaptions && captionsAreWeak && apiKey);
+      const needsAiFallback = Boolean(
+        autoSync && !skipCaptions && smartLyrics.aiMode !== 'none' && apiKey
+      );
 
       broadcastSse('import_progress', {
         source: 'extension',
         kind: 'youtube',
         stage: needsAiFallback ? 'syncing' : 'ready',
         message: needsAiFallback
-          ? `Saved audio & cover for “${song.title}” — scanning vocals with AI…`
+          ? smartLyrics.aiMode === 'align'
+            ? `Found verified lyrics (${smartLyrics.dbSource}) for “${song.title}” — aligning to vocals with AI…`
+            : smartLyrics.aiMode === 'gap-recover'
+              ? `Saved captions for “${song.title}” — filling missed vocal sections with AI…`
+              : `Saved audio & cover for “${song.title}” — scanning vocals with AI…`
           : finalAudioFile
             ? cues.length > 0
-              ? `Saved audio (${path.extname(finalAudioFile).slice(1).toUpperCase()}) & cover for “${song.title}” (${cues.length} subtitle lines)!`
+              ? smartLyrics.dbSource
+                ? `Loaded synced ${smartLyrics.dbSource.toUpperCase()} lyrics for “${song.title}” (${cues.length} lines${smartLyrics.offsetAppliedMs ? `, auto-aligned ${smartLyrics.offsetAppliedMs > 0 ? '+' : ''}${smartLyrics.offsetAppliedMs}ms` : ''})!`
+                : `Saved audio (${path.extname(finalAudioFile).slice(1).toUpperCase()}) & cover for “${song.title}” (${cues.length} subtitle lines)!`
               : `Saved audio & cover for “${song.title}” (no captions found).`
             : `Imported “${song.title}” (cover saved; audio download pending${audioError ? `: ${audioError}` : ''}).`,
         songId: song.id,
@@ -2499,11 +2514,12 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
                 model: st.model,
                 audioPath: localYtAudio,
                 mimeType: song.audioMime,
-                cues: [],
+                cues: smartLyrics.aiMode === 'align' || smartLyrics.aiMode === 'gap-recover' ? cues : [],
                 durationSec: song.durationSec,
                 title: song.title,
                 styleTags: song.styleTags,
                 sourceLanguage: song.sourceLanguage,
+                recoverGapsOnly: smartLyrics.aiMode === 'gap-recover',
               });
               song = updateSong(song.id, {
                 cues: syncRes.cues,
@@ -2539,7 +2555,7 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
               source: 'extension',
               kind: 'youtube',
               stage: 'ready',
-              message: `AI transcribed ${song.cues?.length || 0} lines for “${song.title}”!`,
+              message: `AI synced ${song.cues?.length || 0} lines for “${song.title}”!`,
               songId: song.id,
               song,
               ts: Date.now(),
@@ -2574,6 +2590,176 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
     return res.status(400).json({ error: err?.message || 'Failed to import link from extension.' });
   }
 });
+
+/**
+ * Smart Database-First YouTube Lyric Cascade:
+ *   1) Gold-standard YouTube manual karaoke beats (`yt-karaoke`)
+ *   2) Real lyric databases (LRCLIB + NetEase synced LRC) auto-calibrated to the actual audio intro/offset!
+ *   3) Manual YouTube CC (verified against audio vocal envelope)
+ *   4) YouTube auto-ASR audited by `evaluateCaptionQuality`:
+ *      - `'good'` -> refine cadence beats and use directly
+ *      - `'partial'` -> if DB had verified plain lyrics, align DB lyrics; else keep good ASR + fill missed vocal gaps
+ *      - `'poor'` -> reject ASR! Use DB verified plain lyrics for forced alignment, or chunked AI transcription
+ *   5) Plain verified DB lyrics (LRCLIB plain / Lyrics.ovh) -> guide cues for AI forced alignment (never guesses words!)
+ */
+async function resolveSmartYouTubeLyrics({
+  title = '',
+  artist = '',
+  durationSec = 0,
+  ytInfo = null,
+  audioPath = null,
+  skipCaptions = false,
+} = {}) {
+  if (skipCaptions) {
+    return {
+      cues: [],
+      rawLyrics: '',
+      timingSource: 'none',
+      syncConfidence: null,
+      sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+      dbSource: '',
+      aiMode: 'none',
+      offsetAppliedMs: 0,
+      qualityReport: null,
+    };
+  }
+
+  const hasAudio = Boolean(audioPath && fs.existsSync(audioPath));
+  const vocalEnv = hasAudio ? await extractAudioVocalEnvelope(audioPath).catch(() => null) : null;
+  const effDur = durationSec || ytInfo?.durationSec || (vocalEnv?.durationMs ? vocalEnv.durationMs / 1000 : 0);
+
+  // 1) Gold-standard manual YouTube karaoke captions (already carry per-syllable beats)
+  if (ytInfo?.hasKaraokeBeats && Array.isArray(ytInfo.cues) && ytInfo.cues.length >= 4) {
+    return {
+      cues: ytInfo.cues,
+      rawLyrics: ytInfo.cues.map((c) => c.text).join('\n'),
+      timingSource: 'yt-karaoke',
+      syncConfidence: 1,
+      sourceLanguage: ytInfo.sourceLanguage || 'auto',
+      dbSource: '',
+      aiMode: 'none',
+      offsetAppliedMs: 0,
+      qualityReport: { quality: 'good', reason: 'yt-karaoke' },
+    };
+  }
+
+  // 2) Query real lyric databases FIRST (LRCLIB + NetEase synced LRC, Lyrics.ovh plain) so we don't guess!
+  const dbRes = await resolveLocalTrackLyrics({
+    title: title || ytInfo?.title || '',
+    artist: artist || ytInfo?.artist || '',
+    durationSec: effDur,
+  }).catch(() => null);
+
+  if (dbRes?.found && dbRes.synced && Array.isArray(dbRes.cues) && dbRes.cues.length >= 3) {
+    let finalCues = dbRes.cues;
+    let offsetAppliedMs = 0;
+    if (hasAudio && vocalEnv) {
+      const ref = await refineCuesWithAudioCadence(finalCues, audioPath, {
+        env: vocalEnv,
+        autoCalibrateOffset: true,
+        maxOffsetShiftMs: 12000,
+      }).catch(() => null);
+      if (ref?.cues) {
+        finalCues = ref.cues;
+        offsetAppliedMs = ref.offsetAppliedMs || 0;
+      }
+    }
+    return {
+      cues: finalCues,
+      rawLyrics: finalCues.map((c) => c.text).join('\n'),
+      timingSource: dbRes.timingSource || 'lrclib',
+      syncConfidence: 0.94,
+      sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+      dbSource: dbRes.source || 'lrclib',
+      aiMode: 'none',
+      offsetAppliedMs,
+      qualityReport: { quality: 'good', reason: `db-${dbRes.source || 'lrclib'}` },
+    };
+  }
+
+  // 3) Evaluate YouTube manual or auto-ASR captions against real vocal envelope
+  const ytCues = Array.isArray(ytInfo?.cues) ? ytInfo.cues : [];
+  const isManualYt = ytInfo?.captionTier === 'manual';
+  const qualityReport = evaluateCaptionQuality(ytCues, vocalEnv, effDur);
+
+  if (ytCues.length > 0 && qualityReport.quality === 'good') {
+    let finalCues = ytCues;
+    let offsetAppliedMs = 0;
+    if (hasAudio && vocalEnv) {
+      const ref = await refineCuesWithAudioCadence(finalCues, audioPath, {
+        env: vocalEnv,
+        autoCalibrateOffset: true,
+        maxOffsetShiftMs: 3000,
+      }).catch(() => null);
+      if (ref?.cues) {
+        finalCues = ref.cues;
+        offsetAppliedMs = ref.offsetAppliedMs || 0;
+      }
+    }
+    return {
+      cues: finalCues,
+      rawLyrics: finalCues.map((c) => c.text).join('\n'),
+      timingSource: isManualYt ? 'yt-cc' : 'yt-asr',
+      syncConfidence: isManualYt ? 0.93 : 0.88,
+      sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+      dbSource: '',
+      aiMode: 'none',
+      offsetAppliedMs,
+      qualityReport,
+    };
+  }
+
+  // 4) Verified plain lyrics from DB beat broken/partial auto-ASR — align real words with AI instead of guessing!
+  if (dbRes?.found && dbRes.rawLyrics && Array.isArray(dbRes.cues) && dbRes.cues.length >= 3) {
+    return {
+      cues: dbRes.cues,
+      rawLyrics: dbRes.rawLyrics,
+      timingSource: 'bpm',
+      syncConfidence: null,
+      sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+      dbSource: dbRes.source || 'lrclib-plain',
+      aiMode: 'align',
+      offsetAppliedMs: 0,
+      qualityReport,
+    };
+  }
+
+  // 5) Partial YouTube captions (e.g. ASR got 60% right, skipped a chorus): keep valid lines + recover ONLY missed gaps!
+  if (ytCues.length > 0 && qualityReport.quality === 'partial') {
+    let finalCues = ytCues;
+    if (hasAudio && vocalEnv) {
+      const ref = await refineCuesWithAudioCadence(finalCues, audioPath, {
+        env: vocalEnv,
+        autoCalibrateOffset: false,
+      }).catch(() => null);
+      if (ref?.cues) finalCues = ref.cues;
+    }
+    return {
+      cues: finalCues,
+      rawLyrics: finalCues.map((c) => c.text).join('\n'),
+      timingSource: isManualYt ? 'yt-cc' : 'yt-asr',
+      syncConfidence: 0.72,
+      sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+      dbSource: '',
+      aiMode: 'gap-recover',
+      offsetAppliedMs: 0,
+      qualityReport,
+    };
+  }
+
+  // 6) Captions missing or poor (mostly [Music], sparse, or hallucinated loop): full chunked AI transcription
+  return {
+    cues: [],
+    rawLyrics: '',
+    timingSource: 'none',
+    syncConfidence: null,
+    sourceLanguage: ytInfo?.sourceLanguage || 'auto',
+    dbSource: '',
+    aiMode: 'transcribe',
+    offsetAppliedMs: 0,
+    qualityReport,
+  };
+}
 
 app.post('/api/songs/import/youtube/preview', async (req, res) => {
   try {
@@ -2642,17 +2828,17 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       }
     }
 
-    let cues = skipCaptions ? [] : info.cues;
+    const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
+    const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
+    const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
+    const resolvedYtAudioPath = finalAudioFile ? getMediaFilePath(songId, finalAudioFile) : null;
+
+    let cues = [];
     let sections = [];
-    let rawLyrics = cues.map((c) => c.text).join('\n');
-    let timingSource =
-      cues.length === 0
-        ? 'none'
-        : info.hasKaraokeBeats
-          ? 'yt-karaoke'
-          : info.captionTier === 'asr'
-            ? 'yt-asr'
-            : 'yt-cc';
+    let rawLyrics = '';
+    let timingSource = 'none';
+    let smartSyncConfidence = null;
+    let dbSource = '';
 
     let styleTags = req.body?.styleTags?.trim() || info.styleTags;
     let bpm = null;
@@ -2669,6 +2855,20 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       styleTags = parsed.styleTags;
       bpm = parsed.bpm;
       timingSource = 'bpm';
+    } else {
+      const smartLyrics = await resolveSmartYouTubeLyrics({
+        title: req.body?.title?.trim() || info.title,
+        artist: req.body?.artist?.trim() || info.artist,
+        durationSec: info.durationSec,
+        ytInfo: info,
+        audioPath: resolvedYtAudioPath,
+        skipCaptions,
+      });
+      cues = smartLyrics.cues;
+      rawLyrics = smartLyrics.rawLyrics;
+      timingSource = smartLyrics.timingSource;
+      smartSyncConfidence = smartLyrics.syncConfidence;
+      dbSource = smartLyrics.dbSource;
     }
 
     const mood = inferMood({
@@ -2687,7 +2887,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
     }
 
     const tracks = { ...(existing?.tracks || {}) };
-    if (!skipCaptions) {
+    if (!skipCaptions && !dbSource) {
       if (info.englishTrackMap && !overrideLyrics && !tracks.english) {
         tracks.english = info.englishTrackMap;
       } else if (info.sourceLanguage.toLowerCase().startsWith('en') && cues.length > 0 && !tracks.english) {
@@ -2696,10 +2896,6 @@ app.post('/api/songs/import/youtube', async (req, res) => {
         tracks.english = enSelf;
       }
     }
-
-    const finalAudioFile = dlAudio?.fileName || (hasExistingAudio ? existing.audioFile : '');
-    const finalAudioMime = dlAudio?.mimeType || (hasExistingAudio ? existing.audioMime : '');
-    const finalAudioSource = dlAudio ? 'yt-download' : (hasExistingAudio ? (existing.audioSource || 'yt-download') : '');
 
     let song = upsertSong({
       id: songId,
@@ -2732,7 +2928,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       selectedTrackLang: info.selectedTrackLang,
       availableCaptions: info.availableCaptions,
       timingSource,
-      syncConfidence: !overrideLyrics && cues.length > 0 ? (info.hasKaraokeBeats ? 1 : 0.92) : null,
+      syncConfidence: !overrideLyrics ? smartSyncConfidence : null,
       syncOffsetMs: existing?.syncOffsetMs || 0,
       mood,
       favorite: existing?.favorite || false,
@@ -3064,85 +3260,113 @@ app.post('/api/songs/:id/sync', async (req, res) => {
     const apiKey = resolveApiKey(req.body?.apiKey);
     const model = req.body?.model || settings.model;
 
-    // YouTube track -> ALWAYS pull native YouTube subtitles first (manual -> auto-ASR)
-    // unless forceAi=true, even when audio-only file is already downloaded locally!
+    // YouTube track -> Database-first cascade (LRCLIB / NetEase synced LRC -> verified YT captions ->
+    // verified DB plain lyrics force-aligned -> partial ASR gap recovery -> chunked AI transcription)
+    let forcedGuideCues = null;
+    let forcedRecoverGapsOnly = false;
     if (song.source === 'youtube' && song.youtubeId) {
       const forceAi = Boolean(req.body?.forceAi);
       const captionLang = String(req.body?.captionLang || 'auto');
+      const localYtAudio = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+      const hasLocalYtAudio = Boolean(localYtAudio && fs.existsSync(localYtAudio));
 
       if (!forceAi) {
         try {
-          const info = await inspectYouTubeVideo(song.sourceUrl || song.youtubeId, captionLang);
-          const ytCaptionsUsable =
-            info.cues &&
-            info.cues.length > 0 &&
-            (!apiKey || !isSparseOrNonVocalCaptions(info.cues, info.durationSec || song.durationSec));
-          if (ytCaptionsUsable) {
-            const timingSource = info.hasKaraokeBeats
-              ? 'yt-karaoke'
-              : info.captionTier === 'asr'
-                ? 'yt-asr'
-                : 'yt-cc';
+          const info = await inspectYouTubeVideo(song.sourceUrl || song.youtubeId, captionLang).catch(() => null);
+          const smart = await resolveSmartYouTubeLyrics({
+            title: song.title,
+            artist: song.artist,
+            durationSec: info?.durationSec || song.durationSec,
+            ytInfo: info,
+            audioPath: hasLocalYtAudio ? localYtAudio : null,
+            skipCaptions: false,
+          });
+
+          // Direct win: synced DB LRC (LRCLIB / NetEase) or verified good YouTube captions!
+          if (smart.aiMode === 'none' && smart.cues.length > 0) {
             const sameTexts =
               Array.isArray(song.cues) &&
-              song.cues.length === info.cues.length &&
-              song.cues.every((c, i) => String(c.text || '').trim() === String(info.cues[i]?.text || '').trim());
+              song.cues.length === smart.cues.length &&
+              song.cues.every((c, i) => String(c.text || '').trim() === String(smart.cues[i]?.text || '').trim());
             const nextTracks = sameTexts ? { ...(song.tracks || {}) } : {};
-            if (info.englishTrackMap && !nextTracks.english) {
+            if (!smart.dbSource && info?.englishTrackMap && !nextTracks.english) {
               nextTracks.english = info.englishTrackMap;
-            } else if ((info.sourceLanguage || '').toLowerCase().startsWith('en') && !nextTracks.english) {
-              const enSelf = {};
-              for (const c of info.cues) enSelf[c.id] = c.text;
-              nextTracks.english = enSelf;
-            }
-
-            let finalCues = info.cues;
-            const localYtAudio = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
-            if (timingSource !== 'yt-karaoke' && localYtAudio && fs.existsSync(localYtAudio)) {
-              const ref = await refineCuesWithAudioCadence(finalCues, localYtAudio).catch(() => null);
-              if (ref?.cues) finalCues = ref.cues;
+            } else if ((smart.sourceLanguage || '').toLowerCase().startsWith('en') && !nextTracks.english) {
+              nextTracks.english = Object.fromEntries(smart.cues.map((c) => [c.id, c.text]));
             }
 
             const updated = updateSong(song.id, {
-              cues: finalCues,
-              rawLyrics: finalCues.map((c) => c.text).join('\n'),
+              cues: smart.cues,
+              rawLyrics: smart.rawLyrics,
               tracks: nextTracks,
-              sourceLanguage: info.sourceLanguage,
-              captionTier: info.captionTier,
-              selectedTrackLang: info.selectedTrackLang,
-              availableCaptions: info.availableCaptions,
-              durationSec: info.durationSec || song.durationSec,
-              timingSource,
-              syncConfidence: info.hasKaraokeBeats ? 1 : 0.92,
+              sourceLanguage: smart.sourceLanguage || song.sourceLanguage,
+              ...(info ? {
+                captionTier: info.captionTier,
+                selectedTrackLang: info.selectedTrackLang,
+                availableCaptions: info.availableCaptions,
+                durationSec: info.durationSec || song.durationSec,
+              } : {}),
+              timingSource: smart.timingSource,
+              syncConfidence: smart.syncConfidence,
               syncModel: '',
             });
             return res.json({
               song: updated,
               meta: {
-                timingSource,
-                fromYouTubeCaptions: true,
-                captionTier: info.captionTier,
-                selectedLang: info.selectedTrackLang,
-                cueCount: info.cues.length,
+                timingSource: smart.timingSource,
+                fromYouTubeCaptions: !smart.dbSource,
+                fromLyricsDatabase: Boolean(smart.dbSource),
+                dbSource: smart.dbSource || undefined,
+                offsetAppliedMs: smart.offsetAppliedMs || 0,
+                cueCount: smart.cues.length,
               },
             });
           }
+
+          // Partial ASR or verified plain DB lyrics: carry straight into AI forced alignment / gap recovery!
+          if (smart.aiMode === 'align' && smart.cues.length > 0) {
+            forcedGuideCues = smart.cues;
+          } else if (smart.aiMode === 'gap-recover' && smart.cues.length > 0) {
+            forcedGuideCues = smart.cues;
+            forcedRecoverGapsOnly = true;
+          }
         } catch (capErr) {
-          console.warn('[LyricStage] YouTube caption lookup failed, falling back to AI:', capErr?.message);
+          console.warn('[LyricStage] Smart YouTube lyric cascade failed, falling back to AI:', capErr?.message);
+        }
+      } else {
+        // Even when forceAi=true, look up verified plain/synced DB lyrics so AI aligns REAL words instead of guessing!
+        const dbGuide = await resolveLocalTrackLyrics({
+          title: song.title,
+          artist: song.artist,
+          durationSec: song.durationSec || 0,
+        }).catch(() => null);
+        if (dbGuide?.found && Array.isArray(dbGuide.cues) && dbGuide.cues.length >= 3) {
+          forcedGuideCues = dbGuide.cues;
         }
       }
 
       if (!apiKey) {
+        // If DB found plain lyrics even without an API key, save them rather than erroring empty!
+        if (forcedGuideCues && forcedGuideCues.length > 0) {
+          const updated = updateSong(song.id, {
+            cues: forcedGuideCues,
+            rawLyrics: forcedGuideCues.map((c) => c.text).join('\n'),
+            timingSource: forcedRecoverGapsOnly ? 'yt-asr' : 'bpm',
+          });
+          return res.json({
+            song: updated,
+            meta: { timingSource: updated.timingSource, cueCount: forcedGuideCues.length },
+          });
+        }
         return res.status(400).json({
           code: 'NO_KEY',
-          error: 'No YouTube subtitles were found for this video. Add your Gemini API key in Settings to scan vocals with AI.',
+          error: 'No synced database lyrics or YouTube subtitles were found. Add your Gemini API key in Settings to scan vocals with AI.',
         });
       }
 
       // If audio-only file isn't downloaded yet, fall back to direct YT audio chunk transcription;
       // otherwise continue into local audio word-level Gemini sync below!
-      const localYtAudio = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
-      if (!localYtAudio || !fs.existsSync(localYtAudio)) {
+      if (!hasLocalYtAudio) {
         const result = await transcribeYouTubeAudio({
           apiKey,
           model,
@@ -3178,7 +3402,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
       });
     }
 
-    // Suno / Local audio -> gemini-3.5-transcribe word-level timestamps + DP alignment!
+    // Suno / Local / downloaded YouTube audio -> word-level DP alignment / gap recovery / chunked transcription!
     const audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
     if (!audioPath || !fs.existsSync(audioPath)) {
       return res.status(400).json({
@@ -3186,10 +3410,23 @@ app.post('/api/songs/:id/sync', async (req, res) => {
       });
     }
 
-    const cuesAreWeak = isSparseOrNonVocalCaptions(song.cues, song.durationSec);
-    const inputCues = cuesAreWeak ? [] : (song.cues || []);
+    const cuesAreWeak = forcedGuideCues ? false : isSparseOrNonVocalCaptions(song.cues, song.durationSec);
+    let inputCues = forcedGuideCues || (cuesAreWeak ? [] : (song.cues || []));
+    // If local song has no/weak lyrics yet, check lyric DBs for verified text to force-align instead of guessing!
+    if (inputCues.length === 0 && !forcedRecoverGapsOnly) {
+      const dbLocal = await resolveLocalTrackLyrics({
+        filePath: audioPath,
+        title: song.title,
+        artist: song.artist,
+        durationSec: song.durationSec || 0,
+      }).catch(() => null);
+      if (dbLocal?.found && Array.isArray(dbLocal.cues) && dbLocal.cues.length >= 3) {
+        inputCues = dbLocal.cues;
+      }
+    }
     const hasTrustedLineGuides = Boolean(
-      inputCues.length > 0 &&
+      !forcedGuideCues &&
+        inputCues.length > 0 &&
         song.timingSource &&
         song.timingSource !== 'bpm' &&
         song.timingSource !== 'none'
@@ -3205,6 +3442,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
       styleTags: song.styleTags,
       sourceLanguage: song.sourceLanguage,
       trustGuideWindows: hasTrustedLineGuides,
+      recoverGapsOnly: forcedRecoverGapsOnly,
     });
 
     const patch = {
@@ -3213,7 +3451,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
       syncConfidence: result.confidence,
       syncModel: result.modelUsed,
     };
-    if (cuesAreWeak && result.cues.length > 0) {
+    if ((cuesAreWeak || forcedGuideCues) && result.cues.length > 0) {
       patch.rawLyrics = result.cues.map((c) => c.text).join('\n');
       patch.tracks = {};
     }
@@ -3244,7 +3482,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
   }
 });
 
-// Offline Audio Vocal-Cadence Refinement (FFmpeg, zero API cost — persists refined beats for PC & synced Android!)
+// Offline Audio Vocal-Cadence Refinement & Auto Global Offset Calibration (FFmpeg, zero API cost — persists for PC & synced Android!)
 app.post('/api/songs/:id/audio-cadence', async (req, res) => {
   try {
     const song = getSong(req.params.id);
@@ -3256,13 +3494,48 @@ app.post('/api/songs/:id/audio-cadence', async (req, res) => {
     if (!Array.isArray(song.cues) || song.cues.length === 0) {
       return res.status(400).json({ error: 'This song has no lyric cues yet.' });
     }
-    const { cues, refinedCount } = await refineCuesWithAudioCadence(song.cues, audioPath, {
-      overwriteExistingBeats: Boolean(req.body?.force),
-    });
+    const { cues, refinedCount, offsetAppliedMs, offsetConfidence } = await refineCuesWithAudioCadence(
+      song.cues,
+      audioPath,
+      {
+        overwriteExistingBeats: Boolean(req.body?.force),
+        autoCalibrateOffset: Boolean(req.body?.autoCalibrateOffset),
+        maxOffsetShiftMs: Number(req.body?.maxOffsetShiftMs) || 8000,
+      }
+    );
     const updated = updateSong(song.id, { cues }, { touchUpdatedAt: false });
-    res.json({ ok: true, refinedCount, song: updated });
+    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, song: updated });
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Audio cadence analysis failed.' });
+  }
+});
+
+// 1-Click Free Auto-Align: automatically detects global timing lag/lead AND refines color sweep pace against vocals!
+app.post('/api/songs/:id/auto-align', async (req, res) => {
+  try {
+    const song = getSong(req.params.id);
+    if (!song) return res.status(404).json({ error: 'Song not found.' });
+    const audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+    if (!audioPath || !fs.existsSync(audioPath)) {
+      return res.status(400).json({ error: 'Attach or download audio first to auto-align lyric timing.' });
+    }
+    if (!Array.isArray(song.cues) || song.cues.length === 0) {
+      return res.status(400).json({ error: 'This song has no lyric cues yet.' });
+    }
+    const maxShift = Math.max(2000, Math.min(15000, Number(req.body?.maxShiftMs) || 10000));
+    const { cues, refinedCount, offsetAppliedMs, offsetConfidence } = await refineCuesWithAudioCadence(
+      song.cues,
+      audioPath,
+      {
+        overwriteExistingBeats: true,
+        autoCalibrateOffset: true,
+        maxOffsetShiftMs: maxShift,
+      }
+    );
+    const updated = updateSong(song.id, { cues, syncOffsetMs: 0 });
+    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, song: updated });
+  } catch (err) {
+    res.status(500).json({ error: err?.message || 'Auto-align failed.' });
   }
 });
 
@@ -3283,15 +3556,30 @@ app.post('/api/songs/:id/fetch-lyrics', async (req, res) => {
 
     if (!result || !result.found || (!result.cues?.length && !result.rawLyrics)) {
       return res.status(404).json({
-        error: 'No embedded ID3 lyrics or LRCLIB match found for this track.',
+        error: 'No embedded ID3 lyrics or database match (LRCLIB / NetEase / Lyrics.ovh) found for this track.',
       });
+    }
+
+    let finalCues = result.cues;
+    let offsetAppliedMs = 0;
+    if (result.synced && audioPath && fs.existsSync(audioPath)) {
+      const ref = await refineCuesWithAudioCadence(finalCues, audioPath, {
+        overwriteExistingBeats: true,
+        autoCalibrateOffset: true,
+        maxOffsetShiftMs: 12000,
+      }).catch(() => null);
+      if (ref?.cues) {
+        finalCues = ref.cues;
+        offsetAppliedMs = ref.offsetAppliedMs || 0;
+      }
     }
 
     const patch = {
       rawLyrics: result.rawLyrics,
-      cues: result.cues,
+      cues: finalCues,
       timingSource: result.timingSource,
-      syncConfidence: result.synced ? 0.92 : null,
+      syncConfidence: result.synced ? 0.94 : null,
+      syncOffsetMs: 0,
       tracks: {},
     };
     if (result.durationSec > 0 && !(song.durationSec > 0)) {
@@ -3299,7 +3587,7 @@ app.post('/api/songs/:id/fetch-lyrics', async (req, res) => {
     }
     if (
       result.artist &&
-      (!song.artist || /^(local track|custom track|unknown)$/i.test(song.artist.trim()))
+      (!song.artist || /^(local track|custom track|unknown|youtube)$/i.test(song.artist.trim()))
     ) {
       patch.artist = result.artist;
     }
@@ -3312,6 +3600,7 @@ app.post('/api/songs/:id/fetch-lyrics', async (req, res) => {
       ok: true,
       source: result.source,
       synced: result.synced,
+      offsetAppliedMs,
       song: updated,
     });
   } catch (err) {

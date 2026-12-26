@@ -194,6 +194,12 @@ export const api = {
       body: JSON.stringify(opts),
     }),
 
+  autoAlignSong: (id, opts = {}) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/auto-align`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
   transformSong: (id, { mode, targetLang, force = false }) =>
     requestJson(`/api/songs/${encodeURIComponent(id)}/transform`, {
       method: 'POST',
