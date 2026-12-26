@@ -141,6 +141,23 @@ export default function App() {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [viewMode, setViewMode] = useState('stage'); // 'stage' | 'subtitle'
+  const [stageDisplayMode, setStageDisplayMode] = useState(() => {
+    try {
+      const saved = localStorage.getItem('lyricstage_display_mode');
+      return ['lyrics', 'notes', 'both'].includes(saved) ? saved : 'lyrics';
+    } catch {
+      return 'lyrics';
+    }
+  });
+  const handleStageDisplayModeChange = useCallback((nextMode) => {
+    if (!['lyrics', 'notes', 'both'].includes(nextMode)) return;
+    setStageDisplayMode(nextMode);
+    try {
+      localStorage.setItem('lyricstage_display_mode', nextMode);
+    } catch {
+      // ignore
+    }
+  }, []);
   const [focusMode, setFocusMode] = useState(false);
   const [primaryTrack, setPrimaryTrack] = useState('original'); // 'original' | 'english' | 'phonetic' | 'lang:<code>'
   const [secondaryTrack, setSecondaryTrack] = useState('none');
@@ -1883,32 +1900,46 @@ export default function App() {
       playSongById(songId, { startSec });
     },
     handoffLoad: async (payload) => {
-      const songId = String(payload?.songId || '').trim();
-      const startSec = Math.max(0, Number(payload?.startSec) || 0);
-      const qIds = Array.isArray(payload?.queueIds) ? payload.queueIds.filter((x) => typeof x === 'string' && x) : [];
-      if (typeof payload?.shuffle === 'boolean') {
-        shuffleRef.current = payload.shuffle;
-        setShuffle(payload.shuffle);
-      }
-      if (payload?.repeatMode === 'off' || payload?.repeatMode === 'all' || payload?.repeatMode === 'one') {
-        repeatModeRef.current = payload.repeatMode;
-        setRepeatMode(payload.repeatMode);
-      }
-      if (qIds.length > 0) {
-        const valid = new Set(songsRef.current.map((s) => s.id));
-        const filtered = qIds.filter((id) => valid.has(id));
-        if (filtered.length > 0) {
-          commitQueue(
-            replaceQueue(createEmptyQueue(), filtered, {
-              startId: songId && valid.has(songId) ? songId : filtered[0],
-              shuffle: false,
-            })
-          );
+      try {
+        const songId = String(payload?.songId || '').trim();
+        const startSec = Math.max(0, Number(payload?.startSec) || 0);
+        const qIds = Array.isArray(payload?.queueIds)
+          ? payload.queueIds.filter((x) => typeof x === 'string' && x)
+          : [];
+        if (typeof payload?.shuffle === 'boolean') {
+          shuffleRef.current = payload.shuffle;
+          setShuffle(payload.shuffle);
         }
-      }
-      if (songId) {
-        await playSongById(songId, { startSec });
-        showToast('Handoff received from phone — playing!', 'good', 2600);
+        if (payload?.repeatMode === 'off' || payload?.repeatMode === 'all' || payload?.repeatMode === 'one') {
+          repeatModeRef.current = payload.repeatMode;
+          setRepeatMode(payload.repeatMode);
+        }
+        // Always refresh library if the song sent from phone isn't in memory yet!
+        let knownSongs = songsRef.current;
+        if (songId && !knownSongs.some((s) => s.id === songId)) {
+          await refreshLibrary();
+          knownSongs = songsRef.current;
+        }
+        if (qIds.length > 0) {
+          const valid = new Set(knownSongs.map((s) => s.id));
+          if (songId) valid.add(songId);
+          const filtered = qIds.filter((id) => valid.has(id));
+          if (filtered.length > 0) {
+            commitQueue(
+              replaceQueue(createEmptyQueue(), filtered, {
+                startId: songId && valid.has(songId) ? songId : filtered[0],
+                shuffle: false,
+              })
+            );
+          }
+        }
+        if (songId) {
+          await playSongById(songId, { startSec });
+          pushLiveRemoteState(startSec);
+          showToast('Handoff received from phone — playing on PC!', 'good', 2800);
+        }
+      } catch (err) {
+        showToast(`Phone handoff failed: ${err?.message || 'Could not load track on PC.'}`, 'error', 4800);
       }
     },
   };
@@ -2209,109 +2240,82 @@ export default function App() {
     setRepeatMode((m) => (m === 'off' ? 'all' : m === 'all' ? 'one' : 'off'));
   }, []);
 
-  // Subtitle-first (YouTube) & True AI Word-Sync to Audio
+  // Pure AI Audio Engine: listens directly to the audio for verbatim lyrics, sound-locked timing & musical notes!
   const runAiSync = useCallback(
     async (targetSong = activeSong, opts = {}) => {
-      if (!targetSong) return;
-      const forceAi = Boolean(opts?.forceAi);
-      const isYtCaptionsFirst =
-        opts?.forceAi === false ||
-        (!forceAi && targetSong.source === 'youtube' && Boolean(targetSong.youtubeId) && (!targetSong.audioFile || !targetSong.cues?.length));
-      if (!isYtCaptionsFirst && !settings?.hasApiKey) {
-        showToast('Add your Gemini API key in Settings to run AI vocal word-sync.', 'error');
+      if (!targetSong || busyAction) return;
+      if (!settings?.hasApiKey) {
+        showToast('Add your Gemini API key in Settings to run AI audio sync & notes.', 'error');
         setSettingsOpen(true);
         return;
       }
       setBusyAction('sync');
       showToast(
-        isYtCaptionsFirst
-          ? 'Checking YouTube subtitles first (AI scans only if none exist)…'
-          : 'Gemini is listening to the audio to lock every word to the singer’s exact speed…',
+        'Gemini AI is listening to the audio to track exact lyrics, sound timing & musical notes…',
         'info',
         0
       );
       try {
-        const { song: updated, meta } = await api.syncSong(targetSong.id, forceAi ? { forceAi: true } : {});
+        const { song: updated, meta } = await api.syncSong(targetSong.id, {
+          ignoreExistingLyrics: Boolean(opts?.forceAi),
+          includeNotes: true,
+        });
         applyUpdatedSong(updated);
         await refreshLibrary();
-        const gapNote =
-          meta?.recoveredGapLines > 0 ? ` (+${meta.recoveredGapLines} missed lines recovered)` : '';
-        const label = meta?.fromYouTubeCaptions
-          ? `Loaded ${meta.cueCount || updated.cues?.length || 0} YouTube subtitle lines (no AI needed)!`
+        const noteSuffix =
+          (updated.noteCues?.length || 0) > 0 ? ` · ${updated.noteCues.length} note phrases` : '';
+        const label = updated.isInstrumental
+          ? `Instrumental detected — generated ${updated.noteCues?.length || 0} synced musical note phrases${updated.musicalKey ? ` (${updated.musicalKey})` : ''}!`
           : meta?.timingSource === 'ai-word'
-            ? `Word-synced (${Math.round((meta.confidence || 0) * 100)}% match via ${meta.modelUsed})${gapNote}!`
-            : `Audio-synced via ${meta?.modelUsed || 'Gemini'} + vocal cadence${gapNote}!`;
-        showToast(label, 'good', 4200);
+            ? `AI Word-Synced (${Math.round((meta.confidence || 0.9) * 100)}% via ${meta.modelUsed})${noteSuffix}!`
+            : `AI Audio-Synced (${updated.cues?.length || 0} lines${noteSuffix}) via ${meta?.modelUsed || 'Gemini'}!`;
+        showToast(label, 'good', 4500);
       } catch (err) {
         if (err?.code === 'NO_KEY') setSettingsOpen(true);
-        showToast(err.message || 'Sync failed.', 'error', 5200);
+        showToast(err.message || 'AI sync failed.', 'error', 5200);
       } finally {
         setBusyAction(null);
       }
     },
-    [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
+    [activeSong, busyAction, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
-  const handleAutoAlign = useCallback(
-    async (targetSong = deckSong) => {
+  const handleGenerateNotes = useCallback(
+    async (targetSong = activeSong) => {
       if (!targetSong || busyAction) return;
-      setBusyAction('auto-align');
-      showToast(`Auto-aligning lyric offset & color sweep pace for “${targetSong.title}”…`, 'info', 0);
+      if (!settings?.hasApiKey) {
+        showToast('Add your Gemini API key in Settings to generate musical notes with AI.', 'error');
+        setSettingsOpen(true);
+        return;
+      }
+      setBusyAction('notes');
+      showToast(`Gemini AI is listening to “${targetSong.title}” to extract musical notes & chords…`, 'info', 0);
       try {
-        const res = await api.autoAlignSong(targetSong.id);
+        const res = await api.generateNotes(targetSong.id);
         if (res?.song) {
           applyUpdatedSong(res.song);
           await refreshLibrary();
-          const off = res.offsetAppliedMs || 0;
-          const offNote = off !== 0 ? `shifted ${off > 0 ? '+' : ''}${off}ms` : 'offset locked';
+          const keyLabel = res.song.musicalKey ? ` · ${res.song.musicalKey}` : '';
           showToast(
-            `Auto-aligned ${res.refinedCount || res.song.cues?.length || 0} lines (${offNote})!`,
+            `Generated ${res.song.noteCues?.length || 0} synced musical note phrases${keyLabel}!`,
             'good',
-            4000
+            4200
           );
         }
       } catch (err) {
-        showToast(err?.message || 'Auto-align failed.', 'error', 4800);
+        if (err?.code === 'NO_KEY') setSettingsOpen(true);
+        showToast(err?.message || 'AI musical notes generation failed.', 'error', 5000);
       } finally {
         setBusyAction(null);
       }
     },
-    [deckSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
+    [activeSong, busyAction, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
   );
 
-  const handleRescanSong = useCallback(
-    async (targetSong = deckSong, mode = 'free_upgrade') => {
-      if (!targetSong || busyAction) return;
-      setBusyAction('rescan');
-      showToast(`Rescanning “${targetSong.title}” with v2.7.1 engine…`, 'info', 0);
-      try {
-        const res = await api.rescanSongLyrics(targetSong.id, { mode });
-        if (res?.song) {
-          applyUpdatedSong(res.song);
-          await refreshLibrary();
-          const afterOrigin = formatOriginLabel(res.after?.lyricsOrigin || res.song.lyricsOrigin, res.song.timingSource);
-          const afterVer = formatVersionBadge(res.after?.lyricsEngineVersion || res.song.lyricsEngineVersion);
-          showToast(
-            res.status === 'upgraded' || res.status === 'realigned'
-              ? `Upgraded “${targetSong.title}” → ${afterOrigin} (${afterVer})!`
-              : res.detail || `Audited “${targetSong.title}” (${afterOrigin} · ${afterVer})`,
-            res.status === 'failed' ? 'error' : 'good',
-            4500
-          );
-        }
-      } catch (err) {
-        showToast(err?.message || 'Song rescan failed.', 'error', 4800);
-      } finally {
-        setBusyAction(null);
-      }
-    },
-    [deckSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
-  );
-
-  // Automatic quiet upgrade on play when Engine Policy === 'auto_upgrade_outdated'
+  // Automatic quiet AI upgrade on play when Engine Policy === 'auto_upgrade_outdated'
   useEffect(() => {
     const policy = settings?.lyricsEnginePolicy || 'new_only';
-    if (policy !== 'auto_upgrade_outdated' || !playingSong?.id) return;
+    if (policy !== 'auto_upgrade_outdated' || !playingSong?.id || !settings?.hasApiKey) return;
     if (!isSongOutdatedEngine(playingSong)) return;
     if (settings?.protectManualLyrics !== false && isManualClientSong(playingSong)) return;
     if (autoUpgradedIdsRef.current.has(playingSong.id)) return;
@@ -2319,14 +2323,14 @@ export default function App() {
 
     let cancelled = false;
     api
-      .rescanSongLyrics(playingSong.id, { mode: 'free_upgrade' })
+      .rescanSongLyrics(playingSong.id, { mode: 'ai_full' })
       .then((res) => {
         if (cancelled || !res?.song) return;
         applyUpdatedSong(res.song);
-        if (res.status === 'upgraded' || res.status === 'realigned') {
+        if (res.status === 'upgraded') {
           refreshLibrary();
           showToast(
-            `Auto-upgraded “${res.song.title}” to v2.7.1 (${formatOriginLabel(res.song.lyricsOrigin, res.song.timingSource)})`,
+            `AI-upgraded “${res.song.title}” to v2.8.0 (${formatOriginLabel(res.song.lyricsOrigin, res.song.timingSource)})`,
             'good',
             3600
           );
@@ -2337,7 +2341,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [playingSong?.id, playingSong?.lyricsEngineVersion, settings?.lyricsEnginePolicy, settings?.protectManualLyrics, applyUpdatedSong, refreshLibrary, showToast]);
+  }, [playingSong?.id, playingSong?.lyricsEngineVersion, settings?.lyricsEnginePolicy, settings?.protectManualLyrics, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]);
 
   const fetchLocalLyrics = useCallback(
     async (targetSong = activeSong) => {
@@ -3628,6 +3632,8 @@ export default function App() {
               song={activeSong}
               mood={effectiveMood}
               viewMode={viewMode}
+              stageDisplayMode={stageDisplayMode}
+              onStageDisplayModeChange={handleStageDisplayModeChange}
               focusMode={focusMode}
               primaryTrack={primaryTrack}
               secondaryTrack={secondaryTrack}
@@ -3648,8 +3654,8 @@ export default function App() {
               lowEndMode={lowEndMode}
               onPlayThisSong={() => playSongById(activeSong.id)}
               onSeekMs={handleStageSeekMs}
-              onRunAiSync={() => runAiSync(activeSong)}
-              onFetchLyrics={() => fetchLocalLyrics(activeSong)}
+              onRunAiSync={() => runAiSync(activeSong, { forceAi: true })}
+              onGenerateNotes={() => handleGenerateNotes(activeSong)}
               onDownloadYtAudio={() => downloadYtAudio(activeSong)}
               onAttachAudio={openQuickAudioPicker}
               onOpenEdit={() => setEditOpen(true)}
@@ -3800,10 +3806,8 @@ export default function App() {
         onResetOffset={resetOffset}
         onStartTapSync={startTapSync}
         onRunAiSync={(opts) => runAiSync(deckSong, opts)}
-        onAutoAlign={() => handleAutoAlign(deckSong)}
-        onRescanSong={(mode) => handleRescanSong(deckSong, mode)}
+        onGenerateNotes={() => handleGenerateNotes(deckSong)}
         onOpenRescanStudio={() => setStatsOpen(true)}
-        onRefetchYtCaptions={() => runAiSync(deckSong, { forceAi: false })}
         onAttachAudio={() => {
           if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
           openQuickAudioPicker();

@@ -203,6 +203,12 @@ export const api = {
       body: JSON.stringify(opts),
     }),
 
+  generateNotes: (id, opts = {}) =>
+    requestJson(`/api/songs/${encodeURIComponent(id)}/generate-notes`, {
+      method: 'POST',
+      body: JSON.stringify(opts),
+    }),
+
   fetchSongLyrics: (id, opts = {}) =>
     requestJson(`/api/songs/${encodeURIComponent(id)}/fetch-lyrics`, {
       method: 'POST',

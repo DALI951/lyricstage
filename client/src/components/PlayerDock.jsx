@@ -80,10 +80,8 @@ export default function PlayerDock({
   onResetOffset,
   onStartTapSync,
   onRunAiSync,
-  onAutoAlign = null,
-  onRescanSong = null,
+  onGenerateNotes = null,
   onOpenRescanStudio = null,
-  onRefetchYtCaptions = null,
   onAttachAudio,
   onImportSubtitles,
   onOpenEdit,
@@ -510,22 +508,40 @@ export default function PlayerDock({
 
                   <div className="pop-divider" />
 
-                  {onRescanSong && (
+                  <button
+                    type="button"
+                    className="pop-action-item"
+                    disabled={Boolean(busyAction)}
+                    onClick={() => {
+                      setSyncMenuOpen(false);
+                      onRunAiSync({ forceAi: true });
+                    }}
+                    title="Gemini AI listens directly to the audio to transcribe exact lyrics, lock word timing, and generate musical notes"
+                  >
+                    <Wand2 size={15} />
+                    <span>
+                      {busyAction === 'sync'
+                        ? 'AI Listening & Syncing…'
+                        : 'AI Sync Lyrics & Notes'}
+                    </span>
+                  </button>
+
+                  {onGenerateNotes && (
                     <button
                       type="button"
                       className="pop-action-item"
                       disabled={Boolean(busyAction)}
                       onClick={() => {
                         setSyncMenuOpen(false);
-                        onRescanSong('free_upgrade');
+                        onGenerateNotes();
                       }}
-                      title="Re-evaluates this song against lyric DBs, YouTube captions & v2.7.1 Auto-Align even if it already has lyrics"
+                      title="Generate synced musical notes, chords, instruments & key with Gemini AI"
                     >
-                      <RotateCw size={15} />
+                      <Sparkles size={15} />
                       <span>
-                        {busyAction === 'rescan'
-                          ? 'Rescanning Song…'
-                          : 'Rescan This Song (v2.7.1 Engine)'}
+                        {busyAction === 'notes'
+                          ? 'AI Extracting Notes…'
+                          : 'AI Generate Musical Notes'}
                       </span>
                     </button>
                   )}
@@ -539,64 +555,8 @@ export default function PlayerDock({
                         onOpenRescanStudio();
                       }}
                     >
-                      <Sparkles size={15} />
-                      <span>Batch Rescan All Songs…</span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    className="pop-action-item"
-                    disabled={Boolean(busyAction)}
-                    onClick={() => {
-                      setSyncMenuOpen(false);
-                      onRunAiSync({ forceAi: Boolean(song.audioFile) });
-                    }}
-                  >
-                    <Wand2 size={15} />
-                    <span>
-                      {busyAction === 'sync'
-                        ? song.source === 'youtube' && !song.audioFile
-                          ? 'Fetching subtitles…'
-                          : 'Word-Syncing Vocals (AI)…'
-                        : song.source === 'youtube' && !song.audioFile
-                          ? 'Re-Sync YouTube Subtitles'
-                          : 'AI Word-Sync to Audio'}
-                    </span>
-                  </button>
-
-                  {song.audioFile && song.cues?.length > 0 && onAutoAlign && (
-                    <button
-                      type="button"
-                      className="pop-action-item"
-                      disabled={Boolean(busyAction)}
-                      onClick={() => {
-                        setSyncMenuOpen(false);
-                        onAutoAlign();
-                      }}
-                      title="Automatically calibrates global lyric lag/lead & refines color sweep pace against vocals (offline, free)"
-                    >
-                      <Sparkles size={15} />
-                      <span>
-                        {busyAction === 'auto-align'
-                          ? 'Auto-Aligning to Vocals…'
-                          : 'Auto-Align Pace & Offset (Free)'}
-                      </span>
-                    </button>
-                  )}
-
-                  {song.source === 'youtube' && song.audioFile && onRefetchYtCaptions && (
-                    <button
-                      type="button"
-                      className="pop-action-item"
-                      disabled={Boolean(busyAction)}
-                      onClick={() => {
-                        setSyncMenuOpen(false);
-                        onRefetchYtCaptions();
-                      }}
-                    >
-                      <Captions size={15} />
-                      <span>Re-fetch YouTube Captions</span>
+                      <RotateCw size={15} />
+                      <span>Batch AI Scan Library…</span>
                     </button>
                   )}
 

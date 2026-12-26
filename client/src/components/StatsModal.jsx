@@ -35,27 +35,22 @@ function formatHoursMin(sec) {
 }
 
 const SCOPE_OPTIONS = [
-  { id: 'outdated', label: 'Outdated / Legacy', hint: 'Only songs below current engine version' },
-  { id: 'all', label: 'All Songs (even with lyrics)', hint: 'Re-evaluates every song in your library' },
-  { id: 'ai_and_asr', label: 'AI & YT Auto-ASR', hint: 'Re-checks AI guesses and auto captions against DBs' },
-  { id: 'missing', label: 'Missing / BPM Only', hint: 'Songs without synced lyrics yet' },
+  { id: 'outdated', label: 'Outdated / Legacy', hint: 'Songs below v2.8.0 AI engine' },
+  { id: 'all', label: 'All Songs (even with lyrics)', hint: 'Re-analyze every song directly from audio with AI' },
+  { id: 'ai_and_asr', label: 'Old AI / YT Captions', hint: 'Replace old captions & timing with fresh Gemini AI' },
+  { id: 'missing', label: 'Missing / Unsynced', hint: 'Songs without synced lyrics or notes yet' },
 ];
 
 const MODE_OPTIONS = [
   {
-    id: 'free_upgrade',
-    label: 'Free Smart Upgrade',
-    hint: 'Multi-DB (LRCLIB / NetEase / ID3) + YT caption audit + offline Auto-Align (0 AI cost)',
+    id: 'ai_full',
+    label: 'AI Full Audio Scan (Lyrics + Timing + Notes)',
+    hint: 'Gemini listens directly to the audio for exact verbatim lyrics, sound-locked word sync, and musical notes (auto-detects instrumentals)',
   },
   {
-    id: 'full_ai_upgrade',
-    label: 'Full Upgrade (+ Gemini AI)',
-    hint: 'DBs first, then Gemini forced-alignment / gap recovery / 60s chunk sync if needed',
-  },
-  {
-    id: 'realign_only',
-    label: 'Re-Align Pace & Offset Only',
-    hint: 'Keeps existing lyric text; recalibrates global offset & smoother vocal color sweep',
+    id: 'ai_notes_only',
+    label: 'AI Musical Notes Only',
+    hint: 'Keeps existing lyrics untouched; listens to the audio to generate synced melody notes, chords, instruments & key',
   },
 ];
 
@@ -78,7 +73,7 @@ export default function StatsModal({
   const [savingPolicy, setSavingPolicy] = useState(false);
 
   const [scope, setScope] = useState('outdated');
-  const [mode, setMode] = useState('free_upgrade');
+  const [mode, setMode] = useState('ai_full');
   const [protectManual, setProtectManual] = useState(settings?.protectManualLyrics !== false);
   const [policy, setPolicy] = useState(settings?.lyricsEnginePolicy || 'new_only');
 

@@ -1,4 +1,4 @@
-export const CURRENT_LYRICS_ENGINE_VERSION = '2.7.1';
+export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.0';
 
 export function compareEngineVersions(a, b) {
   const parse = (v) => {
@@ -41,6 +41,7 @@ export function inferClientLyricsOrigin(song) {
     'yt-asr': 'yt:asr',
     'ai-word': 'ai:word',
     'ai-line': 'ai:line',
+    'ai-instrumental': 'ai:instrumental',
     'ai-hybrid': 'yt:asr+ai-gap',
     'ai-youtube': 'ai:youtube',
     manual: 'manual:tap-sync',
@@ -80,9 +81,11 @@ export function formatOriginLabel(origin, timingSource = '') {
     'yt:cc': 'YT Captions',
     'yt:asr': 'YT Auto-ASR',
     'yt:asr+ai-gap': 'YT ASR + AI Gaps',
-    'ai:word': 'Gemini AI',
-    'ai:line': 'Gemini Line',
-    'ai:youtube': 'Gemini YT',
+    'ai:word': 'Gemini AI Word',
+    'ai:line': 'Gemini AI Audio',
+    'ai:audio': 'Gemini AI Audio',
+    'ai:instrumental': 'AI Instrumental Notes',
+    'ai:youtube': 'Gemini AI YT',
     'manual:tap-sync': 'Tap-Synced',
     'manual:edit': 'Manual Edit',
     'manual:subtitle-import': 'Subtitle File',
