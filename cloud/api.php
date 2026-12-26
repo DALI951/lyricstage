@@ -410,12 +410,24 @@ function ls_merge_two_songs(array $local, array $incoming): array
         $merged['rawLyrics'] = !empty($loser['rawLyrics']) ? $loser['rawLyrics'] : ($winner['rawLyrics'] ?? '');
         $merged['cues'] = $lCues;
         $merged['timingSource'] = $lTiming;
+        $merged['lyricsEngineVersion'] = $loser['lyricsEngineVersion'] ?? '';
+        $merged['lyricsOrigin'] = $loser['lyricsOrigin'] ?? '';
+        $merged['lyricsUpdatedAt'] = $loser['lyricsUpdatedAt'] ?? null;
         $merged['syncConfidence'] = $loser['syncConfidence'] ?? null;
         $merged['syncModel'] = $loser['syncModel'] ?? '';
         $merged['tracks'] = ls_merge_track_maps($loser['tracks'] ?? [], $winner['tracks'] ?? []);
     } else {
         $merged['rawLyrics'] = !empty($winner['rawLyrics']) ? $winner['rawLyrics'] : ($loser['rawLyrics'] ?? '');
         $merged['cues'] = count($wCues) > 0 ? $wCues : $lCues;
+        if (empty($winner['lyricsEngineVersion']) && !empty($loser['lyricsEngineVersion'])) {
+            $merged['lyricsEngineVersion'] = $loser['lyricsEngineVersion'];
+        }
+        if (empty($winner['lyricsOrigin']) && !empty($loser['lyricsOrigin'])) {
+            $merged['lyricsOrigin'] = $loser['lyricsOrigin'];
+        }
+        if (empty($winner['lyricsUpdatedAt']) && !empty($loser['lyricsUpdatedAt'])) {
+            $merged['lyricsUpdatedAt'] = $loser['lyricsUpdatedAt'];
+        }
         $merged['tracks'] = ls_merge_track_maps($winner['tracks'] ?? [], $loser['tracks'] ?? []);
     }
     $wLang = (string)($winner['sourceLanguage'] ?? 'auto');

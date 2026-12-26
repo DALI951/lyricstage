@@ -150,6 +150,8 @@ export const DEFAULT_SETTINGS = {
   apiKey: '',
   model: 'gemini-3.5-flash-lite',
   autoSyncOnImport: true,
+  lyricsEnginePolicy: 'new_only', // 'new_only' | 'auto_upgrade_outdated'
+  protectManualLyrics: true,
   autoMoodWithAi: true,
   autoPhoneticOnForeign: true,
   defaultViewMode: 'stage', // 'stage' | 'subtitle'

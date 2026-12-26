@@ -209,6 +209,9 @@ class SongRecord {
   final Map<String, Map<String, String>> tracks; // english, phonetic, lang:xx
   final String sourceLanguage;
   final String timingSource;
+  final String lyricsEngineVersion;
+  final String lyricsOrigin;
+  final int? lyricsUpdatedAt;
   final double? syncConfidence;
   final String syncModel;
   final int syncOffsetMs;
@@ -244,6 +247,9 @@ class SongRecord {
     this.tracks = const {},
     this.sourceLanguage = 'auto',
     this.timingSource = 'none',
+    this.lyricsEngineVersion = '',
+    this.lyricsOrigin = '',
+    this.lyricsUpdatedAt,
     this.syncConfidence,
     this.syncModel = '',
     this.syncOffsetMs = 0,
@@ -300,6 +306,9 @@ class SongRecord {
     Map<String, Map<String, String>>? tracks,
     String? sourceLanguage,
     String? timingSource,
+    String? lyricsEngineVersion,
+    String? lyricsOrigin,
+    int? lyricsUpdatedAt,
     double? syncConfidence,
     String? syncModel,
     int? syncOffsetMs,
@@ -335,6 +344,9 @@ class SongRecord {
       tracks: tracks ?? this.tracks,
       sourceLanguage: sourceLanguage ?? this.sourceLanguage,
       timingSource: timingSource ?? this.timingSource,
+      lyricsEngineVersion: lyricsEngineVersion ?? this.lyricsEngineVersion,
+      lyricsOrigin: lyricsOrigin ?? this.lyricsOrigin,
+      lyricsUpdatedAt: lyricsUpdatedAt ?? this.lyricsUpdatedAt,
       syncConfidence: syncConfidence ?? this.syncConfidence,
       syncModel: syncModel ?? this.syncModel,
       syncOffsetMs: syncOffsetMs ?? this.syncOffsetMs,
@@ -416,6 +428,12 @@ class SongRecord {
       tracks: tracks,
       sourceLanguage: (j['sourceLanguage'] ?? 'auto').toString(),
       timingSource: (j['timingSource'] ?? 'none').toString(),
+      lyricsEngineVersion: (j['lyricsEngineVersion'] ?? '').toString(),
+      lyricsOrigin: (j['lyricsOrigin'] ?? '').toString(),
+      lyricsUpdatedAt: j['lyricsUpdatedAt'] != null &&
+              toEpochMs(j['lyricsUpdatedAt']) > 0
+          ? toEpochMs(j['lyricsUpdatedAt'])
+          : null,
       syncConfidence: j['syncConfidence'] is num
           ? (j['syncConfidence'] as num).toDouble()
           : null,
@@ -461,6 +479,9 @@ class SongRecord {
         'tracks': tracks,
         'sourceLanguage': sourceLanguage,
         'timingSource': timingSource,
+        'lyricsEngineVersion': lyricsEngineVersion,
+        'lyricsOrigin': lyricsOrigin,
+        if (lyricsUpdatedAt != null) 'lyricsUpdatedAt': lyricsUpdatedAt,
         'syncConfidence': syncConfidence,
         'syncModel': syncModel,
         'syncOffsetMs': syncOffsetMs,

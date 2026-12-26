@@ -55,6 +55,7 @@ import {
   exportSongVtt,
   findSongByExternalId,
   getMediaFilePath,
+  getRawDb,
   getSong,
   importLibraryBackup,
   isTrackCached,
@@ -86,6 +87,7 @@ import {
   revokePairedDevice,
   scheduleAutoCloudSync,
   startCloudSyncLoop,
+  stripSongForPortableSync,
   syncAllCloudBackends,
   syncWithGitHubCloud,
   verifyDeviceToken,
@@ -109,6 +111,17 @@ import {
 } from './lib/music-folder.js';
 import { parseSubtitleAuto } from './lib/subtitle-io.js';
 import { resolveLocalTrackLyrics } from './lib/local-lyrics.js';
+import {
+  CURRENT_LYRICS_ENGINE_VERSION,
+  RESCAN_MODES,
+  RESCAN_SCOPES,
+  appendAutoAlignOrigin,
+  buildLyricsMeta,
+  formatLyricsOriginLabel,
+  inferLyricsOrigin,
+  originFromDbSource,
+  selectSongsForRescan,
+} from './lib/lyrics-engine.js';
 import {
   evaluateCaptionQuality,
   extractAudioVocalEnvelope,
@@ -363,7 +376,7 @@ app.use((req, res, next) => {
     ) {
       const isUrgent =
         req.method === 'DELETE' ||
-        /\/(?:transform|sync|insights|mood\/ai|import|import-subtitles|restore|send|download-audio)(?:\/|$)/i.test(
+        /\/(?:transform|sync|rescan-lyrics|auto-align|insights|mood\/ai|import|import-subtitles|restore|send|download-audio)(?:\/|$)/i.test(
           req.path
         );
       scheduleAutoCloudSync(notifyLibrarySynced, isUrgent ? 300 : 1500);
@@ -1315,6 +1328,7 @@ app.patch('/api/songs/:id', (req, res) => {
     patch.timingSource = 'bpm';
     patch.syncConfidence = null;
     patch.tracks = {};
+    Object.assign(patch, buildLyricsMeta({ origin: parsed.cues.length > 0 ? 'manual:paste' : 'none' }));
   } else if (typeof body.rawLyrics === 'string') {
     patch.rawLyrics = body.rawLyrics;
   }
@@ -1338,6 +1352,12 @@ app.patch('/api/songs/:id', (req, res) => {
     if (typeof body.timingSource === 'string') {
       patch.timingSource = body.timingSource;
     }
+    Object.assign(
+      patch,
+      buildLyricsMeta({
+        origin: body.timingSource === 'manual' ? 'manual:tap-sync' : 'manual:edit',
+      })
+    );
   }
 
   // Mood preset switching or custom mood update
@@ -1846,6 +1866,7 @@ app.post('/api/songs/:id/import-subtitles', upload.single('subtitle'), (req, res
     rawLyrics: parsed.rawLyrics,
     durationSec: existing.durationSec || parsed.durationSec,
     timingSource: parsed.hasWordTiming ? 'ai-word' : 'manual',
+    ...buildLyricsMeta({ origin: 'manual:subtitle-import' }),
     syncOffsetMs: 0,
     tracks: {},
   });
@@ -1934,6 +1955,7 @@ app.post('/api/library/batch-fetch-lyrics', requireLocalOnly, async (req, res) =
         rawLyrics: result.rawLyrics || song.rawLyrics,
         cues: result.cues?.length ? result.cues : song.cues,
         timingSource: result.timingSource || song.timingSource,
+        ...buildLyricsMeta({ origin: originFromDbSource(result.source) }),
         syncConfidence: result.synced ? 0.92 : song.syncConfidence,
         durationSec: song.durationSec || result.durationSec || 0,
       });
@@ -1950,6 +1972,783 @@ app.post('/api/library/batch-fetch-lyrics', requireLocalOnly, async (req, res) =
     scheduleAutoCloudSync(notifyLibrarySynced);
   }
   res.json({ ok: true, checked, matched, synced, updatedIds });
+});
+
+// ---------------------------------------------------------------------------
+// Lyric Engine Rescan Studio (Single Song + Full/Filtered Library Rescan)
+// Re-evaluates existing songs with the latest v2.7.1 engine even if they already
+// have lyrics, with in-process job lock, immediate cancel, and live SSE progress.
+// ---------------------------------------------------------------------------
+
+function sameCueTexts(a = [], b = []) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (String(a[i]?.text || '').trim() !== String(b[i]?.text || '').trim()) return false;
+  }
+  return true;
+}
+
+async function rescanSongWithLatestEngine(
+  songId,
+  {
+    mode = 'free_upgrade',
+    apiKey = '',
+    model = '',
+    markAuditedAsCurrent = true,
+  } = {}
+) {
+  const song = getSong(songId);
+  if (!song) {
+    return {
+      ok: false,
+      songId,
+      title: '',
+      status: 'failed',
+      detail: 'Song not found.',
+    };
+  }
+
+  const normMode = RESCAN_MODES.includes(mode) ? mode : 'free_upgrade';
+  const beforeOrigin = inferLyricsOrigin(song);
+  const beforeVersion = String(song.lyricsEngineVersion || '').trim();
+  const before = {
+    timingSource: song.timingSource || 'none',
+    lyricsOrigin: beforeOrigin,
+    lyricsEngineVersion: beforeVersion,
+    cueCount: Array.isArray(song.cues) ? song.cues.length : 0,
+  };
+
+  const audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+  const hasAudio = Boolean(audioPath && fs.existsSync(audioPath));
+  const settings = readSettings();
+  const effApiKey = apiKey || resolveApiKey();
+  const effModel = model || settings.model;
+
+  try {
+    // Mode A: Re-align pace & global offset ONLY (keep lyric text untouched)
+    if (normMode === 'realign_only') {
+      if (!hasAudio) {
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'skipped',
+          before,
+          after: before,
+          detail: 'No local audio file to measure vocal offset/pace.',
+          song,
+        };
+      }
+      if (!Array.isArray(song.cues) || song.cues.length === 0) {
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'skipped',
+          before,
+          after: before,
+          detail: 'Song has no lyrics yet — use Free or Full AI upgrade.',
+          song,
+        };
+      }
+      const ref = await refineCuesWithAudioCadence(song.cues, audioPath, {
+        overwriteExistingBeats: true,
+        autoCalibrateOffset: true,
+        maxOffsetShiftMs: 10000,
+      });
+      const afterOrigin = appendAutoAlignOrigin(beforeOrigin);
+      const updated = updateSong(song.id, {
+        cues: ref.cues,
+        syncOffsetMs: 0,
+        ...buildLyricsMeta({ origin: afterOrigin }),
+      });
+      const shiftLabel = ref.offsetAppliedMs
+        ? `, shifted ${ref.offsetAppliedMs > 0 ? '+' : ''}${ref.offsetAppliedMs}ms`
+        : '';
+      return {
+        ok: true,
+        songId: song.id,
+        title: song.title,
+        status: 'realigned',
+        before,
+        after: {
+          timingSource: updated.timingSource,
+          lyricsOrigin: afterOrigin,
+          lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+          cueCount: updated.cues?.length || 0,
+        },
+        offsetAppliedMs: ref.offsetAppliedMs || 0,
+        detail: `Calibrated pace & offset (${ref.refinedCount || updated.cues?.length || 0} lines${shiftLabel})`,
+        song: updated,
+      };
+    }
+
+    // Mode B/C: Free Smart Upgrade OR Full Smart Upgrade (+ Gemini AI)
+    if (song.source === 'youtube' && song.youtubeId) {
+      const ytInfo = await inspectYouTubeVideo(song.sourceUrl || song.youtubeId, song.selectedTrackLang || 'auto').catch(
+        () => null
+      );
+      const smart = await resolveSmartYouTubeLyrics({
+        title: song.title,
+        artist: song.artist,
+        durationSec: ytInfo?.durationSec || song.durationSec,
+        ytInfo,
+        audioPath: hasAudio ? audioPath : null,
+        skipCaptions: false,
+      });
+
+      // 1) Synced DB hit (LRCLIB / NetEase) or verified good YT captions!
+      if (smart.aiMode === 'none' && smart.cues.length > 0) {
+        const keepTracks = sameCueTexts(song.cues, smart.cues);
+        const nextTracks = keepTracks ? { ...(song.tracks || {}) } : {};
+        if (!smart.dbSource && ytInfo?.englishTrackMap && !nextTracks.english) {
+          nextTracks.english = ytInfo.englishTrackMap;
+        }
+        const afterOrigin = smart.lyricsOrigin || inferLyricsOrigin({ timingSource: smart.timingSource, cues: smart.cues });
+        const updated = updateSong(song.id, {
+          cues: smart.cues,
+          rawLyrics: smart.rawLyrics,
+          tracks: nextTracks,
+          sourceLanguage: smart.sourceLanguage || song.sourceLanguage,
+          ...(ytInfo
+            ? {
+                captionTier: ytInfo.captionTier,
+                selectedTrackLang: ytInfo.selectedTrackLang,
+                availableCaptions: ytInfo.availableCaptions,
+                durationSec: ytInfo.durationSec || song.durationSec,
+              }
+            : {}),
+          timingSource: smart.timingSource,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+          syncConfidence: smart.syncConfidence,
+          syncOffsetMs: 0,
+          syncModel: '',
+        });
+        const shiftLabel = smart.offsetAppliedMs
+          ? `, ${smart.offsetAppliedMs > 0 ? '+' : ''}${smart.offsetAppliedMs}ms`
+          : '';
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          offsetAppliedMs: smart.offsetAppliedMs || 0,
+          detail: `${formatLyricsOriginLabel(afterOrigin)} (${smart.cues.length} lines${shiftLabel})`,
+          song: updated,
+        };
+      }
+
+      // 2) Full AI Upgrade for YouTube: align verified DB plain lyrics, recover ASR gaps, or 60s chunk transcribe!
+      if (normMode === 'full_ai_upgrade' && effApiKey) {
+        if (hasAudio) {
+          const guideCues = smart.aiMode === 'align' || smart.aiMode === 'gap-recover' ? smart.cues : [];
+          const syncRes = await syncLyricsWithAudio({
+            apiKey: effApiKey,
+            model: effModel,
+            audioPath,
+            mimeType: song.audioMime,
+            cues: guideCues,
+            durationSec: ytInfo?.durationSec || song.durationSec,
+            title: song.title,
+            styleTags: song.styleTags,
+            sourceLanguage: song.sourceLanguage,
+            recoverGapsOnly: smart.aiMode === 'gap-recover',
+          });
+          const afterOrigin =
+            smart.aiMode === 'align' && smart.dbSource
+              ? originFromDbSource(smart.dbSource, { alignedWithAi: true })
+              : smart.aiMode === 'gap-recover'
+                ? 'yt:asr+ai-gap'
+                : syncRes.timingSource === 'ai-word'
+                  ? 'ai:word'
+                  : 'ai:line';
+          const keepTracks = sameCueTexts(song.cues, syncRes.cues);
+          const updated = updateSong(song.id, {
+            cues: syncRes.cues,
+            rawLyrics: syncRes.cues.map((c) => c.text).join('\n'),
+            tracks: keepTracks ? song.tracks || {} : {},
+            sourceLanguage:
+              syncRes.sourceLanguage && syncRes.sourceLanguage !== 'auto'
+                ? syncRes.sourceLanguage
+                : song.sourceLanguage,
+            timingSource: syncRes.timingSource,
+            ...buildLyricsMeta({ origin: afterOrigin }),
+            syncConfidence: syncRes.confidence,
+            syncModel: syncRes.modelUsed,
+            syncOffsetMs: 0,
+          });
+          return {
+            ok: true,
+            songId: song.id,
+            title: song.title,
+            status: 'upgraded',
+            before,
+            after: {
+              timingSource: updated.timingSource,
+              lyricsOrigin: afterOrigin,
+              lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+              cueCount: updated.cues?.length || 0,
+            },
+            detail: `${formatLyricsOriginLabel(afterOrigin)} (${syncRes.cues.length} lines)`,
+            song: updated,
+          };
+        }
+
+        const tr = await transcribeYouTubeAudio({
+          apiKey: effApiKey,
+          model: effModel,
+          videoId: song.youtubeId,
+          videoTitle: song.title,
+          durationSec: song.durationSec,
+        });
+        const nextTracks = { ...(song.tracks || {}) };
+        if (Object.keys(tr.englishMap).length > 0) nextTracks.english = tr.englishMap;
+        if (Object.keys(tr.phoneticMap).length > 0) nextTracks.phonetic = tr.phoneticMap;
+        const updated = updateSong(song.id, {
+          cues: tr.cues,
+          rawLyrics: tr.cues.map((c) => c.text).join('\n'),
+          tracks: nextTracks,
+          sourceLanguage: tr.sourceLanguage,
+          timingSource: 'ai-youtube',
+          ...buildLyricsMeta({ origin: 'ai:youtube' }),
+          syncConfidence: 0.82,
+          syncModel: tr.modelUsed,
+          syncOffsetMs: 0,
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: 'ai:youtube',
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          detail: `Gemini YT (${tr.cues.length} lines)`,
+          song: updated,
+        };
+      }
+
+      // 3) Free upgrade fallback when YT song already has cues + local audio: calibrate offset & pace!
+      if (hasAudio && Array.isArray(song.cues) && song.cues.length > 0 && song.timingSource !== 'bpm') {
+        const ref = await refineCuesWithAudioCadence(song.cues, audioPath, {
+          overwriteExistingBeats: true,
+          autoCalibrateOffset: true,
+          maxOffsetShiftMs: 8000,
+        });
+        const afterOrigin = appendAutoAlignOrigin(beforeOrigin);
+        const updated = updateSong(song.id, {
+          cues: ref.cues,
+          syncOffsetMs: 0,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'realigned',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          offsetAppliedMs: ref.offsetAppliedMs || 0,
+          detail: `Refined pace & offset (${ref.offsetAppliedMs ? `${ref.offsetAppliedMs > 0 ? '+' : ''}${ref.offsetAppliedMs}ms` : 'cadence'})`,
+          song: updated,
+        };
+      }
+
+      // 4) Plain DB / partial captions fallback ONLY if song previously had zero cues
+      if (smart.cues.length > 0 && (!Array.isArray(song.cues) || song.cues.length === 0)) {
+        const afterOrigin = smart.lyricsOrigin || 'db:lrclib-plain';
+        const updated = updateSong(song.id, {
+          cues: smart.cues,
+          rawLyrics: smart.rawLyrics,
+          timingSource: smart.timingSource,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          detail: `Loaded ${formatLyricsOriginLabel(afterOrigin)} (${smart.cues.length} lines)`,
+          song: updated,
+        };
+      }
+    } else {
+      // Local / Suno / Paste song -> DB & ID3 lookup first
+      const db = await resolveLocalTrackLyrics({
+        filePath: hasAudio ? audioPath : '',
+        title: song.title || '',
+        artist: song.artist || '',
+        durationSec: song.durationSec || 0,
+      }).catch(() => null);
+
+      if (db?.found && db.synced && Array.isArray(db.cues) && db.cues.length >= 3) {
+        let finalCues = db.cues;
+        let offsetAppliedMs = 0;
+        if (hasAudio) {
+          const ref = await refineCuesWithAudioCadence(finalCues, audioPath, {
+            overwriteExistingBeats: true,
+            autoCalibrateOffset: true,
+            maxOffsetShiftMs: 12000,
+          }).catch(() => null);
+          if (ref?.cues) {
+            finalCues = ref.cues;
+            offsetAppliedMs = ref.offsetAppliedMs || 0;
+          }
+        }
+        const afterOrigin = originFromDbSource(db.source, { autoAligned: Boolean(offsetAppliedMs) });
+        const keepTracks = sameCueTexts(song.cues, finalCues);
+        const betterArtist =
+          db.artist && (!song.artist || /^(local track|custom track|unknown)$/i.test(song.artist.trim()))
+            ? db.artist
+            : song.artist;
+        const updated = updateSong(song.id, {
+          artist: betterArtist,
+          rawLyrics: db.rawLyrics || finalCues.map((c) => c.text).join('\n'),
+          cues: finalCues,
+          tracks: keepTracks ? song.tracks || {} : {},
+          timingSource: db.timingSource,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+          syncConfidence: 0.94,
+          syncOffsetMs: 0,
+          durationSec: song.durationSec || db.durationSec || 0,
+        });
+        const shiftLabel = offsetAppliedMs ? `, ${offsetAppliedMs > 0 ? '+' : ''}${offsetAppliedMs}ms` : '';
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          offsetAppliedMs,
+          detail: `${formatLyricsOriginLabel(afterOrigin)} (${finalCues.length} lines${shiftLabel})`,
+          song: updated,
+        };
+      }
+
+      // Full AI Upgrade for Local / Suno / Paste
+      if (normMode === 'full_ai_upgrade' && effApiKey && hasAudio) {
+        const hasDbPlain = Boolean(db?.found && Array.isArray(db.cues) && db.cues.length >= 3);
+        const cuesAreWeak = isSparseOrNonVocalCaptions(song.cues, song.durationSec);
+        const inputCues = hasDbPlain ? db.cues : cuesAreWeak ? [] : song.cues || [];
+        const syncRes = await syncLyricsWithAudio({
+          apiKey: effApiKey,
+          model: effModel,
+          audioPath,
+          mimeType: song.audioMime,
+          cues: inputCues,
+          durationSec: song.durationSec,
+          title: song.title,
+          styleTags: song.styleTags,
+          sourceLanguage: song.sourceLanguage,
+          trustGuideWindows: false,
+        });
+        const afterOrigin = hasDbPlain
+          ? originFromDbSource(db.source, { alignedWithAi: true })
+          : syncRes.timingSource === 'ai-word'
+            ? 'ai:word'
+            : 'ai:line';
+        const keepTracks = sameCueTexts(song.cues, syncRes.cues);
+        const updated = updateSong(song.id, {
+          cues: syncRes.cues,
+          rawLyrics: hasDbPlain
+            ? db.rawLyrics
+            : !song.rawLyrics || cuesAreWeak
+              ? syncRes.cues.map((c) => c.text).join('\n')
+              : song.rawLyrics,
+          tracks: keepTracks ? song.tracks || {} : {},
+          sourceLanguage:
+            syncRes.sourceLanguage && syncRes.sourceLanguage !== 'auto'
+              ? syncRes.sourceLanguage
+              : song.sourceLanguage,
+          timingSource: syncRes.timingSource,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+          syncConfidence: syncRes.confidence,
+          syncModel: syncRes.modelUsed,
+          syncOffsetMs: 0,
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          detail: `${formatLyricsOriginLabel(afterOrigin)} (${syncRes.cues.length} lines)`,
+          song: updated,
+        };
+      }
+
+      // Free upgrade fallback: refine offset & vocal-cadence sweep on existing synced song with audio!
+      if (hasAudio && Array.isArray(song.cues) && song.cues.length > 0 && song.timingSource !== 'bpm') {
+        const ref = await refineCuesWithAudioCadence(song.cues, audioPath, {
+          overwriteExistingBeats: true,
+          autoCalibrateOffset: true,
+          maxOffsetShiftMs: 8000,
+        });
+        const afterOrigin = appendAutoAlignOrigin(beforeOrigin);
+        const updated = updateSong(song.id, {
+          cues: ref.cues,
+          syncOffsetMs: 0,
+          ...buildLyricsMeta({ origin: afterOrigin }),
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'realigned',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          offsetAppliedMs: ref.offsetAppliedMs || 0,
+          detail: `Refined pace & offset (${ref.offsetAppliedMs ? `${ref.offsetAppliedMs > 0 ? '+' : ''}${ref.offsetAppliedMs}ms` : 'cadence'})`,
+          song: updated,
+        };
+      }
+
+      // Plain DB lyrics ONLY when song had zero cues
+      if (db?.found && db.rawLyrics && (!Array.isArray(song.cues) || song.cues.length === 0)) {
+        const afterOrigin = originFromDbSource(db.source);
+        const updated = updateSong(song.id, {
+          rawLyrics: db.rawLyrics,
+          cues: db.cues,
+          timingSource: 'bpm',
+          ...buildLyricsMeta({ origin: afterOrigin }),
+        });
+        return {
+          ok: true,
+          songId: song.id,
+          title: song.title,
+          status: 'upgraded',
+          before,
+          after: {
+            timingSource: updated.timingSource,
+            lyricsOrigin: afterOrigin,
+            lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+            cueCount: updated.cues?.length || 0,
+          },
+          detail: `Loaded plain ${formatLyricsOriginLabel(afterOrigin)} lyrics`,
+          song: updated,
+        };
+      }
+    }
+
+    // No better source found — mark as audited on current engine version if requested and song has lyrics
+    if (markAuditedAsCurrent && Array.isArray(song.cues) && song.cues.length > 0 && beforeVersion !== CURRENT_LYRICS_ENGINE_VERSION) {
+      const updated = updateSong(song.id, {
+        ...buildLyricsMeta({ origin: beforeOrigin }),
+      });
+      return {
+        ok: true,
+        songId: song.id,
+        title: song.title,
+        status: 'unchanged',
+        before,
+        after: {
+          timingSource: updated.timingSource,
+          lyricsOrigin: beforeOrigin,
+          lyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+          cueCount: updated.cues?.length || 0,
+        },
+        detail: `Verified existing ${formatLyricsOriginLabel(beforeOrigin)} (audited v${CURRENT_LYRICS_ENGINE_VERSION})`,
+        song: updated,
+      };
+    }
+
+    return {
+      ok: true,
+      songId: song.id,
+      title: song.title,
+      status: 'unchanged',
+      before,
+      after: before,
+      detail:
+        Array.isArray(song.cues) && song.cues.length > 0
+          ? `Kept ${formatLyricsOriginLabel(beforeOrigin)}`
+          : normMode === 'free_upgrade'
+            ? 'No free DB/caption match — try Full Upgrade (+ Gemini AI)'
+            : 'No audio or match available',
+      song,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      songId: song.id,
+      title: song.title,
+      status: 'failed',
+      before,
+      after: before,
+      detail: err?.message || 'Rescan failed',
+      song,
+    };
+  }
+}
+
+let _rescanJob = {
+  running: false,
+  cancelRequested: false,
+  id: '',
+  scope: 'outdated',
+  mode: 'free_upgrade',
+  protectManual: true,
+  startedAt: 0,
+  finishedAt: 0,
+  cancelled: false,
+  total: 0,
+  processed: 0,
+  upgraded: 0,
+  realigned: 0,
+  unchanged: 0,
+  skipped: 0,
+  failed: 0,
+  currentSongId: '',
+  currentTitle: '',
+  results: [],
+};
+
+function publicRescanStatus() {
+  return {
+    ok: true,
+    currentEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+    running: _rescanJob.running,
+    cancelRequested: _rescanJob.cancelRequested,
+    id: _rescanJob.id,
+    scope: _rescanJob.scope,
+    mode: _rescanJob.mode,
+    protectManual: _rescanJob.protectManual,
+    startedAt: _rescanJob.startedAt,
+    finishedAt: _rescanJob.finishedAt,
+    cancelled: _rescanJob.cancelled,
+    total: _rescanJob.total,
+    processed: _rescanJob.processed,
+    upgraded: _rescanJob.upgraded,
+    realigned: _rescanJob.realigned,
+    unchanged: _rescanJob.unchanged,
+    skipped: _rescanJob.skipped,
+    failed: _rescanJob.failed,
+    currentSongId: _rescanJob.currentSongId,
+    currentTitle: _rescanJob.currentTitle,
+    results: _rescanJob.results.slice(0, 80),
+  };
+}
+
+app.get('/api/library/rescan-lyrics/status', (_req, res) => {
+  res.json(publicRescanStatus());
+});
+
+app.post('/api/library/rescan-lyrics/cancel', requireLocalOnly, (_req, res) => {
+  if (!_rescanJob.running) {
+    return res.json({ ...publicRescanStatus(), message: 'No rescan is currently running.' });
+  }
+  _rescanJob.cancelRequested = true;
+  broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+  res.json({ ...publicRescanStatus(), message: 'Stopping rescan after current song…' });
+});
+
+app.post('/api/library/rescan-lyrics', requireLocalOnly, async (req, res) => {
+  // Single-job in-process lock: never run overlapping rescans
+  if (_rescanJob.running) {
+    return res.status(409).json({
+      error: 'A lyric engine rescan is already running. Wait for it to finish or click Stop.',
+      status: publicRescanStatus(),
+    });
+  }
+
+  const scope = RESCAN_SCOPES.includes(String(req.body?.scope || ''))
+    ? String(req.body.scope)
+    : 'outdated';
+  const mode = RESCAN_MODES.includes(String(req.body?.mode || ''))
+    ? String(req.body.mode)
+    : 'free_upgrade';
+  const protectManual = req.body?.protectManual !== false;
+  const songIds = Array.isArray(req.body?.songIds) ? req.body.songIds.map(String) : null;
+
+  const db = getRawDb();
+  const targets = selectSongsForRescan(db.songs || [], {
+    scope,
+    protectManual,
+    songIds,
+    currentVersion: CURRENT_LYRICS_ENGINE_VERSION,
+  });
+
+  if (targets.length === 0) {
+    return res.json({
+      ...publicRescanStatus(),
+      started: false,
+      total: 0,
+      message: 'No songs matched the selected rescan filter.',
+    });
+  }
+
+  const settings = readSettings();
+  const apiKey = resolveApiKey(req.body?.apiKey);
+  const model = req.body?.model || settings.model;
+
+  _rescanJob = {
+    running: true,
+    cancelRequested: false,
+    id: `rescan_${crypto.randomBytes(4).toString('hex')}`,
+    scope,
+    mode,
+    protectManual,
+    startedAt: Date.now(),
+    finishedAt: 0,
+    cancelled: false,
+    total: targets.length,
+    processed: 0,
+    upgraded: 0,
+    realigned: 0,
+    unchanged: 0,
+    skipped: 0,
+    failed: 0,
+    currentSongId: targets[0].id,
+    currentTitle: targets[0].title,
+    results: [],
+  };
+
+  broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+  res.json({ ...publicRescanStatus(), started: true });
+
+  // Run sequentially in background so cancellation stops immediately & already-upgraded songs persist safely
+  (async () => {
+    let anyMutated = false;
+    try {
+      for (const t of targets) {
+        if (_rescanJob.cancelRequested) {
+          _rescanJob.cancelled = true;
+          break;
+        }
+        _rescanJob.currentSongId = t.id;
+        _rescanJob.currentTitle = t.title;
+        broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+
+        const outcome = await rescanSongWithLatestEngine(t.id, {
+          mode,
+          apiKey,
+          model,
+          markAuditedAsCurrent: true,
+        });
+
+        _rescanJob.processed++;
+        if (outcome.status === 'upgraded') {
+          _rescanJob.upgraded++;
+          anyMutated = true;
+        } else if (outcome.status === 'realigned') {
+          _rescanJob.realigned++;
+          anyMutated = true;
+        } else if (outcome.status === 'skipped') {
+          _rescanJob.skipped++;
+        } else if (outcome.status === 'failed') {
+          _rescanJob.failed++;
+        } else {
+          _rescanJob.unchanged++;
+          if (outcome.after?.lyricsEngineVersion !== outcome.before?.lyricsEngineVersion) {
+            anyMutated = true;
+          }
+        }
+
+        _rescanJob.results.unshift({
+          songId: outcome.songId,
+          title: outcome.title,
+          status: outcome.status,
+          beforeOrigin: outcome.before?.lyricsOrigin || 'none',
+          beforeVersion: outcome.before?.lyricsEngineVersion || '',
+          afterOrigin: outcome.after?.lyricsOrigin || 'none',
+          afterVersion: outcome.after?.lyricsEngineVersion || '',
+          detail: outcome.detail || '',
+          ts: Date.now(),
+        });
+        if (_rescanJob.results.length > 80) _rescanJob.results.length = 80;
+
+        broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+        if (outcome.status === 'upgraded' || outcome.status === 'realigned') {
+          broadcastSse('library_changed', {
+            reason: 'lyrics_rescan',
+            songId: outcome.songId,
+            ts: Date.now(),
+          });
+        }
+      }
+    } finally {
+      _rescanJob.running = false;
+      _rescanJob.currentSongId = '';
+      _rescanJob.currentTitle = '';
+      _rescanJob.finishedAt = Date.now();
+      broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+      if (anyMutated) {
+        broadcastSse('library_changed', {
+          reason: 'lyrics_rescan_complete',
+          upgraded: _rescanJob.upgraded,
+          realigned: _rescanJob.realigned,
+          ts: Date.now(),
+        });
+        scheduleAutoCloudSync(notifyLibrarySynced, 500);
+      }
+    }
+  })();
+});
+
+app.post('/api/songs/:id/rescan-lyrics', async (req, res) => {
+  const mode = RESCAN_MODES.includes(String(req.body?.mode || ''))
+    ? String(req.body.mode)
+    : 'free_upgrade';
+  const apiKey = resolveApiKey(req.body?.apiKey);
+  const model = req.body?.model || readSettings().model;
+  const outcome = await rescanSongWithLatestEngine(req.params.id, {
+    mode,
+    apiKey,
+    model,
+    markAuditedAsCurrent: true,
+  });
+  if (!outcome.ok && outcome.detail === 'Song not found.') {
+    return res.status(404).json({ error: 'Song not found.' });
+  }
+  if (outcome.status === 'upgraded' || outcome.status === 'realigned') {
+    broadcastSse('library_changed', {
+      reason: 'song_rescan',
+      songId: req.params.id,
+      ts: Date.now(),
+    });
+    scheduleAutoCloudSync(notifyLibrarySynced, 400);
+  }
+  res.json(outcome);
 });
 
 app.post('/api/library/restore', requireLocalOnly, (req, res) => {
@@ -2201,6 +3000,13 @@ async function runSunoImportPipeline({
     tracks: alreadyWordSynced ? existing.tracks || {} : existing?.tracks || {},
     sourceLanguage: alreadyWordSynced ? existing.sourceLanguage || 'auto' : 'auto',
     timingSource: alreadyWordSynced ? existing.timingSource : parsed.cues.length > 0 ? 'bpm' : 'none',
+    ...(alreadyWordSynced
+      ? {
+          lyricsEngineVersion: existing.lyricsEngineVersion || '',
+          lyricsOrigin: existing.lyricsOrigin || inferLyricsOrigin(existing),
+          lyricsUpdatedAt: existing.lyricsUpdatedAt || null,
+        }
+      : buildLyricsMeta({ origin: parsed.cues.length > 0 ? 'suno:prompt' : 'none' })),
     syncConfidence: alreadyWordSynced ? existing.syncConfidence : null,
     syncModel: alreadyWordSynced ? existing.syncModel || '' : '',
     syncOffsetMs: existing?.syncOffsetMs || 0,
@@ -2267,6 +3073,9 @@ async function runSunoImportPipeline({
       const patch = {
         cues: result.cues,
         timingSource: result.timingSource,
+        ...buildLyricsMeta({
+          origin: result.timingSource === 'ai-word' ? 'ai:word' : 'ai:line',
+        }),
         syncConfidence: result.confidence,
         syncModel: result.modelUsed,
       };
@@ -2467,6 +3276,7 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
         selectedTrackLang: info.selectedTrackLang,
         availableCaptions: info.availableCaptions,
         timingSource,
+        ...buildLyricsMeta({ origin: smartLyrics.lyricsOrigin || 'none' }),
         syncConfidence: smartLyrics.syncConfidence,
         syncOffsetMs: existing?.syncOffsetMs || 0,
         mood,
@@ -2521,11 +3331,20 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
                 sourceLanguage: song.sourceLanguage,
                 recoverGapsOnly: smartLyrics.aiMode === 'gap-recover',
               });
+              const aiOrigin =
+                smartLyrics.aiMode === 'align' && smartLyrics.dbSource
+                  ? originFromDbSource(smartLyrics.dbSource, { alignedWithAi: true })
+                  : smartLyrics.aiMode === 'gap-recover'
+                    ? 'yt:asr+ai-gap'
+                    : syncRes.timingSource === 'ai-word'
+                      ? 'ai:word'
+                      : 'ai:line';
               song = updateSong(song.id, {
                 cues: syncRes.cues,
                 rawLyrics: syncRes.cues.map((c) => c.text).join('\n'),
                 sourceLanguage: syncRes.sourceLanguage && syncRes.sourceLanguage !== 'auto' ? syncRes.sourceLanguage : song.sourceLanguage,
                 timingSource: syncRes.timingSource,
+                ...buildLyricsMeta({ origin: aiOrigin }),
                 syncConfidence: syncRes.confidence,
                 syncModel: syncRes.modelUsed,
               });
@@ -2546,6 +3365,7 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
                 tracks: nextTracks,
                 sourceLanguage: tr.sourceLanguage,
                 timingSource: 'ai-youtube',
+                ...buildLyricsMeta({ origin: 'ai:youtube' }),
                 syncConfidence: 0.82,
                 syncModel: tr.modelUsed,
               });
@@ -2615,6 +3435,7 @@ async function resolveSmartYouTubeLyrics({
       cues: [],
       rawLyrics: '',
       timingSource: 'none',
+      lyricsOrigin: 'none',
       syncConfidence: null,
       sourceLanguage: ytInfo?.sourceLanguage || 'auto',
       dbSource: '',
@@ -2634,6 +3455,7 @@ async function resolveSmartYouTubeLyrics({
       cues: ytInfo.cues,
       rawLyrics: ytInfo.cues.map((c) => c.text).join('\n'),
       timingSource: 'yt-karaoke',
+      lyricsOrigin: 'yt:karaoke',
       syncConfidence: 1,
       sourceLanguage: ytInfo.sourceLanguage || 'auto',
       dbSource: '',
@@ -2668,6 +3490,7 @@ async function resolveSmartYouTubeLyrics({
       cues: finalCues,
       rawLyrics: finalCues.map((c) => c.text).join('\n'),
       timingSource: dbRes.timingSource || 'lrclib',
+      lyricsOrigin: originFromDbSource(dbRes.source || 'lrclib', { autoAligned: Boolean(offsetAppliedMs) }),
       syncConfidence: 0.94,
       sourceLanguage: ytInfo?.sourceLanguage || 'auto',
       dbSource: dbRes.source || 'lrclib',
@@ -2700,6 +3523,11 @@ async function resolveSmartYouTubeLyrics({
       cues: finalCues,
       rawLyrics: finalCues.map((c) => c.text).join('\n'),
       timingSource: isManualYt ? 'yt-cc' : 'yt-asr',
+      lyricsOrigin: offsetAppliedMs
+        ? appendAutoAlignOrigin(isManualYt ? 'yt:cc' : 'yt:asr')
+        : isManualYt
+          ? 'yt:cc'
+          : 'yt:asr',
       syncConfidence: isManualYt ? 0.93 : 0.88,
       sourceLanguage: ytInfo?.sourceLanguage || 'auto',
       dbSource: '',
@@ -2715,6 +3543,7 @@ async function resolveSmartYouTubeLyrics({
       cues: dbRes.cues,
       rawLyrics: dbRes.rawLyrics,
       timingSource: 'bpm',
+      lyricsOrigin: originFromDbSource(dbRes.source || 'lrclib-plain'),
       syncConfidence: null,
       sourceLanguage: ytInfo?.sourceLanguage || 'auto',
       dbSource: dbRes.source || 'lrclib-plain',
@@ -2738,6 +3567,7 @@ async function resolveSmartYouTubeLyrics({
       cues: finalCues,
       rawLyrics: finalCues.map((c) => c.text).join('\n'),
       timingSource: isManualYt ? 'yt-cc' : 'yt-asr',
+      lyricsOrigin: isManualYt ? 'yt:cc' : 'yt:asr',
       syncConfidence: 0.72,
       sourceLanguage: ytInfo?.sourceLanguage || 'auto',
       dbSource: '',
@@ -2752,6 +3582,7 @@ async function resolveSmartYouTubeLyrics({
     cues: [],
     rawLyrics: '',
     timingSource: 'none',
+    lyricsOrigin: 'none',
     syncConfidence: null,
     sourceLanguage: ytInfo?.sourceLanguage || 'auto',
     dbSource: '',
@@ -2839,6 +3670,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
     let timingSource = 'none';
     let smartSyncConfidence = null;
     let dbSource = '';
+    let smartLyricsOrigin = 'none';
 
     let styleTags = req.body?.styleTags?.trim() || info.styleTags;
     let bpm = null;
@@ -2869,6 +3701,7 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       timingSource = smartLyrics.timingSource;
       smartSyncConfidence = smartLyrics.syncConfidence;
       dbSource = smartLyrics.dbSource;
+      smartLyricsOrigin = smartLyrics.lyricsOrigin || 'none';
     }
 
     const mood = inferMood({
@@ -2928,6 +3761,9 @@ app.post('/api/songs/import/youtube', async (req, res) => {
       selectedTrackLang: info.selectedTrackLang,
       availableCaptions: info.availableCaptions,
       timingSource,
+      ...buildLyricsMeta({
+        origin: overrideLyrics ? 'manual:paste' : smartLyricsOrigin || 'none',
+      }),
       syncConfidence: !overrideLyrics ? smartSyncConfidence : null,
       syncOffsetMs: existing?.syncOffsetMs || 0,
       mood,
@@ -3218,6 +4054,14 @@ app.post(
         tracks: {},
         sourceLanguage: 'auto',
         timingSource: finalTimingSource,
+        ...buildLyricsMeta({
+          origin:
+            autoLyricsResult?.found && autoLyricsResult.synced && autoLyricsResult.cues?.length > 0
+              ? originFromDbSource(autoLyricsResult.source)
+              : parsed.cues.length > 0
+                ? 'manual:paste'
+                : 'none',
+        }),
         syncConfidence: autoLyricsResult?.synced ? 0.92 : null,
         syncOffsetMs: 0,
         mood,
@@ -3307,6 +4151,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
                 durationSec: info.durationSec || song.durationSec,
               } : {}),
               timingSource: smart.timingSource,
+              ...buildLyricsMeta({ origin: smart.lyricsOrigin || 'none' }),
               syncConfidence: smart.syncConfidence,
               syncModel: '',
             });
@@ -3352,6 +4197,9 @@ app.post('/api/songs/:id/sync', async (req, res) => {
             cues: forcedGuideCues,
             rawLyrics: forcedGuideCues.map((c) => c.text).join('\n'),
             timingSource: forcedRecoverGapsOnly ? 'yt-asr' : 'bpm',
+            ...buildLyricsMeta({
+              origin: forcedRecoverGapsOnly ? 'yt:asr' : 'db:lrclib-plain',
+            }),
           });
           return res.json({
             song: updated,
@@ -3385,6 +4233,7 @@ app.post('/api/songs/:id/sync', async (req, res) => {
           tracks: nextTracks,
           sourceLanguage: result.sourceLanguage,
           timingSource: 'ai-youtube',
+          ...buildLyricsMeta({ origin: 'ai:youtube' }),
           syncConfidence: 0.82,
           syncModel: result.modelUsed,
         });
@@ -3448,6 +4297,13 @@ app.post('/api/songs/:id/sync', async (req, res) => {
     const patch = {
       cues: result.cues,
       timingSource: result.timingSource,
+      ...buildLyricsMeta({
+        origin: forcedRecoverGapsOnly
+          ? 'yt:asr+ai-gap'
+          : result.timingSource === 'ai-word'
+            ? 'ai:word'
+            : 'ai:line',
+      }),
       syncConfidence: result.confidence,
       syncModel: result.modelUsed,
     };
@@ -3532,7 +4388,11 @@ app.post('/api/songs/:id/auto-align', async (req, res) => {
         maxOffsetShiftMs: maxShift,
       }
     );
-    const updated = updateSong(song.id, { cues, syncOffsetMs: 0 });
+    const updated = updateSong(song.id, {
+      cues,
+      syncOffsetMs: 0,
+      ...buildLyricsMeta({ origin: appendAutoAlignOrigin(inferLyricsOrigin(song)) }),
+    });
     res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, song: updated });
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Auto-align failed.' });
@@ -3578,6 +4438,9 @@ app.post('/api/songs/:id/fetch-lyrics', async (req, res) => {
       rawLyrics: result.rawLyrics,
       cues: finalCues,
       timingSource: result.timingSource,
+      ...buildLyricsMeta({
+        origin: originFromDbSource(result.source, { autoAligned: Boolean(offsetAppliedMs) }),
+      }),
       syncConfidence: result.synced ? 0.94 : null,
       syncOffsetMs: 0,
       tracks: {},
@@ -3876,6 +4739,31 @@ app.post('/api/sync/remote/command', requireSyncAuth, (req, res) => {
   if (!cmd.command) return res.status(400).json({ error: 'Missing command.' });
   broadcastSse('command', { ...cmd, fromPhone: true, ts: Date.now() });
   res.json({ ok: true });
+});
+
+app.post('/api/sync/songs/:id/rescan-lyrics', requireSyncAuth, async (req, res) => {
+  const mode = RESCAN_MODES.includes(String(req.body?.mode || ''))
+    ? String(req.body.mode)
+    : 'free_upgrade';
+  const outcome = await rescanSongWithLatestEngine(req.params.id, {
+    mode,
+    markAuditedAsCurrent: true,
+  });
+  if (!outcome.ok && outcome.detail === 'Song not found.') {
+    return res.status(404).json({ error: 'Song not found on PC.' });
+  }
+  if (outcome.status === 'upgraded' || outcome.status === 'realigned') {
+    broadcastSse('library_changed', {
+      reason: 'phone_pc_rescan',
+      songId: req.params.id,
+      ts: Date.now(),
+    });
+    scheduleAutoCloudSync(notifyLibrarySynced, 400);
+  }
+  res.json({
+    ...outcome,
+    song: outcome.song ? stripSongForPortableSync(outcome.song) : null,
+  });
 });
 
 app.post('/api/sync/songs/:id/export-video', requireSyncAuth, async (req, res) => {

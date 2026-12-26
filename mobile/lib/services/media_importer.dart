@@ -6,6 +6,7 @@ import '../models/song.dart';
 import 'gemini_client.dart';
 import 'library_repo.dart';
 import 'lyric_parser.dart';
+import 'lyrics_engine.dart';
 import 'lyrics_fetcher.dart';
 import 'phone_media_bridge.dart';
 
@@ -621,6 +622,9 @@ class MediaImporter {
       rawLyrics: lyrics,
       cues: initialCues,
       timingSource: initialCues.isNotEmpty ? 'bpm' : 'none',
+      lyricsEngineVersion: LyricsEngine.currentVersion,
+      lyricsOrigin: initialCues.isNotEmpty ? 'suno:prompt' : 'none',
+      lyricsUpdatedAt: now,
       favorite: existing?.favorite ?? false,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -665,6 +669,9 @@ class MediaImporter {
                 ? song.rawLyrics
                 : syncedCues.map((c) => c.text).join('\n'),
             timingSource: 'ai-line',
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+            lyricsOrigin: 'ai:line',
+            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
             syncConfidence: 0.88,
             syncModel: model,
           ), urgentSync: true);
@@ -1408,6 +1415,9 @@ class MediaImporter {
             cues: db.cues,
             rawLyrics: db.rawLyrics,
             timingSource: db.timingSource,
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+            lyricsOrigin: LyricsEngine.originFromDbSource(db.source),
+            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
             syncConfidence: 0.94,
           ));
           return (song: updated, musicPath: dl.musicDisplayPath);
@@ -1417,6 +1427,9 @@ class MediaImporter {
             rawLyrics: db.rawLyrics,
             cues: db.cues,
             timingSource: 'bpm',
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+            lyricsOrigin: LyricsEngine.originFromDbSource(db.source),
+            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
           ));
         }
       } catch (_) {}
@@ -1435,6 +1448,9 @@ class MediaImporter {
           rawLyrics: cap.cues.map((c) => c.text).join('\n'),
           sourceLanguage: cap.lang,
           timingSource: cap.tier == 'asr' ? 'yt-asr' : 'yt-cc',
+          lyricsEngineVersion: LyricsEngine.currentVersion,
+          lyricsOrigin: cap.tier == 'asr' ? 'yt:asr' : 'yt:cc',
+          lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
           syncConfidence: cap.tier == 'manual' ? 0.93 : 0.86,
         ));
         return (song: updated, musicPath: dl.musicDisplayPath);
@@ -1460,12 +1476,18 @@ class MediaImporter {
           rawLyrics: updated.rawLyrics,
         );
         if (synced.isNotEmpty) {
+          final origin = updated.lyricsOrigin.startsWith('db:')
+              ? '${updated.lyricsOrigin.replaceFirst(RegExp(r'\+ai$'), '')}+ai'
+              : 'ai:line';
           updated = await repo.upsertSong(updated.copyWith(
             cues: synced,
             rawLyrics: updated.rawLyrics.isNotEmpty
                 ? updated.rawLyrics
                 : synced.map((c) => c.text).join('\n'),
             timingSource: 'ai-line',
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+            lyricsOrigin: origin,
+            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
             syncConfidence: 0.88,
             syncModel: model,
           ));
@@ -1514,6 +1536,7 @@ class MediaImporter {
     var rawLyricsStr = '';
     var lang = 'auto';
     var timingSource = 'none';
+    var lyricsOrigin = 'none';
     var durationSec = 0.0;
 
     if (!skipCaptions) {
@@ -1532,6 +1555,7 @@ class MediaImporter {
         cues = dbMatch.cues;
         rawLyricsStr = dbMatch.rawLyrics;
         timingSource = dbMatch.timingSource;
+        lyricsOrigin = LyricsEngine.originFromDbSource(dbMatch.source);
       } else {
         // 2) Check native YouTube captions (manual first, then filtered ASR)
         final exCap = await _fetchCaptionsViaExplode(videoId);
@@ -1572,11 +1596,13 @@ class MediaImporter {
           rawLyricsStr = ytCues.map((c) => c.text).join('\n');
           lang = ytLang;
           timingSource = ytTier == 'asr' ? 'yt-asr' : 'yt-cc';
+          lyricsOrigin = ytTier == 'asr' ? 'yt:asr' : 'yt:cc';
         } else if (dbMatch != null && dbMatch.found && dbMatch.rawLyrics.isNotEmpty) {
           // Verified plain lyrics from DB -> pass into AI alignment instead of letting AI guess!
           cues = dbMatch.cues;
           rawLyricsStr = dbMatch.rawLyrics;
           timingSource = 'bpm';
+          lyricsOrigin = LyricsEngine.originFromDbSource(dbMatch.source);
         }
       }
     }
@@ -1598,6 +1624,9 @@ class MediaImporter {
       cues: cues,
       sourceLanguage: lang,
       timingSource: timingSource,
+      lyricsEngineVersion: LyricsEngine.currentVersion,
+      lyricsOrigin: lyricsOrigin,
+      lyricsUpdatedAt: now,
       syncConfidence: cues.isNotEmpty && timingSource != 'bpm' ? 0.92 : null,
       favorite: existing?.favorite ?? false,
       createdAt: existing?.createdAt ?? now,
@@ -1676,6 +1705,9 @@ class MediaImporter {
       rawLyrics: rawLyrics.trim(),
       cues: initialCues,
       timingSource: initialCues.isNotEmpty ? 'bpm' : 'none',
+      lyricsEngineVersion: LyricsEngine.currentVersion,
+      lyricsOrigin: initialCues.isNotEmpty ? 'manual:paste' : 'none',
+      lyricsUpdatedAt: now,
       createdAt: now,
       updatedAt: now,
     );
@@ -1715,6 +1747,9 @@ class MediaImporter {
               rawLyrics: found.rawLyrics,
               cues: found.cues,
               timingSource: found.timingSource,
+              lyricsEngineVersion: LyricsEngine.currentVersion,
+              lyricsOrigin: LyricsEngine.originFromDbSource(found.source),
+              lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
               durationSec: song.durationSec > 0 ? song.durationSec : found.durationSec,
               syncConfidence: found.synced ? 0.92 : null,
             );
@@ -1743,12 +1778,18 @@ class MediaImporter {
             rawLyrics: song.rawLyrics,
           );
           if (synced.isNotEmpty) {
+            final origin = song.lyricsOrigin.startsWith('db:')
+                ? '${song.lyricsOrigin.replaceFirst(RegExp(r'\+ai$'), '')}+ai'
+                : 'ai:line';
             song = song.copyWith(
               cues: synced,
               rawLyrics: song.rawLyrics.isNotEmpty
                   ? song.rawLyrics
                   : synced.map((c) => c.text).join('\n'),
               timingSource: 'ai-line',
+              lyricsEngineVersion: LyricsEngine.currentVersion,
+              lyricsOrigin: origin,
+              lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
               syncConfidence: 0.88,
               syncModel: model,
             );
@@ -1804,6 +1845,9 @@ class MediaImporter {
       rawLyrics: parsed.rawLyrics,
       cues: parsed.cues,
       timingSource: parsed.cues.isNotEmpty ? 'bpm' : 'none',
+      lyricsEngineVersion: LyricsEngine.currentVersion,
+      lyricsOrigin: parsed.cues.isNotEmpty ? 'manual:paste' : 'none',
+      lyricsUpdatedAt: now,
       audioMime: 'audio/mpeg',
       audioSource: hasAudio ? 'upload' : '',
       needsLanAudioTransfer: hasAudio,
@@ -1860,6 +1904,9 @@ class MediaImporter {
             song = song.copyWith(
               cues: synced,
               timingSource: 'ai-line',
+              lyricsEngineVersion: LyricsEngine.currentVersion,
+              lyricsOrigin: 'ai:line',
+              lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
               syncConfidence: 0.88,
               syncModel: model,
             );
@@ -1938,5 +1985,349 @@ class MediaImporter {
       // Never fail a song import if optional auto-translation hits a network/quota error
     }
     return song;
+  }
+
+  /// Rescans ANY song (even if it already has lyrics) using the latest v2.7.1 engine:
+  ///   - Optional PC Turbo offload (`rescanViaPc`) when paired over Wi-Fi (gets FFmpeg auto-align!)
+  ///   - Multi-database lookup (LRCLIB synced -> NetEase -> embedded ID3 -> LRCLIB/Lyrics.ovh plain)
+  ///   - YouTube caption quality audit (prefers real DB or manual captions over broken auto-ASR)
+  ///   - Optional Gemini AI forced-alignment / transcription (`mode == LyricsEngine.modeFullAiUpgrade`)
+  static Future<({
+    SongRecord song,
+    String status,
+    String beforeOrigin,
+    String beforeVersion,
+    String afterOrigin,
+    String afterVersion,
+    String detail,
+  })> rescanSongLyrics({
+    required SongRecord song,
+    required LibraryRepository repo,
+    String mode = LyricsEngine.modeFreeUpgrade,
+    String apiKey = '',
+    String model = 'gemini-3.5-flash-lite',
+    bool markAuditedAsCurrent = true,
+    Future<SongRecord?> Function(SongRecord song, String mode)? rescanViaPc,
+    void Function(String msg)? onProgress,
+  }) async {
+    final latest = repo.getById(song.id) ?? song;
+    final beforeOrigin = LyricsEngine.inferOrigin(latest);
+    final beforeVersion = latest.lyricsEngineVersion;
+    final now = DateTime.now().millisecondsSinceEpoch;
+
+    // 1) Optional paired PC Turbo Rescan (gets full FFmpeg vocal-onset auto-align + cadence sweep!)
+    if (rescanViaPc != null) {
+      try {
+        onProgress?.call('Running PC Turbo engine on “${latest.title}”…');
+        final pcSong = await rescanViaPc(latest, mode);
+        if (pcSong != null) {
+          final merged = await repo.upsertSong(
+            pcSong.copyWith(
+              localAudioFile: latest.localAudioFile,
+              localCoverFile: latest.localCoverFile,
+            ),
+            triggerSync: false,
+          );
+          final afterOrigin = LyricsEngine.inferOrigin(merged);
+          final afterVersion = merged.lyricsEngineVersion.isNotEmpty
+              ? merged.lyricsEngineVersion
+              : LyricsEngine.currentVersion;
+          return (
+            song: merged,
+            status: 'upgraded',
+            beforeOrigin: beforeOrigin,
+            beforeVersion: beforeVersion,
+            afterOrigin: afterOrigin,
+            afterVersion: afterVersion,
+            detail:
+                'PC engine: ${LyricsEngine.formatOriginString(afterOrigin)} (${merged.cues.length} lines)',
+          );
+        }
+      } catch (_) {
+        if (mode == LyricsEngine.modePcAutoAlign) {
+          return (
+            song: latest,
+            status: 'failed',
+            beforeOrigin: beforeOrigin,
+            beforeVersion: beforeVersion,
+            afterOrigin: beforeOrigin,
+            afterVersion: beforeVersion,
+            detail: 'Paired PC unreachable for audio auto-align.',
+          );
+        }
+      }
+    }
+
+    if (mode == LyricsEngine.modePcAutoAlign) {
+      return (
+        song: latest,
+        status: 'failed',
+        beforeOrigin: beforeOrigin,
+        beforeVersion: beforeVersion,
+        afterOrigin: beforeOrigin,
+        afterVersion: beforeVersion,
+        detail: 'Pair with your PC on Wi-Fi to run FFmpeg vocal auto-align.',
+      );
+    }
+
+    final audioFile = repo.getAudioFile(latest);
+
+    // 2) Query real lyric databases first (embedded ID3 + LRCLIB + NetEase + Lyrics.ovh)
+    onProgress?.call('Searching LRCLIB / NetEase / ID3 for “${latest.title}”…');
+    LocalLyricsResult? db;
+    try {
+      db = await LyricsFetcher.resolveLocalTrackLyrics(
+        audioFile: audioFile,
+        title: latest.title,
+        artist: latest.artist,
+        durationSec: latest.durationSec,
+      );
+    } catch (_) {}
+
+    bool sameCueTexts(List<LyricCue> a, List<LyricCue> b) {
+      if (a.length != b.length) return false;
+      for (var i = 0; i < a.length; i++) {
+        if (a[i].text.trim() != b[i].text.trim()) return false;
+      }
+      return true;
+    }
+
+    // 2a) Synced DB / ID3 hit -> immediate verified upgrade!
+    if (db != null && db.found && db.synced && db.cues.isNotEmpty) {
+      final afterOrigin = LyricsEngine.originFromDbSource(db.source);
+      final keepTracks = sameCueTexts(latest.cues, db.cues);
+      final betterArtist = db.artist.isNotEmpty &&
+              (latest.artist.isEmpty ||
+                  latest.artist.toLowerCase() == 'local track' ||
+                  latest.artist.toLowerCase() == 'unknown' ||
+                  latest.artist.toLowerCase() == 'youtube')
+          ? db.artist
+          : latest.artist;
+      final saved = await repo.upsertSong(
+        latest.copyWith(
+          artist: betterArtist,
+          rawLyrics: db.rawLyrics,
+          cues: db.cues,
+          timingSource: db.timingSource,
+          lyricsEngineVersion: LyricsEngine.currentVersion,
+          lyricsOrigin: afterOrigin,
+          lyricsUpdatedAt: now,
+          syncConfidence: 0.94,
+          syncOffsetMs: 0,
+          durationSec: latest.durationSec > 0 ? latest.durationSec : db.durationSec,
+          tracks: keepTracks ? latest.tracks : const {},
+        ),
+        triggerSync: false,
+      );
+      return (
+        song: saved,
+        status: 'upgraded',
+        beforeOrigin: beforeOrigin,
+        beforeVersion: beforeVersion,
+        afterOrigin: afterOrigin,
+        afterVersion: LyricsEngine.currentVersion,
+        detail:
+            'Matched synced ${LyricsEngine.formatOriginString(afterOrigin)} (${db.cues.length} lines)',
+      );
+    }
+
+    // 3) YouTube caption audit (manual captions or usable ASR when no DB plain beat it)
+    if (latest.isYouTube) {
+      onProgress?.call('Auditing YouTube captions for “${latest.title}”…');
+      try {
+        var cap = await _fetchCaptionsViaExplode(latest.youtubeId);
+        if (cap.cues.isEmpty) {
+          final wr = await http
+              .get(
+                Uri.parse('https://www.youtube.com/watch?v=${latest.youtubeId}'),
+                headers: _browserHeaders,
+              )
+              .timeout(const Duration(seconds: 12));
+          if (wr.statusCode == 200) {
+            cap = await fetchYouTubeCaptions(latest.youtubeId, wr.body);
+          }
+        }
+        final nonMusic = cap.cues
+            .where((c) => !RegExp(
+                    r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$',
+                    caseSensitive: false)
+                .hasMatch(c.text.trim()))
+            .length;
+        final ytUsable = cap.cues.isNotEmpty &&
+            nonMusic >= 4 &&
+            (cap.cues.length < 4 || nonMusic / cap.cues.length >= 0.45);
+        final preferYt = ytUsable &&
+            (cap.tier == 'manual' ||
+                (mode == LyricsEngine.modeFreeUpgrade &&
+                    (db == null || !db.found)));
+        if (preferYt) {
+          final afterOrigin = cap.tier == 'asr' ? 'yt:asr' : 'yt:cc';
+          final keepTracks = sameCueTexts(latest.cues, cap.cues);
+          final saved = await repo.upsertSong(
+            latest.copyWith(
+              cues: cap.cues,
+              rawLyrics: cap.cues.map((c) => c.text).join('\n'),
+              sourceLanguage: cap.lang,
+              timingSource: cap.tier == 'asr' ? 'yt-asr' : 'yt-cc',
+              lyricsEngineVersion: LyricsEngine.currentVersion,
+              lyricsOrigin: afterOrigin,
+              lyricsUpdatedAt: now,
+              syncConfidence: cap.tier == 'manual' ? 0.93 : 0.86,
+              syncOffsetMs: 0,
+              tracks: keepTracks ? latest.tracks : const {},
+            ),
+            triggerSync: false,
+          );
+          return (
+            song: saved,
+            status: 'upgraded',
+            beforeOrigin: beforeOrigin,
+            beforeVersion: beforeVersion,
+            afterOrigin: afterOrigin,
+            afterVersion: LyricsEngine.currentVersion,
+            detail:
+                'Audited ${LyricsEngine.formatOriginString(afterOrigin)} (${cap.cues.length} lines)',
+          );
+        }
+      } catch (_) {}
+    }
+
+    // 4) Full AI Upgrade mode: force-align verified DB plain lyrics (or transcribe audio!)
+    if (mode == LyricsEngine.modeFullAiUpgrade &&
+        apiKey.trim().isNotEmpty &&
+        audioFile != null) {
+      final hasDbPlain = db != null && db.found && db.rawLyrics.trim().isNotEmpty;
+      final guideLyrics = hasDbPlain
+          ? db.rawLyrics.trim()
+          : (latest.rawLyrics.trim().isNotEmpty &&
+                  (latest.timingSource == 'bpm' ||
+                      latest.source == 'suno' ||
+                      latest.source == 'paste'))
+              ? latest.rawLyrics.trim()
+              : '';
+      onProgress?.call(
+        hasDbPlain
+            ? 'AI aligning verified ${db.source} lyrics for “${latest.title}”…'
+            : 'AI syncing vocals for “${latest.title}”…',
+      );
+      try {
+        final synced = await GeminiClient.syncAudioLyrics(
+          apiKey: apiKey.trim(),
+          model: model,
+          audioFile: audioFile,
+          mimeType: latest.audioMime,
+          title: latest.title,
+          rawLyrics: guideLyrics,
+        );
+        if (synced.isNotEmpty) {
+          final afterOrigin = hasDbPlain
+              ? LyricsEngine.originFromDbSource(db.source, alignedWithAi: true)
+              : 'ai:line';
+          final keepTracks = sameCueTexts(latest.cues, synced);
+          final saved = await repo.upsertSong(
+            latest.copyWith(
+              cues: synced,
+              rawLyrics: guideLyrics.isNotEmpty
+                  ? guideLyrics
+                  : synced.map((c) => c.text).join('\n'),
+              timingSource: 'ai-line',
+              lyricsEngineVersion: LyricsEngine.currentVersion,
+              lyricsOrigin: afterOrigin,
+              lyricsUpdatedAt: now,
+              syncConfidence: hasDbPlain ? 0.92 : 0.88,
+              syncModel: model,
+              syncOffsetMs: 0,
+              tracks: keepTracks ? latest.tracks : const {},
+            ),
+            triggerSync: false,
+          );
+          return (
+            song: saved,
+            status: 'upgraded',
+            beforeOrigin: beforeOrigin,
+            beforeVersion: beforeVersion,
+            afterOrigin: afterOrigin,
+            afterVersion: LyricsEngine.currentVersion,
+            detail: hasDbPlain
+                ? 'Aligned verified ${db.source} lyrics with Gemini AI (${synced.length} lines)'
+                : 'Synced vocals with Gemini AI (${synced.length} lines)',
+          );
+        }
+      } catch (e) {
+        return (
+          song: latest,
+          status: 'failed',
+          beforeOrigin: beforeOrigin,
+          beforeVersion: beforeVersion,
+          afterOrigin: beforeOrigin,
+          afterVersion: beforeVersion,
+          detail: 'AI sync error: ${e.toString().replaceFirst("Exception: ", "")}',
+        );
+      }
+    }
+
+    // 5) Plain DB lyrics fallback ONLY if song previously had no lyrics at all
+    if (db != null &&
+        db.found &&
+        db.rawLyrics.trim().isNotEmpty &&
+        latest.cues.isEmpty) {
+      final afterOrigin = LyricsEngine.originFromDbSource(db.source);
+      final saved = await repo.upsertSong(
+        latest.copyWith(
+          rawLyrics: db.rawLyrics,
+          cues: db.cues,
+          timingSource: 'bpm',
+          lyricsEngineVersion: LyricsEngine.currentVersion,
+          lyricsOrigin: afterOrigin,
+          lyricsUpdatedAt: now,
+        ),
+        triggerSync: false,
+      );
+      return (
+        song: saved,
+        status: 'upgraded',
+        beforeOrigin: beforeOrigin,
+        beforeVersion: beforeVersion,
+        afterOrigin: afterOrigin,
+        afterVersion: LyricsEngine.currentVersion,
+        detail: 'Loaded plain ${LyricsEngine.formatOriginString(afterOrigin)} lyrics',
+      );
+    }
+
+    // 6) Audited existing lyrics — mark as checked under current engine version if requested
+    if (markAuditedAsCurrent &&
+        LyricsEngine.isOutdated(latest) &&
+        latest.cues.isNotEmpty) {
+      final saved = await repo.upsertSong(
+        latest.copyWith(
+          lyricsEngineVersion: LyricsEngine.currentVersion,
+          lyricsOrigin: beforeOrigin,
+          lyricsUpdatedAt: now,
+        ),
+        triggerSync: false,
+      );
+      return (
+        song: saved,
+        status: 'unchanged',
+        beforeOrigin: beforeOrigin,
+        beforeVersion: beforeVersion,
+        afterOrigin: beforeOrigin,
+        afterVersion: LyricsEngine.currentVersion,
+        detail:
+            'Kept ${LyricsEngine.formatOriginString(beforeOrigin)} (audited v${LyricsEngine.currentVersion})',
+      );
+    }
+
+    return (
+      song: latest,
+      status: 'unchanged',
+      beforeOrigin: beforeOrigin,
+      beforeVersion: beforeVersion,
+      afterOrigin: beforeOrigin,
+      afterVersion: beforeVersion,
+      detail: latest.cues.isEmpty
+          ? 'No DB/caption match found (try Full AI mode with audio)'
+          : 'Already up to date (${LyricsEngine.formatOriginString(beforeOrigin)})',
+    );
   }
 }

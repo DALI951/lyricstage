@@ -5,11 +5,17 @@ import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/song.dart';
 
+import 'lyrics_engine.dart';
+
 const Map<String, int> _timingRank = {
   'ai-word': 6,
   'manual': 5,
   'yt-karaoke': 5,
+  'id3-synced': 5,
+  'lrclib': 4,
+  'netease': 4,
   'yt-cc': 4,
+  'ai-hybrid': 4,
   'ai-line': 3,
   'yt-asr': 3,
   'ai-youtube': 2,
@@ -575,9 +581,17 @@ class LibraryRepository extends ChangeNotifier {
 
     final wRank = _timingRank[winner.timingSource] ?? 0;
     final lRank = _timingRank[loser.timingSource] ?? 0;
-    final keepLoserCues = lRank > wRank &&
+    final loserHasNewerEngine =
+        LyricsEngine.compareVersions(
+                loser.lyricsEngineVersion, winner.lyricsEngineVersion) >
+            0 &&
         loser.cues.isNotEmpty &&
-        (wRank <= 1 || winner.cues.isEmpty);
+        lRank >= wRank &&
+        (loser.lyricsUpdatedAt ?? 0) >= (winner.lyricsUpdatedAt ?? 0);
+    final keepLoserCues = loserHasNewerEngine ||
+        (lRank > wRank &&
+            loser.cues.isNotEmpty &&
+            (wRank <= 1 || winner.cues.isEmpty));
 
     final hasAudio = hasLocalAudio(local);
     final hasCover = getCoverFile(local) != null;
@@ -628,6 +642,19 @@ class LibraryRepository extends ChangeNotifier {
           ? winner.sourceLanguage
           : loser.sourceLanguage,
       timingSource: keepLoserCues ? loser.timingSource : winner.timingSource,
+      lyricsEngineVersion: keepLoserCues
+          ? loser.lyricsEngineVersion
+          : (winner.lyricsEngineVersion.isNotEmpty
+              ? winner.lyricsEngineVersion
+              : loser.lyricsEngineVersion),
+      lyricsOrigin: keepLoserCues
+          ? loser.lyricsOrigin
+          : (winner.lyricsOrigin.isNotEmpty
+              ? winner.lyricsOrigin
+              : loser.lyricsOrigin),
+      lyricsUpdatedAt: keepLoserCues
+          ? loser.lyricsUpdatedAt
+          : (winner.lyricsUpdatedAt ?? loser.lyricsUpdatedAt),
       syncConfidence:
           keepLoserCues ? loser.syncConfidence : winner.syncConfidence,
       syncModel: keepLoserCues ? loser.syncModel : winner.syncModel,

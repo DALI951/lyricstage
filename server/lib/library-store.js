@@ -9,6 +9,12 @@ import {
   formatLrcTime,
   formatSrtTime,
 } from './subtitle-io.js';
+import {
+  CURRENT_LYRICS_ENGINE_VERSION,
+  compareEngineVersions,
+  computeEngineBreakdown,
+  inferLyricsOrigin,
+} from './lyrics-engine.js';
 
 export { exportSongAss, exportSongEnhancedLrc, exportSongVtt };
 
@@ -131,6 +137,9 @@ export function summarizeSong(song) {
     modelVersion: song.modelVersion || '',
     mood: song.mood || null,
     timingSource: song.timingSource || 'bpm',
+    lyricsEngineVersion: song.lyricsEngineVersion || '',
+    lyricsOrigin: song.lyricsOrigin || inferLyricsOrigin(song),
+    lyricsUpdatedAt: song.lyricsUpdatedAt || null,
     syncConfidence: typeof song.syncConfidence === 'number' ? song.syncConfidence : null,
     cueCount: Array.isArray(song.cues) ? song.cues.length : 0,
     availableTracks: Object.keys(song.tracks || {}).filter(
@@ -447,7 +456,11 @@ const TIMING_QUALITY_RANK = {
   'ai-word': 6,
   manual: 5,
   'yt-karaoke': 5,
+  'id3-synced': 5,
+  lrclib: 4,
+  netease: 4,
   'yt-cc': 4,
+  'ai-hybrid': 4,
   'ai-line': 3,
   'yt-asr': 3,
   'ai-youtube': 2,
@@ -563,11 +576,18 @@ function mergeTwoSongs(local, incoming) {
   // merely because favorite/playCount/offset was bumped on the other device!
   const wRank = TIMING_QUALITY_RANK[winner.timingSource] ?? 0;
   const lRank = TIMING_QUALITY_RANK[loser.timingSource] ?? 0;
-  const keepLoserCues =
-    lRank > wRank &&
+  const loserHasNewerEngine =
+    compareEngineVersions(loser.lyricsEngineVersion || '', winner.lyricsEngineVersion || '') > 0 &&
     Array.isArray(loser.cues) &&
     loser.cues.length > 0 &&
-    (wRank <= 1 || (Array.isArray(winner.cues) ? winner.cues.length : 0) === 0);
+    lRank >= wRank &&
+    toEpochMs(loser.lyricsUpdatedAt) >= toEpochMs(winner.lyricsUpdatedAt);
+  const keepLoserCues =
+    loserHasNewerEngine ||
+    (lRank > wRank &&
+      Array.isArray(loser.cues) &&
+      loser.cues.length > 0 &&
+      (wRank <= 1 || (Array.isArray(winner.cues) ? winner.cues.length : 0) === 0));
 
   const hasLocalAudioOnDisk = Boolean(
     local.audioFile && (() => {
@@ -606,6 +626,15 @@ function mergeTwoSongs(local, incoming) {
     cues: mergedCues,
     rawLyrics: keepLoserCues ? loser.rawLyrics || winner.rawLyrics || '' : winner.rawLyrics || loser.rawLyrics || '',
     timingSource: keepLoserCues ? loser.timingSource : winner.timingSource || loser.timingSource || 'none',
+    lyricsEngineVersion: keepLoserCues
+      ? loser.lyricsEngineVersion || ''
+      : winner.lyricsEngineVersion || loser.lyricsEngineVersion || '',
+    lyricsOrigin: keepLoserCues
+      ? loser.lyricsOrigin || ''
+      : winner.lyricsOrigin || loser.lyricsOrigin || '',
+    lyricsUpdatedAt: keepLoserCues
+      ? loser.lyricsUpdatedAt || null
+      : winner.lyricsUpdatedAt || loser.lyricsUpdatedAt || null,
     syncConfidence: keepLoserCues ? loser.syncConfidence : winner.syncConfidence ?? loser.syncConfidence ?? null,
     syncModel: keepLoserCues ? loser.syncModel || '' : winner.syncModel || loser.syncModel || '',
     tracks: mergedTracks,
@@ -901,6 +930,7 @@ export function analyzeLibraryHealth() {
     .slice(0, 8);
 
   const moodBreakdown = [...moodMap.values()].sort((a, b) => b.count - a.count || b.plays - a.plays);
+  const engineBreakdown = computeEngineBreakdown(songs, CURRENT_LYRICS_ENGINE_VERSION);
 
   return {
     totalSongs: songs.length,
@@ -920,6 +950,8 @@ export function analyzeLibraryHealth() {
     topArtists,
     moodBreakdown,
     duplicates,
+    currentLyricsEngineVersion: CURRENT_LYRICS_ENGINE_VERSION,
+    engineBreakdown,
   };
 }
 
