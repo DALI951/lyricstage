@@ -149,6 +149,7 @@ import {
 import {
   analyzeSongInsights,
   designMoodTheme,
+  generateNotesWithAi,
   syncLyricsWithAudio,
   testApiKey,
   transcribeYouTubeAudio,
@@ -172,7 +173,53 @@ const DISCOVERY_PORT = 4786;
 const DISCOVERY_MAGIC = 'LYRICSTAGE_DISCOVER_V1';
 let _updateCache = { at: 0, data: null };
 const _sseClients = new Set();
+const _activeAiSongJobs = new Set();
 let _latestRemoteState = null;
+
+function buildAiSyncSongPatch(song, result, { keepExistingTracksIfSame = true } = {}) {
+  const cues = Array.isArray(result?.cues) ? result.cues : [];
+  const noteCues = Array.isArray(result?.noteCues) ? result.noteCues : [];
+  const isInstrumental = Boolean(result?.isInstrumental) || (cues.length === 0 && noteCues.length > 0);
+  const sameTexts =
+    keepExistingTracksIfSame &&
+    Array.isArray(song?.cues) &&
+    song.cues.length === cues.length &&
+    song.cues.every((c, i) => String(c?.text || '').trim() === String(cues[i]?.text || '').trim());
+
+  const timingSource = isInstrumental
+    ? 'ai-instrumental'
+    : result?.timingSource || (cues.length > 0 ? 'ai-line' : 'none');
+  const origin = isInstrumental
+    ? 'ai:instrumental'
+    : timingSource === 'ai-word'
+      ? 'ai:word'
+      : timingSource === 'ai-youtube'
+        ? 'ai:youtube'
+        : 'ai:line';
+
+  const patch = {
+    cues,
+    rawLyrics: cues.length > 0 ? cues.map((c) => c.text).join('\n') : '',
+    tracks: sameTexts ? { ...(song?.tracks || {}) } : {},
+    isInstrumental,
+    timingSource,
+    ...buildLyricsMeta({ origin }),
+    syncConfidence: typeof result?.confidence === 'number' ? result.confidence : 0.88,
+    syncModel: result?.modelUsed || '',
+    syncOffsetMs: 0,
+  };
+  if (noteCues.length > 0) {
+    patch.noteCues = noteCues;
+    patch.notesModel = result?.modelUsed || '';
+    patch.notesUpdatedAt = Date.now();
+  }
+  if (result?.musicalKey) patch.musicalKey = result.musicalKey;
+  if (result?.bpm && Number.isFinite(Number(result.bpm))) patch.bpm = Math.round(Number(result.bpm));
+  if (result?.sourceLanguage && result.sourceLanguage !== 'auto') {
+    patch.sourceLanguage = result.sourceLanguage;
+  }
+  return patch;
+}
 let _lanListening = false;
 let _udpDiscoverySocket = null;
 
@@ -311,18 +358,18 @@ const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16mb' }));
 
-// Restricted CORS for local app, mobile WebViews, and the LyricStage Chrome/Edge browser extension
+// Restricted CORS for local app, LAN devices, mobile WebViews, and the LyricStage Chrome/Edge browser extension
 app.use((req, res, next) => {
   const origin = String(req.headers.origin || '');
   if (
     !origin ||
     origin === 'null' ||
     /^(?:chrome|edge|moz)-extension:\/\//i.test(origin) ||
-    /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?$/i.test(origin)
+    /^https?:\/\/(?:127\.0\.0\.1|localhost|10\.\d+\.\d+\.\d+|192\.168\.\d+\.\d+|172\.(?:1[6-9]|2\d|3[01])\.\d+\.\d+)(?::\d+)?$/i.test(origin)
   ) {
     res.setHeader('Access-Control-Allow-Origin', origin || '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-LyricStage-Token');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, X-LyricStage-Token, Authorization');
   }
   if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
@@ -342,7 +389,9 @@ function requireLocalOnly(req, res, next) {
 
 function requireSyncAuth(req, res, next) {
   if (isLocalRequest(req)) return next();
-  const tok = req.headers['x-lyricstage-token'] || req.query?.token || '';
+  const authHeader = String(req.headers.authorization || '').trim();
+  const bearerTok = /^Bearer\s+(.+)$/i.test(authHeader) ? authHeader.replace(/^Bearer\s+/i, '').trim() : '';
+  const tok = req.headers['x-lyricstage-token'] || bearerTok || req.query?.token || '';
   const device = verifyDeviceToken(tok);
   if (!device) {
     return res.status(401).json({

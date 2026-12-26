@@ -9,11 +9,11 @@
  *   - Rescan outdated songs, AI/ASR tracks, missing tracks, a single song, or ALL songs even if they already have lyrics.
  */
 
-export const CURRENT_LYRICS_ENGINE_VERSION = '2.7.1';
+export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.0';
 
 export const LYRICS_ENGINE_POLICIES = ['new_only', 'auto_upgrade_outdated'];
 export const RESCAN_SCOPES = ['outdated', 'all', 'ai_and_asr', 'missing', 'selected'];
-export const RESCAN_MODES = ['free_upgrade', 'full_ai_upgrade', 'realign_only'];
+export const RESCAN_MODES = ['ai_full', 'ai_notes_only', 'full_ai_upgrade', 'free_upgrade', 'realign_only'];
 
 /**
  * Compares two semver-like version strings (e.g. '2.7.1' vs '2.7.0' vs '').
@@ -107,6 +107,8 @@ export function inferLyricsOrigin(song) {
       return 'ai:word';
     case 'ai-line':
       return 'ai:line';
+    case 'ai-instrumental':
+      return 'ai:instrumental';
     case 'ai-hybrid':
       return 'yt:asr+ai-gap';
     case 'ai-youtube':
@@ -272,9 +274,11 @@ export function formatLyricsOriginLabel(origin, timingSource = '') {
     'yt:cc': 'YT Captions',
     'yt:asr': 'YT Auto-ASR',
     'yt:asr+ai-gap': 'YT ASR + AI Gaps',
-    'ai:word': 'Gemini AI',
-    'ai:line': 'Gemini Line',
-    'ai:youtube': 'Gemini YT',
+    'ai:word': 'Gemini AI Word',
+    'ai:line': 'Gemini AI Audio',
+    'ai:audio': 'Gemini AI Audio',
+    'ai:instrumental': 'AI Instrumental Notes',
+    'ai:youtube': 'Gemini AI YT',
     'manual:tap-sync': 'Tap-Synced',
     'manual:edit': 'Manual Edit',
     'manual:subtitle-import': 'Subtitle File',

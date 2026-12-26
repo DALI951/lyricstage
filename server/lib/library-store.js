@@ -142,6 +142,9 @@ export function summarizeSong(song) {
     lyricsUpdatedAt: song.lyricsUpdatedAt || null,
     syncConfidence: typeof song.syncConfidence === 'number' ? song.syncConfidence : null,
     cueCount: Array.isArray(song.cues) ? song.cues.length : 0,
+    noteCount: Array.isArray(song.noteCues) ? song.noteCues.length : 0,
+    isInstrumental: Boolean(song.isInstrumental),
+    musicalKey: song.musicalKey || '',
     availableTracks: Object.keys(song.tracks || {}).filter(
       (k) => song.tracks[k] && Object.keys(song.tracks[k]).length > 0
     ),
@@ -615,6 +618,16 @@ function mergeTwoSongs(local, incoming) {
     keepLoserCues ? winner.tracks : loser.tracks
   );
 
+  // Preserve synced AI musical notes cleanly across merges (never drop generated noteCues!)
+  const winnerNotes = Array.isArray(winner.noteCues) ? winner.noteCues : [];
+  const loserNotes = Array.isArray(loser.noteCues) ? loser.noteCues : [];
+  const winnerNotesTs = toEpochMs(winner.notesUpdatedAt);
+  const loserNotesTs = toEpochMs(loser.notesUpdatedAt);
+  const keepLoserNotes =
+    loserNotes.length > 0 &&
+    (winnerNotes.length === 0 || loserNotesTs > winnerNotesTs);
+  const mergedNoteCues = keepLoserNotes ? loserNotes : winnerNotes.length > 0 ? winnerNotes : loserNotes;
+
   return {
     ...loser,
     ...winner,
@@ -624,6 +637,12 @@ function mergeTwoSongs(local, incoming) {
     playCount: Math.max(Number(local.playCount) || 0, Number(incoming.playCount) || 0),
     lastPlayedAt: Math.max(toEpochMs(local.lastPlayedAt), toEpochMs(incoming.lastPlayedAt)) || null,
     cues: mergedCues,
+    noteCues: mergedNoteCues,
+    musicalKey: (keepLoserNotes ? loser.musicalKey : winner.musicalKey) || loser.musicalKey || winner.musicalKey || '',
+    isInstrumental:
+      mergedCues.length === 0 && (Boolean(winner.isInstrumental) || Boolean(loser.isInstrumental)),
+    notesModel: (keepLoserNotes ? loser.notesModel : winner.notesModel) || loser.notesModel || winner.notesModel || '',
+    notesUpdatedAt: Math.max(winnerNotesTs, loserNotesTs) || null,
     rawLyrics: keepLoserCues ? loser.rawLyrics || winner.rawLyrics || '' : winner.rawLyrics || loser.rawLyrics || '',
     timingSource: keepLoserCues ? loser.timingSource : winner.timingSource || loser.timingSource || 'none',
     lyricsEngineVersion: keepLoserCues
