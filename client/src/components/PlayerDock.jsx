@@ -75,6 +75,7 @@ export default function PlayerDock({
   onResetOffset,
   onStartTapSync,
   onRunAiSync,
+  onAutoAlign = null,
   onRefetchYtCaptions = null,
   onAttachAudio,
   onImportSubtitles,
@@ -490,6 +491,26 @@ export default function PlayerDock({
                           : 'AI Word-Sync to Audio'}
                     </span>
                   </button>
+
+                  {song.audioFile && song.cues?.length > 0 && onAutoAlign && (
+                    <button
+                      type="button"
+                      className="pop-action-item"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        onAutoAlign();
+                      }}
+                      title="Automatically calibrates global lyric lag/lead & refines color sweep pace against vocals (offline, free)"
+                    >
+                      <Sparkles size={15} />
+                      <span>
+                        {busyAction === 'auto-align'
+                          ? 'Auto-Aligning to Vocals…'
+                          : 'Auto-Align Pace & Offset (Free)'}
+                      </span>
+                    </button>
+                  )}
 
                   {song.source === 'youtube' && song.audioFile && onRefetchYtCaptions && (
                     <button

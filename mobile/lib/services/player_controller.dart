@@ -7,6 +7,7 @@ import 'package:just_audio/just_audio.dart';
 import 'package:audio_service/audio_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
+import 'auto_dj.dart';
 import 'library_repo.dart';
 import 'media_importer.dart';
 import 'media_session.dart';
@@ -97,6 +98,10 @@ class PlayerController extends ChangeNotifier {
   bool _loopSeeking = false;
   bool shuffle = false;
   RepeatModeKind repeatMode = RepeatModeKind.off;
+  bool autoDj = false;
+  bool smartSilenceTrim = false;
+  String? _smartTrimTriggeredSongId;
+  bool _smartFadeActive = false;
 
   String primaryTrack = 'original'; // original | english | phonetic
   String secondaryTrack = 'none';
@@ -112,6 +117,8 @@ class PlayerController extends ChangeNotifier {
   static const String _prefQueueJson = 'ls_playback_queue_v1';
   static const String _prefShuffle = 'ls_shuffle_v1';
   static const String _prefRepeatMode = 'ls_repeat_mode_v1';
+  static const String _prefAutoDj = 'ls_auto_dj_v1';
+  static const String _prefSmartTrim = 'ls_smart_silence_trim_v1';
   DateTime _lastPosSaveAt = DateTime.fromMillisecondsSinceEpoch(0);
   double _lastSavedPosSec = -1;
   String? _lastSavedSongId;
@@ -399,6 +406,36 @@ class PlayerController extends ChangeNotifier {
         if (hasActiveLoop && rawPos >= loopB! && !_loopSeeking) {
           _triggerLoopSeek();
         }
+        // Smart Silence-Trimmed Outro: smoothly fades & transitions early when a song
+        // enters dead trailing outro silence past its final sung lyric line!
+        if (smartSilenceTrim &&
+            !hasActiveLoop &&
+            repeatMode != RepeatModeKind.one &&
+            isReady &&
+            _smartTrimTriggeredSongId != deck.id) {
+          final outroSec = AutoDj.computeSmartOutroStartSec(deck, durationSec);
+          if (outroSec != null && currentSec >= outroSec) {
+            const fadeSpan = 2.4;
+            final rem = (outroSec + fadeSpan - currentSec).clamp(0.0, fadeSpan);
+            final hasNext =
+                _queue.nextId(repeatAll: repeatMode == RepeatModeKind.all) != null ||
+                    (autoDj && repo.songs.length > 1);
+            if (hasNext) {
+              if (rem > 0.08) {
+                _smartFadeActive = true;
+                final baseVol = muted ? 0.0 : volume;
+                unawaited(_audio.setVolume((baseVol * (rem / fadeSpan)).clamp(0.02, 1.0)));
+              } else {
+                _smartTrimTriggeredSongId = deck.id;
+                _smartFadeActive = false;
+                unawaited(_handleTrackEnded());
+              }
+            }
+          } else if (_smartFadeActive) {
+            _smartFadeActive = false;
+            unawaited(_audio.setVolume(muted ? 0.0 : volume));
+          }
+        }
         _maybePersistPlaybackPosition();
         _syncClockNotifiers();
       }
@@ -507,6 +544,8 @@ class PlayerController extends ChangeNotifier {
       await prefs.setString(_prefQueueJson, jsonEncode(_queue.toJson()));
       await prefs.setBool(_prefShuffle, shuffle);
       await prefs.setString(_prefRepeatMode, repeatMode.name);
+      await prefs.setBool(_prefAutoDj, autoDj);
+      await prefs.setBool(_prefSmartTrim, smartSilenceTrim);
     } catch (_) {}
   }
 
@@ -701,6 +740,8 @@ class PlayerController extends ChangeNotifier {
       final validIds = repo.songs.map((s) => s.id).toSet();
 
       shuffle = prefs.getBool(_prefShuffle) ?? false;
+      autoDj = prefs.getBool(_prefAutoDj) ?? false;
+      smartSilenceTrim = prefs.getBool(_prefSmartTrim) ?? false;
       final savedRepeat = prefs.getString(_prefRepeatMode);
       repeatMode = switch (savedRepeat) {
         'all' => RepeatModeKind.all,
@@ -804,6 +845,8 @@ class PlayerController extends ChangeNotifier {
 
     _userTookControl();
     _playEpoch++;
+    _smartTrimTriggeredSongId = null;
+    _smartFadeActive = false;
     if (_playingSongId != song.id) {
       loopA = null;
       loopB = null;
@@ -1164,6 +1207,63 @@ class PlayerController extends ChangeNotifier {
     }());
   }
 
+  Future<void> pauseIfPlaying() async {
+    if (isPlaying) {
+      await _pause();
+    }
+  }
+
+  /// Applies a 1-tap Handoff from the paired LyricStage PC: adopts the PC's queue,
+  /// shuffle/repeat modes, and starts playing at the exact transferred second!
+  Future<void> applyHandoffFromPc({
+    required String songId,
+    required double startSec,
+    List<String> queueIds = const [],
+    bool? nextShuffle,
+    String? nextRepeatMode,
+  }) async {
+    if (nextShuffle != null) shuffle = nextShuffle;
+    if (nextRepeatMode != null) {
+      repeatMode = switch (nextRepeatMode) {
+        'all' => RepeatModeKind.all,
+        'one' => RepeatModeKind.one,
+        _ => RepeatModeKind.off,
+      };
+    }
+    final known = repo.songs.map((s) => s.id).toSet();
+    final validQueue = queueIds.where(known.contains).toList();
+    if (validQueue.isNotEmpty) {
+      _queue.replace(
+        validQueue,
+        startId: known.contains(songId) ? songId : validQueue.first,
+        shuffle: false,
+      );
+      unawaited(persistQueueState());
+    }
+    if (known.contains(songId)) {
+      await playSong(songId, startSec: startSec, forceRestart: true);
+    }
+  }
+
+  void toggleAutoDj() {
+    autoDj = !autoDj;
+    statusNotice = autoDj
+        ? 'Auto-DJ Radio ON — matching songs will queue automatically.'
+        : 'Auto-DJ Radio OFF.';
+    unawaited(persistQueueState());
+    notifyListeners();
+  }
+
+  void toggleSmartSilenceTrim() {
+    smartSilenceTrim = !smartSilenceTrim;
+    if (!smartSilenceTrim && _smartFadeActive) {
+      _smartFadeActive = false;
+      unawaited(_audio.setVolume(muted ? 0.0 : volume));
+    }
+    unawaited(persistQueueState());
+    notifyListeners();
+  }
+
   void toggleShuffle() {
     shuffle = !shuffle;
     if (_queue.isEmpty && playingSong != null) {
@@ -1247,6 +1347,27 @@ class PlayerController extends ChangeNotifier {
     final hasNext = _queue.nextId(repeatAll: repeatMode == RepeatModeKind.all) != null;
     if (hasNext) {
       await _guardedAdvance(_advanceNext);
+    } else if (autoDj && repo.songs.length > 1) {
+      final recent = _queue.ids.length > 10
+          ? _queue.ids.sublist(_queue.ids.length - 10)
+          : _queue.ids;
+      final picks = AutoDj.pickNextTracks(
+        currentSong: playingSong,
+        library: repo.songs,
+        recentIds: recent,
+        count: 5,
+      );
+      if (picks.isNotEmpty) {
+        for (final id in picks) {
+          _queue.enqueue(id);
+        }
+        unawaited(persistQueueState());
+        statusNotice = 'Auto-DJ queued ${picks.length} matching mood tracks!';
+        await _guardedAdvance(_advanceNext);
+      } else {
+        isPlaying = false;
+        notifyListeners();
+      }
     } else {
       isPlaying = false;
       notifyListeners();

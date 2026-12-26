@@ -1669,6 +1669,119 @@ class SyncManager extends ChangeNotifier {
     }
   }
 
+  /// Fetches the paired PC's live playback state for Remote Control & 1-Tap Handoff.
+  Future<({String deviceName, bool hasFfmpeg, Map<String, dynamic>? state})?>
+      fetchPcRemoteState({Duration timeout = const Duration(seconds: 3)}) async {
+    if (!isPcPaired) return null;
+    final res = await http.get(
+      Uri.parse('$pcLanUrl/api/sync/remote/state'),
+      headers: {
+        'X-LyricStage-Token': _pcSyncToken,
+        'Accept': 'application/json',
+      },
+    ).timeout(timeout);
+    if (res.statusCode != 200) {
+      throw Exception('PC remote state returned HTTP ${res.statusCode}');
+    }
+    final j = jsonDecode(res.body) as Map<String, dynamic>;
+    final rawState = j['state'];
+    return (
+      deviceName: (j['deviceName'] ?? 'LyricStage PC').toString(),
+      hasFfmpeg: j['hasFfmpeg'] == true,
+      state: rawState is Map ? Map<String, dynamic>.from(rawState) : null,
+    );
+  }
+
+  /// Sends a live remote control or 1-tap handoff command to the paired LyricStage PC.
+  Future<void> sendPcRemoteCommand(
+    String command, {
+    Map<String, dynamic> payload = const {},
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    if (!isPcPaired) throw Exception('Pair with your PC first.');
+    final res = await http
+        .post(
+          Uri.parse('$pcLanUrl/api/sync/remote/command'),
+          headers: {
+            'Content-Type': 'application/json',
+            'X-LyricStage-Token': _pcSyncToken,
+          },
+          body: jsonEncode({'command': command, ...payload}),
+        )
+        .timeout(timeout);
+    if (res.statusCode != 200) {
+      throw Exception('PC command failed (HTTP ${res.statusCode})');
+    }
+  }
+
+  /// Requests a GPU/FFmpeg karaoke MP4 clip render from the paired LyricStage PC over LAN
+  /// and saves it atomically (`destPath.part` -> `destPath`). Pass a [client] so the caller
+  /// can abort immediately when Stop / Cancel is tapped!
+  Future<File> exportVideoClipFromPc({
+    required String songId,
+    required String destPath,
+    String aspect = '9:16',
+    String track = 'original',
+    String secondary = 'none',
+    double trimStartSec = 0,
+    double? trimEndSec,
+    http.Client? client,
+  }) async {
+    if (!isPcPaired) throw Exception('Pair with your PC first.');
+    final httpClient = client ?? http.Client();
+    final ownsClient = client == null;
+    final partFile = File('$destPath.part');
+    final finalFile = File(destPath);
+    try {
+      await finalFile.parent.create(recursive: true);
+      if (await partFile.exists()) await partFile.delete();
+      final req = http.Request(
+        'POST',
+        Uri.parse('$pcLanUrl/api/sync/songs/${Uri.encodeComponent(songId)}/export-video'),
+      )
+        ..headers['Content-Type'] = 'application/json'
+        ..headers['X-LyricStage-Token'] = _pcSyncToken
+        ..body = jsonEncode({
+          'aspect': aspect,
+          'track': track,
+          'secondary': secondary,
+          'trimStartSec': trimStartSec,
+          if (trimEndSec != null) 'trimEndSec': trimEndSec,
+        });
+      final streamed = await httpClient.send(req).timeout(const Duration(minutes: 4));
+      if (streamed.statusCode != 200) {
+        final errBody = await streamed.stream.bytesToString().catchError((_) => '');
+        String msg = 'PC video render failed (HTTP ${streamed.statusCode})';
+        try {
+          final j = jsonDecode(errBody);
+          if (j is Map && j['error'] != null) msg = j['error'].toString();
+        } catch (_) {}
+        throw Exception(msg);
+      }
+      final sink = partFile.openWrite();
+      try {
+        await streamed.stream.pipe(sink);
+      } finally {
+        await sink.close();
+      }
+      if (!await partFile.exists() || await partFile.length() < 4096) {
+        throw Exception('PC returned an empty video file.');
+      }
+      if (await finalFile.exists()) await finalFile.delete();
+      await partFile.rename(finalFile.path);
+      return finalFile;
+    } catch (e) {
+      if (await partFile.exists()) {
+        try {
+          await partFile.delete();
+        } catch (_) {}
+      }
+      rethrow;
+    } finally {
+      if (ownsClient) httpClient.close();
+    }
+  }
+
   /// Exports all currently cached tracks on the phone into public `Music/LyricStage/`.
   Future<int> exportAllCachedToMusicFolder() async {
     var count = 0;

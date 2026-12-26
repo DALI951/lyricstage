@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowDown, ArrowUp, ListMusic, Play, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ListMusic, Play, Radio, Repeat, Repeat1, Shuffle, Trash2, X } from 'lucide-react';
 import { formatTime } from '../lib/karaoke.js';
 
 export default function QueuePanel({
@@ -9,6 +9,7 @@ export default function QueuePanel({
   upcomingItems = [],
   shuffle,
   repeatMode, // 'off' | 'all' | 'one'
+  autoDj = false,
   onClose,
   onJumpQueue,
   onMoveQueue,
@@ -16,6 +17,7 @@ export default function QueuePanel({
   onClearQueue,
   onToggleShuffle,
   onCycleRepeat,
+  onToggleAutoDj = null,
   onFillQueueFromLibrary,
 }) {
   if (!open) return null;
@@ -60,6 +62,16 @@ export default function QueuePanel({
               {repeatMode === 'one' ? <Repeat1 size={12} /> : <Repeat size={12} />}
               {repeatMode === 'one' ? 'Repeat 1' : repeatMode === 'all' ? 'Repeat All' : 'Repeat Off'}
             </button>
+            {onToggleAutoDj && (
+              <button
+                type="button"
+                className={`chip-mini ${autoDj ? 'active' : ''}`}
+                onClick={onToggleAutoDj}
+                title="Automatically queues matching mood & BPM songs when the queue ends"
+              >
+                <Radio size={12} /> Auto-DJ {autoDj ? 'On' : 'Off'}
+              </button>
+            )}
             {items.length > 0 && (
               <button type="button" className="chip-mini" onClick={onClearQueue} style={{ marginLeft: 'auto' }}>
                 Clear

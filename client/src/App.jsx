@@ -27,6 +27,7 @@ import {
 import { api } from './lib/api.js';
 import { analyzeAudioUrlCadence, buildSongCadenceMap } from './lib/audio-cadence.js';
 import { AudioReactiveEngine, EQ_PRESETS } from './lib/audio-engine.js';
+import { computeSmartOutroStartSec, pickAutoDjTracks } from './lib/auto-dj.js';
 import { buildEffectiveMood, extractCoverColors } from './lib/color-extract.js';
 import { findActiveCueIndex, isTrackCached, resolveTrackText } from './lib/karaoke.js';
 import {
@@ -207,6 +208,16 @@ export default function App() {
   });
   const repeatModeRef = useRef(repeatMode);
   repeatModeRef.current = repeatMode;
+  const [autoDj, setAutoDj] = useState(() => {
+    try {
+      const m = JSON.parse(localStorage.getItem('lyricstage_playback_modes_v1') || '{}');
+      return Boolean(m.autoDj);
+    } catch {
+      return false;
+    }
+  });
+  const autoDjRef = useRef(autoDj);
+  autoDjRef.current = autoDj;
 
   const commitQueue = useCallback((updater) => {
     setPlaybackQueue((prev) => {
@@ -225,12 +236,12 @@ export default function App() {
     try {
       localStorage.setItem(
         'lyricstage_playback_modes_v1',
-        JSON.stringify({ shuffle, repeatMode })
+        JSON.stringify({ shuffle, repeatMode, autoDj })
       );
     } catch {
       // ignore
     }
-  }, [shuffle, repeatMode]);
+  }, [shuffle, repeatMode, autoDj]);
 
   const stableLibraryIds = useCallback((list = songsRef.current) => {
     return [...(list || [])]
@@ -264,6 +275,10 @@ export default function App() {
   );
   const [loudnessNorm, setLoudnessNorm] = useState(() => Boolean(savedDsp.loudnessNorm));
   const [crossfadeSec, setCrossfadeSec] = useState(() => Number(savedDsp.crossfadeSec) || 0);
+  const [smartSilenceTrim, setSmartSilenceTrim] = useState(() => Boolean(savedDsp.smartSilenceTrim));
+  const smartSilenceTrimRef = useRef(smartSilenceTrim);
+  smartSilenceTrimRef.current = smartSilenceTrim;
+  const smartTrimTriggeredRef = useRef('');
   const [pitchSemitones, setPitchSemitones] = useState(0);
   const [loopA, setLoopA] = useState(null);
   const [loopB, setLoopB] = useState(null);
@@ -272,12 +287,12 @@ export default function App() {
     try {
       localStorage.setItem(
         'lyricstage_dsp_v1',
-        JSON.stringify({ eqGains, eqPreset, reverbMix, stereoWidth, loudnessNorm, crossfadeSec })
+        JSON.stringify({ eqGains, eqPreset, reverbMix, stereoWidth, loudnessNorm, crossfadeSec, smartSilenceTrim })
       );
     } catch {
       // ignore storage quota errors
     }
-  }, [eqGains, eqPreset, reverbMix, stereoWidth, loudnessNorm, crossfadeSec]);
+  }, [eqGains, eqPreset, reverbMix, stereoWidth, loudnessNorm, crossfadeSec, smartSilenceTrim]);
 
   // Optional AI Stems (Demucs) & Video Export Progress
   const [stemsStatus, setStemsStatus] = useState(null);
@@ -760,11 +775,29 @@ export default function App() {
     es.addEventListener('command', (ev) => {
       try {
         const data = JSON.parse(ev.data || '{}');
-        if (data.command === 'togglePlay') remoteCmdRef.current.togglePlay?.();
-        else if (data.command === 'next') remoteCmdRef.current.next?.(true);
-        else if (data.command === 'prev') remoteCmdRef.current.prev?.();
-        else if (data.command === 'seek' && Number.isFinite(Number(data.sec))) {
+        const c = data.command;
+        if (c === 'togglePlay') remoteCmdRef.current.togglePlay?.();
+        else if (c === 'play') remoteCmdRef.current.play?.();
+        else if (c === 'pause') remoteCmdRef.current.pause?.();
+        else if (c === 'next') remoteCmdRef.current.next?.(true);
+        else if (c === 'prev') remoteCmdRef.current.prev?.();
+        else if (c === 'seek' && Number.isFinite(Number(data.sec))) {
           remoteCmdRef.current.seek?.(Number(data.sec));
+        } else if (c === 'setVolume' && Number.isFinite(Number(data.volume))) {
+          remoteCmdRef.current.setVolume?.(Number(data.volume));
+        } else if (c === 'toggleMute') remoteCmdRef.current.toggleMute?.();
+        else if (c === 'setVocalRemoval' && Number.isFinite(Number(data.value))) {
+          remoteCmdRef.current.setVocalRemoval?.(Number(data.value));
+        } else if (c === 'setStemMode' && typeof data.mode === 'string') {
+          remoteCmdRef.current.setStemMode?.(data.mode);
+        } else if (c === 'setTrack') {
+          remoteCmdRef.current.setTrack?.(data.primary, data.secondary);
+        } else if (c === 'adjustOffset' && Number.isFinite(Number(data.delta))) {
+          remoteCmdRef.current.adjustOffset?.(Number(data.delta));
+        } else if (c === 'playSong' && typeof data.songId === 'string') {
+          remoteCmdRef.current.playSong?.(data.songId, Number(data.startSec) || 0);
+        } else if (c === 'handoffLoad') {
+          remoteCmdRef.current.handoffLoad?.(data);
         }
       } catch {
         // ignore
@@ -1213,9 +1246,31 @@ export default function App() {
           }
           tSec = loopA;
         }
-        // Smooth track-end fade-out & fade-in when Crossfade is enabled
-        if (isPlaying && crossfadeSec > 0 && loopB === null) {
-          const dur = audioRef.current.duration || durationSec || 0;
+        // Smooth track-end fade-out & fade-in (plus Smart Outro Silence Trim!)
+        const dur = audioRef.current.duration || durationSec || 0;
+        const smartOutroSec =
+          isPlaying &&
+          smartSilenceTrimRef.current &&
+          loopB === null &&
+          repeatModeRef.current !== 'one'
+            ? computeSmartOutroStartSec(deckSong, dur)
+            : null;
+        if (smartOutroSec !== null && tSec >= smartOutroSec) {
+          const fadeSpan = Math.max(2.0, crossfadeSec || 2.4);
+          const remSmart = Math.max(0, smartOutroSec + fadeSpan - tSec);
+          if (remSmart > 0.08) {
+            reactiveRef.current.setFadeGain(Math.max(0.05, remSmart / fadeSpan));
+          } else if (smartTrimTriggeredRef.current !== deckSong?.id) {
+            smartTrimTriggeredRef.current = deckSong?.id || '';
+            const hasUpcoming = Boolean(
+              getNextQueueId(playbackQueueRef.current, { repeatAll: repeatModeRef.current === 'all' }) ||
+                autoDjRef.current
+            );
+            if (hasUpcoming) {
+              trackEndedRef.current?.();
+            }
+          }
+        } else if (isPlaying && crossfadeSec > 0 && loopB === null) {
           if (dur > crossfadeSec * 2 + 2) {
             const rem = dur - tSec;
             if (rem <= crossfadeSec && rem >= 0) {
@@ -1647,7 +1702,7 @@ export default function App() {
     [showToast]
   );
 
-  // Broadcast live playback state for Party / TV Cast Mode (SSE /api/remote/state)
+  // Broadcast live playback state for Party / TV Cast Mode & Phone Remote Control / 1-Tap Handoff
   const pushLiveRemoteState = useCallback(
     (overrideSec = null) => {
       const tSec =
@@ -1656,6 +1711,10 @@ export default function App() {
           : hasPlayingHtmlAudio && audioRef.current
             ? audioRef.current.currentTime || 0
             : currentSec;
+      const nowMs = Math.max(0, tSec * 1000 - (deckSong?.syncOffsetMs || 0));
+      const { activeIdx, nextIdx } = findActiveCueIndex(deckSong?.cues || [], nowMs);
+      const curCue = activeIdx >= 0 ? deckSong?.cues?.[activeIdx] : null;
+      const nxtCue = nextIdx >= 0 ? deckSong?.cues?.[nextIdx] : null;
       api
         .pushRemoteState({
           songId: deckSong?.id || '',
@@ -1665,52 +1724,133 @@ export default function App() {
           isPlaying,
           currentSec: tSec,
           durationSec: durationSec || deckSong?.durationSec || 0,
+          volume,
+          muted,
+          vocalRemoval,
+          stemMode,
+          hasStems: Boolean(deckSong?.stems?.instrumentalUrl),
           playbackRate,
           syncOffsetMs: deckSong?.syncOffsetMs || 0,
           primaryTrack,
           secondaryTrack,
+          shuffle,
+          repeatMode,
+          autoDj,
+          queueIds: playbackQueueRef.current.ids,
+          queueIndex: playbackQueueRef.current.index,
+          activeCueText: curCue ? resolveTrackText(deckSong, curCue, primaryTrack) : '',
+          nextCueText: nxtCue ? resolveTrackText(deckSong, nxtCue, primaryTrack) : '',
+          deviceName: settingsRef.current?.syncDeviceName || 'LyricStage PC',
           mood: effectiveMood,
         })
         .catch(() => {});
     },
     [
-      deckSong?.id,
-      deckSong?.title,
-      deckSong?.artist,
-      deckSong?.coverUrl,
-      deckSong?.durationSec,
-      deckSong?.syncOffsetMs,
+      deckSong,
       hasPlayingHtmlAudio,
       isPlaying,
       currentSec,
       durationSec,
+      volume,
+      muted,
+      vocalRemoval,
+      stemMode,
       playbackRate,
       primaryTrack,
       secondaryTrack,
+      shuffle,
+      repeatMode,
+      autoDj,
       effectiveMood,
     ]
   );
 
-  // Push immediately on song/play/track/mood changes
+  // Push immediately on song/play/track/mood/control changes
   useEffect(() => {
     pushLiveRemoteState();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deckSong?.id, isPlaying, primaryTrack, secondaryTrack, playbackRate, deckSong?.syncOffsetMs, effectiveMood?.id]);
+  }, [deckSong?.id, isPlaying, primaryTrack, secondaryTrack, playbackRate, volume, muted, vocalRemoval, stemMode, shuffle, repeatMode, autoDj, deckSong?.syncOffsetMs, effectiveMood?.id]);
 
-  // Lightweight 1.5s sync heartbeat while playing so Party / TV browsers stay locked in
+  // Reset smart silence-trim guard whenever active deck song changes
+  useEffect(() => {
+    smartTrimTriggeredRef.current = '';
+  }, [deckSong?.id]);
+
+  // Lightweight 1.2s sync heartbeat while playing so Party / TV browsers & Phone Remote stay locked in
   useEffect(() => {
     if (!isPlaying || !deckSong?.id) return undefined;
-    const id = setInterval(() => pushLiveRemoteState(), 1500);
+    const id = setInterval(() => pushLiveRemoteState(), 1200);
     return () => clearInterval(id);
   }, [isPlaying, deckSong?.id, pushLiveRemoteState]);
 
   remoteCmdRef.current = {
     togglePlay,
+    play: () => {
+      if (!isPlayingRef.current) togglePlay();
+    },
+    pause: () => {
+      if (isPlayingRef.current) togglePlay();
+    },
     next: handleNextSong,
     prev: handlePrevSong,
     seek: (sec) => {
       seekToSec(sec);
       pushLiveRemoteState(sec);
+    },
+    setVolume: (v) => {
+      const clamped = Math.max(0, Math.min(1, v));
+      setVolume(clamped);
+      if (clamped > 0 && muted) setMuted(false);
+    },
+    toggleMute: () => setMuted((m) => !m),
+    setVocalRemoval: (val) => {
+      const clamped = Math.max(0, Math.min(1, val));
+      setVocalRemoval(clamped);
+      showToast(clamped > 0.1 ? `Vocal Remover: ${Math.round(clamped * 100)}% (from phone)` : 'Vocal Remover: OFF', 'info', 1600);
+    },
+    setStemMode: (mode) => handleStemModeChange(mode),
+    setTrack: (primary, secondary) => {
+      if (typeof primary === 'string' && primary) setPrimaryTrack(primary);
+      if (typeof secondary === 'string' && secondary) setSecondaryTrack(secondary);
+    },
+    adjustOffset: (delta) => {
+      const target = playingSongRef.current || activeSong;
+      if (!target) return;
+      const next = Math.max(-15000, Math.min(15000, (target.syncOffsetMs || 0) + delta));
+      applyUpdatedSong({ ...target, syncOffsetMs: next });
+      api.updateSong(target.id, { syncOffsetMs: next }).catch(() => {});
+    },
+    playSong: (songId, startSec = 0) => {
+      playSongById(songId, { startSec });
+    },
+    handoffLoad: async (payload) => {
+      const songId = String(payload?.songId || '').trim();
+      const startSec = Math.max(0, Number(payload?.startSec) || 0);
+      const qIds = Array.isArray(payload?.queueIds) ? payload.queueIds.filter((x) => typeof x === 'string' && x) : [];
+      if (typeof payload?.shuffle === 'boolean') {
+        shuffleRef.current = payload.shuffle;
+        setShuffle(payload.shuffle);
+      }
+      if (payload?.repeatMode === 'off' || payload?.repeatMode === 'all' || payload?.repeatMode === 'one') {
+        repeatModeRef.current = payload.repeatMode;
+        setRepeatMode(payload.repeatMode);
+      }
+      if (qIds.length > 0) {
+        const valid = new Set(songsRef.current.map((s) => s.id));
+        const filtered = qIds.filter((id) => valid.has(id));
+        if (filtered.length > 0) {
+          commitQueue(
+            replaceQueue(createEmptyQueue(), filtered, {
+              startId: songId && valid.has(songId) ? songId : filtered[0],
+              shuffle: false,
+            })
+          );
+        }
+      }
+      if (songId) {
+        await playSongById(songId, { startSec });
+        showToast('Handoff received from phone — playing!', 'good', 2600);
+      }
     },
   };
 
@@ -1783,10 +1923,26 @@ export default function App() {
     });
     if (nextId) {
       handleNextSong(true);
+    } else if (autoDjRef.current && songsRef.current.length > 1) {
+      const cur = playingSongRef.current || activeSong;
+      const recent = playbackQueueRef.current.ids.slice(-10);
+      const picks = pickAutoDjTracks({
+        currentSong: cur,
+        library: songsRef.current,
+        recentIds: recent,
+        count: 5,
+      });
+      if (picks.length > 0) {
+        commitQueue((prev) => enqueueSongs(prev, picks));
+        showToast(`Auto-DJ queued ${picks.length} matching mood tracks!`, 'good', 2600);
+        playSongById(picks[0]);
+      } else {
+        setIsPlaying(false);
+      }
     } else {
       setIsPlaying(false);
     }
-  }, [seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, handleNextSong, showToast]);
+  }, [seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, handleNextSong, showToast, activeSong, commitQueue, playSongById]);
 
   // Keep Windows media flyout progress bar in sync (throttled safely)
   useEffect(() => {
@@ -2029,6 +2185,33 @@ export default function App() {
       }
     },
     [activeSong, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
+  );
+
+  const handleAutoAlign = useCallback(
+    async (targetSong = deckSong) => {
+      if (!targetSong || busyAction) return;
+      setBusyAction('auto-align');
+      showToast(`Auto-aligning lyric offset & color sweep pace for “${targetSong.title}”…`, 'info', 0);
+      try {
+        const res = await api.autoAlignSong(targetSong.id);
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          await refreshLibrary();
+          const off = res.offsetAppliedMs || 0;
+          const offNote = off !== 0 ? `shifted ${off > 0 ? '+' : ''}${off}ms` : 'offset locked';
+          showToast(
+            `Auto-aligned ${res.refinedCount || res.song.cues?.length || 0} lines (${offNote})!`,
+            'good',
+            4000
+          );
+        }
+      } catch (err) {
+        showToast(err?.message || 'Auto-align failed.', 'error', 4800);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [deckSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
   );
 
   const fetchLocalLyrics = useCallback(
@@ -3490,6 +3673,7 @@ export default function App() {
         onResetOffset={resetOffset}
         onStartTapSync={startTapSync}
         onRunAiSync={(opts) => runAiSync(deckSong, opts)}
+        onAutoAlign={() => handleAutoAlign(deckSong)}
         onRefetchYtCaptions={() => runAiSync(deckSong, { forceAi: false })}
         onAttachAudio={() => {
           if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
@@ -3620,6 +3804,7 @@ export default function App() {
         stereoWidth={stereoWidth}
         loudnessNorm={loudnessNorm}
         crossfadeSec={crossfadeSec}
+        smartSilenceTrim={smartSilenceTrim}
         pitchSemitones={pitchSemitones}
         loopA={loopA}
         loopB={loopB}
@@ -3649,6 +3834,7 @@ export default function App() {
         onStereoWidthChange={setStereoWidth}
         onLoudnessNormChange={setLoudnessNorm}
         onCrossfadeChange={setCrossfadeSec}
+        onSmartSilenceTrimChange={setSmartSilenceTrim}
         onPitchChange={setPitchSemitones}
         onSetLoopA={(sec) => {
           setLoopA(sec);
@@ -3671,6 +3857,7 @@ export default function App() {
           setStereoWidth(1.0);
           setLoudnessNorm(false);
           setCrossfadeSec(0);
+          setSmartSilenceTrim(false);
           setPitchSemitones(0);
           setLoopA(null);
           setLoopB(null);
@@ -3685,6 +3872,7 @@ export default function App() {
         upcomingItems={upcomingQueueItems}
         shuffle={shuffle}
         repeatMode={repeatMode}
+        autoDj={autoDj}
         onClose={() => setQueueOpen(false)}
         onJumpQueue={(qIdx) => {
           const { state: nextQ, songId } = jumpQueueToIndex(playbackQueueRef.current, qIdx);
@@ -3698,6 +3886,17 @@ export default function App() {
         onClearQueue={() => commitQueue((prev) => clearUpcomingQueue(prev))}
         onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={cycleRepeat}
+        onToggleAutoDj={() => {
+          setAutoDj((v) => {
+            const next = !v;
+            showToast(
+              next ? 'Auto-DJ Radio ON — matching songs will queue automatically!' : 'Auto-DJ Radio OFF',
+              'info',
+              2200
+            );
+            return next;
+          });
+        }}
         onFillQueueFromLibrary={() => {
           const seed = activeContextIds;
           commitQueue((prev) =>

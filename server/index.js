@@ -3860,6 +3860,86 @@ app.delete('/api/sync/devices/:deviceId', requireLocalOnly, (req, res) => {
   res.json({ ok, pairedDevices: listPairedDevices() });
 });
 
+// Authenticated Paired-Phone Remote Control, 1-Tap Handoff & LAN Turbo Video Clip Render
+app.get('/api/sync/remote/state', requireSyncAuth, (_req, res) => {
+  const st = readSettings();
+  res.json({
+    ok: true,
+    deviceName: st.syncDeviceName || os.hostname() || 'LyricStage PC',
+    hasFfmpeg: Boolean(findFfmpegBinary()),
+    state: _latestRemoteState,
+  });
+});
+
+app.post('/api/sync/remote/command', requireSyncAuth, (req, res) => {
+  const cmd = req.body || {};
+  if (!cmd.command) return res.status(400).json({ error: 'Missing command.' });
+  broadcastSse('command', { ...cmd, fromPhone: true, ts: Date.now() });
+  res.json({ ok: true });
+});
+
+app.post('/api/sync/songs/:id/export-video', requireSyncAuth, async (req, res) => {
+  const song = getSong(req.params.id);
+  if (!song) return res.status(404).json({ error: 'Song not found on PC.' });
+
+  const aspect = String(req.body?.aspect || '9:16');
+  const track = String(req.body?.track || 'original');
+  const secondary = String(req.body?.secondary || 'none');
+  const audioSource = String(req.body?.audioSource || 'original');
+  const trimStartSec = Number(req.body?.trimStartSec) || 0;
+  const trimEndSec = req.body?.trimEndSec != null ? Number(req.body.trimEndSec) : null;
+
+  let audioPath = null;
+  if (audioSource === 'instrumental' && song.stems?.instrumentalFile) {
+    audioPath = getMediaFilePath(song.id, song.stems.instrumentalFile);
+  }
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    audioPath = song.audioFile ? getMediaFilePath(song.id, song.audioFile) : null;
+  }
+  if (!audioPath || !fs.existsSync(audioPath)) {
+    return res.status(400).json({ error: 'PC does not have the audio file for this song yet.' });
+  }
+  let coverPath = song.coverFile ? getMediaFilePath(song.id, song.coverFile) : null;
+  if (coverPath && !fs.existsSync(coverPath)) coverPath = null;
+
+  const ac = new AbortController();
+  res.on('close', () => {
+    if (!res.writableEnded) ac.abort();
+  });
+
+  try {
+    const rendered = await renderSongLyricVideo({
+      song,
+      audioPath,
+      coverPath,
+      aspect,
+      track,
+      secondary,
+      trimStartSec,
+      trimEndSec,
+      signal: ac.signal,
+      onProgress: (evt) => broadcastSse('video_export_progress', { songId: song.id, fromPhone: true, ...evt }),
+    });
+    const aspectTag = rendered.spec.id.replace(':', 'x');
+    const fileName = safeDownloadFilename(`${song.title || 'karaoke'}-${aspectTag}`, 'mp4');
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+    const stream = fs.createReadStream(rendered.outputPath);
+    stream.on('close', () => rendered.cleanup());
+    stream.on('error', () => {
+      rendered.cleanup();
+      if (!res.headersSent) res.status(500).end();
+    });
+    res.on('close', () => rendered.cleanup());
+    stream.pipe(res);
+  } catch (err) {
+    if (err?.code === 'ABORTED') return;
+    res.status(err?.code === 'FFMPEG_NOT_FOUND' ? 400 : 500).json({
+      error: err?.message || 'Could not render lyric video on PC.',
+    });
+  }
+});
+
 app.get('/api/sync/config', requireSyncAuth, (_req, res) => {
   res.json({ ok: true, version: APP_VERSION, config: buildDeviceSyncConfig() });
 });
