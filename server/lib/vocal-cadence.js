@@ -437,16 +437,16 @@ export async function refineCuesWithAudioCadence(
     }
 
     const activeLen = Math.max(4, activeEnd - activeStart + 1);
-    const warpStrength = Math.max(0.18, Math.min(0.88, (contrast - 0.12) / 0.48));
+    const warpStrength = Math.max(0.18, Math.min(0.92, (contrast - 0.12) / 0.45));
     const cum = new Float32Array(activeLen);
     let acc = 0;
     for (let j = 0; j < activeLen; j++) {
       const fi = activeStart + j;
       const nv = Math.max(0, Math.min(1, (vSmooth[fi] - vLo) / (vHi - vLo)));
       const nf = Math.max(0, Math.min(1, flSmooth[fi] / flHi));
-      const activity = 0.68 * nv + 0.32 * nf;
-      const centered = (activity - 0.42) * 1.22;
-      const rate = Math.max(0.48, Math.min(1.62, 1 + centered * warpStrength));
+      const activity = 0.72 * nv + 0.28 * nf;
+      const centered = (activity - 0.42) * 1.45;
+      const rate = Math.max(0.36, Math.min(1.60, 1 + centered * warpStrength));
       acc += rate;
       cum[j] = acc;
     }

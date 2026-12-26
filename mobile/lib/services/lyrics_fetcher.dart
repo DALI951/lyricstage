@@ -873,7 +873,7 @@ class LyricsFetcher {
           .get(searchUri, headers: headers)
           .timeout(const Duration(seconds: 7));
       if (sr.statusCode != 200) return null;
-      final sj = jsonDecode(sr.body);
+      final sj = jsonDecode(utf8.decode(sr.bodyBytes, allowMalformed: true));
       final songs = (sj is Map && sj['result'] is Map && sj['result']['songs'] is List)
           ? sj['result']['songs'] as List
           : const [];
@@ -945,7 +945,7 @@ class LyricsFetcher {
             .get(lUri, headers: headers)
             .timeout(const Duration(seconds: 7));
         if (lr.statusCode != 200) continue;
-        final lj = jsonDecode(lr.body);
+        final lj = jsonDecode(utf8.decode(lr.bodyBytes, allowMalformed: true));
         final rawLrc = (lj is Map && lj['lrc'] is Map)
             ? (lj['lrc']['lyric'] ?? '').toString().trim()
             : '';
@@ -1006,7 +1006,7 @@ class LyricsFetcher {
           .get(uri, headers: const {'Accept': 'application/json', 'User-Agent': _userAgent})
           .timeout(const Duration(seconds: 6));
       if (res.statusCode != 200) return null;
-      final j = jsonDecode(res.body);
+      final j = jsonDecode(utf8.decode(res.bodyBytes, allowMalformed: true));
       var raw = (j is Map ? (j['lyrics'] ?? '').toString() : '')
           .replaceAll('\r\n', '\n')
           .trim();

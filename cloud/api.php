@@ -16,12 +16,16 @@ declare(strict_types=1);
  * and are served ONLY via authenticated `action=download_media` with HTTP Range (206).
  */
 
-const LS_CLOUD_VERSION = '2.6.8';
+const LS_CLOUD_VERSION = '2.7.0';
 const LS_TIMING_RANK = [
     'ai-word'    => 6,
     'manual'     => 5,
     'yt-karaoke' => 5,
+    'id3-synced' => 5,
+    'lrclib'     => 4,
+    'netease'    => 4,
     'yt-cc'      => 4,
+    'ai-hybrid'  => 4,
     'ai-line'    => 3,
     'yt-asr'     => 3,
     'ai-youtube' => 2,

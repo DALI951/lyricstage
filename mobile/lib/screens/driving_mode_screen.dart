@@ -84,7 +84,7 @@ class _DrivingModeScreenState extends State<DrivingModeScreen> {
   Widget build(BuildContext context) {
     final p = widget.player;
     final song = p.playingSong ?? p.viewedSong;
-    final pal = song?.palette ?? MoodPalette.presets.first;
+    final pal = song?.palette ?? const SongPalette();
     final cues = song?.cues ?? const <LyricCue>[];
     final pace = cues.isNotEmpty ? computeSongPace(cues, bpm: song?.bpm) : null;
 
@@ -233,16 +233,23 @@ class _DrivingModeScreenState extends State<DrivingModeScreen> {
                                 children: [
                                   if (activeCue != null)
                                     KaraokeLine(
-                                      cue: activeCue,
-                                      displayText: primaryText,
+                                      schedule: buildWordSchedule(
+                                        cue: activeCue,
+                                        displayText: primaryText,
+                                        isOriginalTrack: p.primaryTrack == 'original',
+                                        nextCueStartMs: nextCueStartMs,
+                                        songPace: pace,
+                                      ),
                                       nowMs: nowMs,
                                       isActive: true,
                                       isPast: false,
-                                      isOriginal: p.primaryTrack == 'original',
-                                      palette: pal,
                                       fontSize: 32,
-                                      nextCueStartMs: nextCueStartMs,
-                                      songPace: pace,
+                                      inactiveFontSize: 28,
+                                      textAlign: TextAlign.center,
+                                      litColor: pal.lit,
+                                      glowColor: pal.accent,
+                                      upcomingColor: Colors.white.withValues(alpha: 0.45),
+                                      pastColor: Colors.white.withValues(alpha: 0.45),
                                     )
                                   else
                                     Text(

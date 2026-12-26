@@ -37,7 +37,10 @@ class AutoDj {
     };
     final recent = recentIds.toSet();
 
-    final curMoodId = (currentSong?.moodId ?? '').toLowerCase();
+    final curMoodId = (currentSong?.mood?['id'] ?? '').toString().toLowerCase();
+    final curEnergy = currentSong?.mood?['energy'] is num
+        ? (currentSong!.mood!['energy'] as num).toDouble()
+        : null;
     final curBpm = (currentSong?.bpm ?? 0) > 30 ? currentSong!.bpm! : 0;
     final curLang = (currentSong?.sourceLanguage ?? '')
         .toLowerCase()
@@ -54,9 +57,21 @@ class AutoDj {
       final s = candidates[i];
       var score = 0.0;
 
-      // 1) Mood match
-      if (curMoodId.isNotEmpty && s.moodId.toLowerCase() == curMoodId) {
+      // 1) Mood & Energy match
+      final sMoodId = (s.mood?['id'] ?? '').toString().toLowerCase();
+      if (curMoodId.isNotEmpty && sMoodId == curMoodId) {
         score += 38;
+      }
+      final sEnergy = s.mood?['energy'] is num ? (s.mood!['energy'] as num).toDouble() : null;
+      if (curEnergy != null && sEnergy != null) {
+        final eDiff = (curEnergy - sEnergy).abs();
+        if (eDiff <= 0.15) {
+          score += 20;
+        } else if (eDiff <= 0.30) {
+          score += 10;
+        } else {
+          score -= 8;
+        }
       }
 
       // 2) BPM proximity (direct, half-time, double-time)

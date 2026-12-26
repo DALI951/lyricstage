@@ -361,12 +361,6 @@ function normalizeCompare(s) {
     .trim();
 }
 
-/**
- * Strips common filename/YouTube decorations and splits "Artist - Title" when
- * artist is empty or generic.
- */
-export function cleanTrackMetadataForLookup(rawTitle = '', rawArtist = '') {
-  let title = String(rawTitle || '').trim();
 const CHANNEL_NOISE_RE =
   /\b(vevo|topic|official|records?|recordings?|entertainment|music\s*group|music|lyrics?|lyric\s*video|channel|tv|media|studios?|nation|sounds?|audio|hd|4k|prod\.?)\b/i;
 

@@ -514,7 +514,9 @@ KaraokeSchedule buildWordSchedule({
     }
     final msPerSyll =
         songPace?.p75MsPerSyllable ?? songPace?.msPerSyllable ?? 260;
-    final maxNatural = max(1150, (totalSylls * msPerSyll * 1.45 + 350).round());
+    final pauseCount = RegExp(r'[,.;:!?\u060C\u061B\n]').allMatches(text).length;
+    final maxNatural =
+        max(1500, (totalSylls * msPerSyll * 1.55 + pauseCount * 220 + 400).round());
     final effDur = isNonVocalCueText(text)
         ? vocalDur * 0.94
         : min(vocalDur * 0.95, maxNatural.toDouble());

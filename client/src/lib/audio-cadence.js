@@ -222,7 +222,7 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
 
   const activeLen = Math.max(4, activeEnd - activeStart + 1);
   // Vocal-dominant gentle warp: sustained voice guides pacing instead of transient drums racing the sweep!
-  const warpStrength = Math.max(0.18, Math.min(0.88, (contrast - 0.12) / 0.48));
+  const warpStrength = Math.max(0.18, Math.min(0.92, (contrast - 0.12) / 0.45));
 
   const cum = new Float32Array(activeLen);
   let acc = 0;
@@ -230,10 +230,10 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
     const fi = activeStart + i;
     const nv = Math.max(0, Math.min(1, (vSmooth[fi] - vLo) / (vHi - vLo)));
     const nf = Math.max(0, Math.min(1, flSmooth[fi] / flHi));
-    const activity = 0.68 * nv + 0.32 * nf;
-    // Balanced rate [0.48x .. 1.62x]: pauses smoothly on breath gaps without letting drum hits shoot highlight ahead
-    const centered = (activity - 0.42) * 1.22;
-    const rate = Math.max(0.48, Math.min(1.62, 1 + centered * warpStrength));
+    const activity = 0.72 * nv + 0.28 * nf;
+    // Balanced rate [0.36x .. 1.60x]: slows genuinely during quiet breath gaps while capping fast drum spikes at 1.60x
+    const centered = (activity - 0.42) * 1.45;
+    const rate = Math.max(0.36, Math.min(1.60, 1 + centered * warpStrength));
     acc += rate;
     cum[i] = acc;
   }

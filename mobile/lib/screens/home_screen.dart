@@ -19,8 +19,11 @@ import '../widgets/karaoke_line.dart';
 import '../widgets/lyric_auto_scroller.dart';
 import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
+import 'driving_mode_screen.dart';
 import 'edit_song_screen.dart';
+import 'pc_remote_sheet.dart';
 import 'scan_phone_screen.dart';
+import 'share_clip_screen.dart';
 import 'sync_settings_screen.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -625,6 +628,51 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  void _openPcRemoteSheet() {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A0D20),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => PcRemoteSheet(
+        sync: widget.sync,
+        player: widget.player,
+        onToast: (msg) {
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+          }
+        },
+      ),
+    );
+  }
+
+  void _openDrivingMode() {
+    Navigator.of(context)
+        .push(
+          MaterialPageRoute(
+            builder: (_) => DrivingModeScreen(player: widget.player),
+          ),
+        )
+        .then((_) => _syncWakeLock());
+  }
+
+  void _openShareClip(SongRecord song, {int initialIndex = 0}) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ShareClipScreen(
+          song: song,
+          repo: widget.repo,
+          sync: widget.sync,
+          primaryTrack: widget.player.primaryTrack,
+          secondaryTrack: widget.player.secondaryTrack,
+          initialStartIndex: initialIndex,
+        ),
+      ),
+    );
+  }
+
   Future<void> _downloadYtAudio(SongRecord song) async {
     if (_busyYtDownload) return;
     setState(() {
@@ -822,7 +870,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                   Padding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Row(
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
                       children: [
                         FilterChip(
                           avatar: const Icon(Icons.shuffle_rounded, size: 15),
@@ -834,7 +884,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           onSelected: (_) => p.toggleShuffle(),
                           visualDensity: VisualDensity.compact,
                         ),
-                        const SizedBox(width: 8),
                         ActionChip(
                           avatar: Icon(
                             p.repeatMode == RepeatModeKind.one
@@ -847,6 +896,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             style: const TextStyle(fontSize: 11.5),
                           ),
                           onPressed: p.cycleRepeat,
+                          visualDensity: VisualDensity.compact,
+                        ),
+                        FilterChip(
+                          avatar: const Icon(Icons.radio_rounded, size: 15),
+                          label: Text(
+                            p.autoDj ? 'Auto-DJ On' : 'Auto-DJ',
+                            style: const TextStyle(fontSize: 11.5),
+                          ),
+                          selected: p.autoDj,
+                          onSelected: (_) => p.toggleAutoDj(),
                           visualDensity: VisualDensity.compact,
                         ),
                       ],
@@ -958,7 +1017,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (res == null || !res.found || (res.cues.isEmpty && res.rawLyrics.isEmpty)) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('No embedded ID3 lyrics or LRCLIB match found for this track.'),
+            content: Text('No embedded ID3 lyrics or database match (LRCLIB / NetEase / Lyrics.ovh) found.'),
           ),
         );
         return;
@@ -1056,8 +1115,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         Text('${((p.muted ? 0 : p.volume) * 100).round()}%'),
                       ],
                     ),
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      alignment: WrapAlignment.center,
                       children: [
                         FilterChip(
                           label: const Text('Shuffle'),
@@ -1067,6 +1128,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ActionChip(
                           label: Text('Repeat: ${p.repeatMode.name}'),
                           onPressed: p.cycleRepeat,
+                        ),
+                        FilterChip(
+                          avatar: const Icon(Icons.radio_rounded, size: 15),
+                          label: const Text('Auto-DJ Radio'),
+                          selected: p.autoDj,
+                          onSelected: (_) => p.toggleAutoDj(),
+                        ),
+                        FilterChip(
+                          avatar: const Icon(Icons.graphic_eq_rounded, size: 15),
+                          label: const Text('Smart Silence Trim'),
+                          selected: p.smartSilenceTrim,
+                          onSelected: (_) => p.toggleSmartSilenceTrim(),
                         ),
                       ],
                     ),
@@ -1573,6 +1646,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: -0.4),
           ),
           const Spacer(),
+          if (s.isPcPaired)
+            IconButton(
+              tooltip: 'PC Remote Control & 1-Tap Handoff',
+              icon: Icon(Icons.cast_connected_rounded, size: 22, color: pal.lit),
+              onPressed: _openPcRemoteSheet,
+            ),
           IconButton(
             tooltip: 'Listening Stats & Library Health',
             icon: const Icon(Icons.bar_chart_rounded, size: 22),
@@ -2673,7 +2752,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 leading: const Icon(Icons.tune_rounded),
                 title: const Text('Deck & Practice Controls'),
                 subtitle: const Text(
-                  'Speed, Key/Pitch Shift, A–B Loop, Sync Offset & Sleep Timer',
+                  'Speed, Key/Pitch Shift, A–B Loop, Auto-DJ & Silence Trim',
                   style: TextStyle(fontSize: 11.5),
                 ),
                 onTap: () {
@@ -2681,6 +2760,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _showVolumeSheet();
                 },
               ),
+              if (song.cues.isNotEmpty)
+                ListTile(
+                  leading: const Icon(Icons.movie_creation_rounded),
+                  title: const Text('Share Lyric Card / Karaoke Reel'),
+                  subtitle: const Text(
+                    'Export HD PNG quote card or animated MP4 reel with audio',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    final idxInfo = findActiveCueIndex(song.cues, widget.player.deckNowMs);
+                    final startIdx = idxInfo.activeIdx >= 0 ? idxInfo.activeIdx : 0;
+                    _openShareClip(song, initialIndex: startIdx);
+                  },
+                ),
+              ListTile(
+                leading: const Icon(Icons.directions_car_rounded),
+                title: const Text('Driving / Hands-Free Mode'),
+                subtitle: const Text(
+                  'Giant centered 2-line lyrics with blind tap & swipe gestures',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openDrivingMode();
+                },
+              ),
+              if (widget.sync.isPcPaired)
+                ListTile(
+                  leading: const Icon(Icons.cast_connected_rounded),
+                  title: const Text('PC Remote Control & 1-Tap Handoff'),
+                  subtitle: const Text(
+                    'Control PC playback or move this song between phone & PC',
+                    style: TextStyle(fontSize: 11.5),
+                  ),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openPcRemoteSheet();
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.edit_note_rounded),
                 title: const Text('Edit Song, Cover & Lyrics'),
@@ -2701,7 +2820,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               if (song.cues.isEmpty || song.timingSource == 'bpm')
                 ListTile(
                   leading: const Icon(Icons.auto_awesome_rounded),
-                  title: const Text('Fetch Synced Lyrics (Free LRCLIB / ID3)'),
+                  title: const Text('Fetch Synced Lyrics (LRCLIB / NetEase / ID3)'),
                   onTap: () {
                     Navigator.pop(ctx);
                     _fetchLyricsForSong(song);
@@ -3121,6 +3240,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     color: isTranslatedOrDual ? pal.lit : Colors.white70,
                   ),
                   onPressed: _busyTransform ? null : () => _showLanguageSheet(song),
+                  visualDensity: VisualDensity.compact,
+                ),
+                IconButton(
+                  tooltip: 'Driving / Hands-Free Gesture Mode',
+                  icon: const Icon(Icons.directions_car_rounded, size: 20),
+                  onPressed: _openDrivingMode,
                   visualDensity: VisualDensity.compact,
                 ),
                 IconButton(
@@ -3859,6 +3984,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
             const Divider(height: 1, color: Color(0x1FFFFFFF)),
+            ListTile(
+              leading: const Icon(Icons.movie_creation_rounded),
+              title: const Text('Share Lyric Card / Karaoke Reel'),
+              subtitle: const Text(
+                'Create PNG quote card or MP4 video reel from this line',
+                style: TextStyle(fontSize: 11.5),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                final idx = song.cues.indexWhere((c) => c.id == cue.id);
+                _openShareClip(song, initialIndex: idx >= 0 ? idx : 0);
+              },
+            ),
             ListTile(
               leading: const Icon(Icons.copy_rounded),
               title: const Text('Copy Lyric Line'),
