@@ -92,6 +92,8 @@ final RegExp _nonVocalTagRe = RegExp(
 
 bool _isCjkLine(String line) => _cjkRe.hasMatch(line) && !line.contains(' ');
 
+bool hasRtlCharacters(String text) => text.isNotEmpty && _rtlCharRe.hasMatch(text);
+
 bool isNonVocalCueText(String text) {
   final clean = text.trim();
   if (clean.isEmpty) return true;

@@ -558,7 +558,10 @@ class _EditSongScreenState extends State<EditSongScreen> {
     }
 
     return ListenableBuilder(
-      listenable: widget.player,
+      listenable: Listenable.merge([
+        widget.player,
+        widget.player.positionNotifier,
+      ]),
       builder: (context, _) {
         final p = widget.player;
         final isThisDeck = p.playingSong?.id == _song.id;

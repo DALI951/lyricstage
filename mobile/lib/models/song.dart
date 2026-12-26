@@ -531,14 +531,46 @@ String formatDuration(double sec) {
 ({int activeIdx, int nextIdx}) findActiveCueIndex(
     List<LyricCue> cues, int nowMs) {
   if (cues.isEmpty) return (activeIdx: -1, nextIdx: -1);
-  for (var i = 0; i < cues.length; i++) {
-    final c = cues[i];
-    if (nowMs >= c.startMs && nowMs <= c.endMs) {
-      return (activeIdx: i, nextIdx: i + 1 < cues.length ? i + 1 : -1);
-    }
-    if (nowMs < c.startMs) {
-      return (activeIdx: -1, nextIdx: i);
+
+  var lo = 0;
+  var hi = cues.length - 1;
+  var candidate = -1;
+  while (lo <= hi) {
+    final mid = (lo + hi) >> 1;
+    if (cues[mid].startMs <= nowMs) {
+      candidate = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
   }
-  return (activeIdx: -1, nextIdx: -1);
+
+  if (candidate >= 0 && nowMs <= cues[candidate].endMs) {
+    return (
+      activeIdx: candidate,
+      nextIdx: candidate + 1 < cues.length ? candidate + 1 : -1,
+    );
+  }
+
+  // Smooth handoff & micro-breath bridge (matches PC karaoke.js):
+  // - 65ms lookahead right before next line starts so the first word lights up on beat
+  // - Hold previous line across tiny <= 420ms breath gaps so stage doesn't flicker dim
+  final nextIdx = candidate + 1 < cues.length ? candidate + 1 : -1;
+  if (nextIdx >= 0) {
+    final nextStart = cues[nextIdx].startMs;
+    if (nextStart - nowMs <= 65 && nextStart - nowMs >= 0) {
+      return (
+        activeIdx: nextIdx,
+        nextIdx: nextIdx + 1 < cues.length ? nextIdx + 1 : -1,
+      );
+    }
+    if (candidate >= 0) {
+      final gapMs = nextStart - cues[candidate].endMs;
+      if (gapMs > 0 && gapMs <= 420) {
+        return (activeIdx: candidate, nextIdx: nextIdx);
+      }
+    }
+  }
+
+  return (activeIdx: -1, nextIdx: nextIdx);
 }

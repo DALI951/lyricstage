@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/foundation.dart';
@@ -69,6 +70,14 @@ class PlayerController extends ChangeNotifier {
   /// jumping to index 0 and Next ping-pongs between two tracks (fixed here).
   final PlaybackQueue _queue = PlaybackQueue();
   bool _advancing = false;
+  int _playEpoch = 0;
+  int _completedEpoch = -1;
+
+  /// High-frequency (~50fps) playback clock notifiers so ONLY the seek slider
+  /// and active karaoke line rebuild on every frame — preventing full-app
+  /// rebuild stutter during library browsing and lyric scrolling!
+  final ValueNotifier<double> positionNotifier = ValueNotifier<double>(0.0);
+  final ValueNotifier<int> deckNowMsNotifier = ValueNotifier<int>(0);
 
   List<String> get queue => _queue.ids;
   int get queueIndex => _queue.index;
@@ -97,9 +106,12 @@ class PlayerController extends ChangeNotifier {
   DateTime? _sleepEndsAt;
   Timer? _sleepTimer;
 
-  // ---- Last playback position persistence ----
+  // ---- Last playback position & queue persistence ----
   static const String _prefLastSongId = 'ls_last_playing_song_id_v1';
   static const String _prefLastPosSec = 'ls_last_playing_pos_sec_v1';
+  static const String _prefQueueJson = 'ls_playback_queue_v1';
+  static const String _prefShuffle = 'ls_shuffle_v1';
+  static const String _prefRepeatMode = 'ls_repeat_mode_v1';
   DateTime _lastPosSaveAt = DateTime.fromMillisecondsSinceEpoch(0);
   double _lastSavedPosSec = -1;
   String? _lastSavedSongId;
@@ -121,8 +133,28 @@ class PlayerController extends ChangeNotifier {
   PlayerController(this.repo, {this.sync, AudioPlayer? audio, this.session})
       : _audio = audio ?? AudioPlayer(handleInterruptions: false),
         _ownsAudio = audio == null {
+    repo.addListener(_onRepoChanged);
     _bindSession();
     _initAudio();
+  }
+
+  void _onRepoChanged() {
+    if (_queue.isEmpty) return;
+    final validIds = repo.songs.map((s) => s.id).toSet();
+    if (_queue.pruneMissing(validIds)) {
+      unawaited(persistQueueState());
+      notifyListeners();
+    }
+  }
+
+  void _syncClockNotifiers() {
+    if ((positionNotifier.value - currentSec).abs() > 0.0005) {
+      positionNotifier.value = currentSec;
+    }
+    final nextMs = deckNowMs;
+    if (deckNowMsNotifier.value != nextMs) {
+      deckNowMsNotifier.value = nextMs;
+    }
   }
 
   /// Wires the notification / lock-screen buttons to the real queue engine.
@@ -184,6 +216,7 @@ class PlayerController extends ChangeNotifier {
 
   @override
   void notifyListeners() {
+    _syncClockNotifiers();
     if (session != null && _publishedPlaying != isPlaying) {
       _publishSessionState();
     }
@@ -275,6 +308,8 @@ class PlayerController extends ChangeNotifier {
     _audio.playerStateStream.listen((st) {
       if (isPlayingYouTube || _isBpmTimer) return;
       if (st.processingState == ProcessingState.completed) {
+        if (_completedEpoch == _playEpoch) return;
+        _completedEpoch = _playEpoch;
         unawaited(_handleTrackEnded());
         return;
       }
@@ -322,7 +357,7 @@ class PlayerController extends ChangeNotifier {
         final elapsed =
             min(0.4, now.difference(_ytLastPoll).inMicroseconds / 1e6);
         currentSec = _ytLastSec + elapsed * playbackRate;
-        notifyListeners();
+        _syncClockNotifiers();
       } else if (_isBpmTimer) {
         final maxD = max(10.0, durationSec > 0 ? durationSec : (deck.durationSec > 0 ? deck.durationSec : 180.0));
         final next = currentSec + dt * playbackRate;
@@ -331,11 +366,14 @@ class PlayerController extends ChangeNotifier {
         } else if (next >= maxD) {
           currentSec = maxD;
           isPlaying = false;
+          _syncClockNotifiers();
+          notifyListeners();
           unawaited(_handleTrackEnded());
+          return;
         } else {
           currentSec = next;
         }
-        notifyListeners();
+        _syncClockNotifiers();
       } else {
         final rawPos = _audio.position.inMilliseconds / 1000.0;
         _guardStall(rawPos);
@@ -362,7 +400,7 @@ class PlayerController extends ChangeNotifier {
           _triggerLoopSeek();
         }
         _maybePersistPlaybackPosition();
-        notifyListeners();
+        _syncClockNotifiers();
       }
     });
   }
@@ -453,13 +491,40 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  int _ensureQueueIndex(String? id) => _queue.syncTo(
-        id,
-        repo.songs.map((s) => s.id),
-        shuffle: shuffle,
-      );
+  /// Stable Date-Added library order used ONLY when seeding an empty queue.
+  Iterable<String> _stableSeedIds() {
+    final sorted = List<SongRecord>.from(repo.songs)
+      ..sort((a, b) {
+        final c = b.createdAt.compareTo(a.createdAt);
+        return c != 0 ? c : a.id.compareTo(b.id);
+      });
+    return sorted.map((s) => s.id);
+  }
 
-  /// Explicitly replaces the queue (playlist "play all", filtered view...).
+  Future<void> persistQueueState() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefQueueJson, jsonEncode(_queue.toJson()));
+      await prefs.setBool(_prefShuffle, shuffle);
+      await prefs.setString(_prefRepeatMode, repeatMode.name);
+    } catch (_) {}
+  }
+
+  int _ensureQueueIndex(String? id) {
+    final prevIdx = _queue.index;
+    final prevLen = _queue.length;
+    final idx = _queue.syncTo(
+      id,
+      _stableSeedIds(),
+      shuffle: shuffle,
+    );
+    if (idx != prevIdx || _queue.length != prevLen) {
+      unawaited(persistQueueState());
+    }
+    return idx;
+  }
+
+  /// Explicitly replaces the queue (playlist "play all", sorted/filtered library view...).
   void setQueue(Iterable<String> songIds, {String? startId}) {
     final known = repo.songs.map((s) => s.id).toSet();
     _queue.replace(
@@ -467,6 +532,7 @@ class PlayerController extends ChangeNotifier {
       startId: startId,
       shuffle: shuffle,
     );
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -477,6 +543,7 @@ class PlayerController extends ChangeNotifier {
       _ensureQueueIndex(playingSong!.id);
     }
     _queue.insertNext(songId);
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -487,12 +554,14 @@ class PlayerController extends ChangeNotifier {
       _ensureQueueIndex(playingSong!.id);
     }
     _queue.enqueue(songId);
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
   /// Reorders the playback queue (Flutter ReorderableListView semantics).
   void reorderQueue(int oldIndex, int newIndex) {
     _queue.move(oldIndex, newIndex);
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -501,6 +570,7 @@ class PlayerController extends ChangeNotifier {
     if (index < 0 || index >= _queue.length) return;
     final wasCurrent = index == _queue.index;
     _queue.removeAt(index);
+    unawaited(persistQueueState());
     if (wasCurrent && _queue.currentId != null && isPlaying) {
       unawaited(playSong(_queue.currentId!));
     }
@@ -511,12 +581,14 @@ class PlayerController extends ChangeNotifier {
   Future<void> playQueueIndex(int index) async {
     final target = _queue.jumpTo(index);
     if (target != null) {
+      unawaited(persistQueueState());
       await playSong(target, forceRestart: true);
     }
   }
 
   void clearUpcomingQueue() {
     _queue.clearUpcoming();
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -621,11 +693,32 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
   }
 
-  /// Restores the last playing track & timestamp (paused) after app restart.
+  /// Restores the last playing track, timestamp (paused), playback queue, and
+  /// shuffle/repeat modes after app restart so the queue never resets to 0.
   Future<bool> restoreLastPlaybackPosition() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      final savedId = prefs.getString(_prefLastSongId);
+      final validIds = repo.songs.map((s) => s.id).toSet();
+
+      shuffle = prefs.getBool(_prefShuffle) ?? false;
+      final savedRepeat = prefs.getString(_prefRepeatMode);
+      repeatMode = switch (savedRepeat) {
+        'all' => RepeatModeKind.all,
+        'one' => RepeatModeKind.one,
+        _ => RepeatModeKind.off,
+      };
+
+      final rawQueue = prefs.getString(_prefQueueJson);
+      if (rawQueue != null && rawQueue.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(rawQueue);
+          if (decoded is Map) {
+            _queue.restoreFromJson(Map<String, dynamic>.from(decoded), validIds);
+          }
+        } catch (_) {}
+      }
+
+      final savedId = prefs.getString(_prefLastSongId) ?? _queue.currentId;
       final savedSec = prefs.getDouble(_prefLastPosSec) ?? 0.0;
       if (savedId == null || savedId.isEmpty) return false;
       final song = repo.getById(savedId);
@@ -668,7 +761,9 @@ class PlayerController extends ChangeNotifier {
     secondaryTrack = 'none';
     if (!isPlaying && _playingSongId != s.id) {
       _playingSongId = s.id;
-      _ensureQueueIndex(s.id);
+      if (_queue.isEmpty || _queue.ids.contains(s.id)) {
+        _ensureQueueIndex(s.id);
+      }
       loopA = null;
       loopB = null;
       currentSec = 0;
@@ -708,6 +803,7 @@ class PlayerController extends ChangeNotifier {
     }
 
     _userTookControl();
+    _playEpoch++;
     if (_playingSongId != song.id) {
       loopA = null;
       loopB = null;
@@ -1070,6 +1166,12 @@ class PlayerController extends ChangeNotifier {
 
   void toggleShuffle() {
     shuffle = !shuffle;
+    if (_queue.isEmpty && playingSong != null) {
+      _queue.replace(_stableSeedIds(), startId: playingSong!.id, shuffle: shuffle);
+    } else {
+      _queue.setShuffle(shuffle);
+    }
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -1079,6 +1181,7 @@ class PlayerController extends ChangeNotifier {
       RepeatModeKind.all => RepeatModeKind.one,
       RepeatModeKind.one => RepeatModeKind.off,
     };
+    unawaited(persistQueueState());
     notifyListeners();
   }
 
@@ -1115,11 +1218,6 @@ class PlayerController extends ChangeNotifier {
     final curId = playingSong?.id;
     _ensureQueueIndex(curId);
     if (_queue.isEmpty) return;
-    if (shuffle) {
-      final pick = _queue.randomOtherId();
-      if (pick != null) await playSong(pick);
-      return;
-    }
     final next = _queue.nextId(repeatAll: repeatMode == RepeatModeKind.all);
     if (next != null) await playSong(next);
   }
@@ -1146,10 +1244,8 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     _ensureQueueIndex(playingSong?.id);
-    final hasNext = shuffle
-        ? _queue.length > 1
-        : _queue.nextId() != null;
-    if (hasNext || repeatMode == RepeatModeKind.all) {
+    final hasNext = _queue.nextId(repeatAll: repeatMode == RepeatModeKind.all) != null;
+    if (hasNext) {
       await _guardedAdvance(_advanceNext);
     } else {
       isPlaying = false;
@@ -1159,23 +1255,27 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> stopIfDeleted(String songId) async {
     _queue.remove(songId);
+    unawaited(persistQueueState());
     if (_playingSongId == songId) {
       await ytBridge.pause?.call();
       await _audio.stop();
       isPlaying = false;
-      _playingSongId = repo.songs.firstOrNull?.id;
+      _playingSongId = _queue.currentId ?? repo.songs.firstOrNull?.id;
       currentSec = 0;
     }
     if (_viewedSongId == songId) {
-      _viewedSongId = _playingSongId ?? repo.songs.firstOrNull?.id;
+      _viewedSongId = _playingSongId ?? _queue.currentId ?? repo.songs.firstOrNull?.id;
     }
     notifyListeners();
   }
 
   @override
   void dispose() {
+    repo.removeListener(_onRepoChanged);
     _clockTimer?.cancel();
     _sleepTimer?.cancel();
+    positionNotifier.dispose();
+    deckNowMsNotifier.dispose();
     if (_ownsAudio) _audio.dispose();
     super.dispose();
   }
