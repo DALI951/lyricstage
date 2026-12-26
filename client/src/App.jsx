@@ -25,6 +25,12 @@ import {
   Zap,
 } from 'lucide-react';
 import { api } from './lib/api.js';
+import {
+  formatOriginLabel,
+  formatVersionBadge,
+  isManualClientSong,
+  isSongOutdatedEngine,
+} from './lib/lyrics-engine-ui.js';
 import { analyzeAudioUrlCadence, buildSongCadenceMap } from './lib/audio-cadence.js';
 import { AudioReactiveEngine, EQ_PRESETS } from './lib/audio-engine.js';
 import { computeSmartOutroStartSec, pickAutoDjTracks } from './lib/auto-dj.js';
@@ -152,6 +158,8 @@ export default function App() {
   const [videoExportOpen, setVideoExportOpen] = useState(false);
   const [tvCastOpen, setTvCastOpen] = useState(false);
   const [statsOpen, setStatsOpen] = useState(false);
+  const [rescanProgress, setRescanProgress] = useState(null);
+  const autoUpgradedIdsRef = useRef(new Set());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState(null);
@@ -752,6 +760,15 @@ export default function App() {
       try {
         const data = JSON.parse(ev.data || '{}');
         setVideoExportProgress(data);
+      } catch {
+        // ignore
+      }
+    });
+
+    es.addEventListener('lyrics_rescan_progress', (ev) => {
+      try {
+        const data = JSON.parse(ev.data || '{}');
+        setRescanProgress(data);
       } catch {
         // ignore
       }
@@ -2214,6 +2231,66 @@ export default function App() {
     [deckSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
   );
 
+  const handleRescanSong = useCallback(
+    async (targetSong = deckSong, mode = 'free_upgrade') => {
+      if (!targetSong || busyAction) return;
+      setBusyAction('rescan');
+      showToast(`Rescanning “${targetSong.title}” with v2.7.1 engine…`, 'info', 0);
+      try {
+        const res = await api.rescanSongLyrics(targetSong.id, { mode });
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          await refreshLibrary();
+          const afterOrigin = formatOriginLabel(res.after?.lyricsOrigin || res.song.lyricsOrigin, res.song.timingSource);
+          const afterVer = formatVersionBadge(res.after?.lyricsEngineVersion || res.song.lyricsEngineVersion);
+          showToast(
+            res.status === 'upgraded' || res.status === 'realigned'
+              ? `Upgraded “${targetSong.title}” → ${afterOrigin} (${afterVer})!`
+              : res.detail || `Audited “${targetSong.title}” (${afterOrigin} · ${afterVer})`,
+            res.status === 'failed' ? 'error' : 'good',
+            4500
+          );
+        }
+      } catch (err) {
+        showToast(err?.message || 'Song rescan failed.', 'error', 4800);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [deckSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
+  );
+
+  // Automatic quiet upgrade on play when Engine Policy === 'auto_upgrade_outdated'
+  useEffect(() => {
+    const policy = settings?.lyricsEnginePolicy || 'new_only';
+    if (policy !== 'auto_upgrade_outdated' || !playingSong?.id) return;
+    if (!isSongOutdatedEngine(playingSong)) return;
+    if (settings?.protectManualLyrics !== false && isManualClientSong(playingSong)) return;
+    if (autoUpgradedIdsRef.current.has(playingSong.id)) return;
+    autoUpgradedIdsRef.current.add(playingSong.id);
+
+    let cancelled = false;
+    api
+      .rescanSongLyrics(playingSong.id, { mode: 'free_upgrade' })
+      .then((res) => {
+        if (cancelled || !res?.song) return;
+        applyUpdatedSong(res.song);
+        if (res.status === 'upgraded' || res.status === 'realigned') {
+          refreshLibrary();
+          showToast(
+            `Auto-upgraded “${res.song.title}” to v2.7.1 (${formatOriginLabel(res.song.lyricsOrigin, res.song.timingSource)})`,
+            'good',
+            3600
+          );
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playingSong?.id, playingSong?.lyricsEngineVersion, settings?.lyricsEnginePolicy, settings?.protectManualLyrics, applyUpdatedSong, refreshLibrary, showToast]);
+
   const fetchLocalLyrics = useCallback(
     async (targetSong = activeSong) => {
       if (!targetSong || busyAction) return;
@@ -3674,6 +3751,8 @@ export default function App() {
         onStartTapSync={startTapSync}
         onRunAiSync={(opts) => runAiSync(deckSong, opts)}
         onAutoAlign={() => handleAutoAlign(deckSong)}
+        onRescanSong={(mode) => handleRescanSong(deckSong, mode)}
+        onOpenRescanStudio={() => setStatsOpen(true)}
         onRefetchYtCaptions={() => runAiSync(deckSong, { forceAi: false })}
         onAttachAudio={() => {
           if (deckSong && activeSong?.id !== deckSong.id) setActiveSong(deckSong);
@@ -3749,6 +3828,7 @@ export default function App() {
           }
         }}
         onUpdateChecked={(info) => setUpdateInfo(info)}
+        onOpenStats={() => setStatsOpen(true)}
         onOpenLogin={() => {
           setSettingsOpen(false);
           setAuthSyncEvent(null);
@@ -3969,10 +4049,13 @@ export default function App() {
 
       <StatsModal
         open={statsOpen}
+        settings={settings}
+        rescanProgress={rescanProgress}
         onClose={() => setStatsOpen(false)}
         onPlaySong={(id) => playSongById(id)}
         onDeleteSong={handleDeleteSong}
         onLibraryChanged={refreshLibrary}
+        onSettingsSaved={(updated) => setSettings(updated)}
         onNotify={showToast}
       />
 

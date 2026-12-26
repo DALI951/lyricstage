@@ -180,6 +180,23 @@ class PhoneMediaBridge {
     } catch (_) {}
   }
 
+  /// Posts a system completion/failure notification (used for long-running background
+  /// tasks like library lyric engine rescans so the user is alerted even if app is backgrounded).
+  static Future<void> showTaskNotification({
+    required String title,
+    required String body,
+    bool isError = false,
+  }) async {
+    if (!Platform.isAndroid) return;
+    try {
+      await _ch.invokeMethod<bool>('showTaskNotification', {
+        'title': title,
+        'body': body,
+        'isError': isError,
+      });
+    } catch (_) {}
+  }
+
   static Future<List<ScannedAudioItem>> scanDeviceAudio() async {
     if (!Platform.isAndroid) return const [];
     final raw = await _ch.invokeMethod<List<dynamic>>('scanAudioFiles');

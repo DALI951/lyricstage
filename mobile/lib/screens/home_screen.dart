@@ -8,6 +8,7 @@ import '../services/gemini_client.dart';
 import '../services/library_repo.dart';
 import '../services/library_sort.dart';
 import '../services/lyric_parser.dart';
+import '../services/lyrics_engine.dart';
 import '../services/lyrics_fetcher.dart';
 import '../services/media_importer.dart';
 import '../services/karaoke_schedule.dart';
@@ -21,6 +22,7 @@ import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
 import 'driving_mode_screen.dart';
 import 'edit_song_screen.dart';
+import 'lyrics_rescan_sheet.dart';
 import 'pc_remote_sheet.dart';
 import 'scan_phone_screen.dart';
 import 'share_clip_screen.dart';
@@ -60,7 +62,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   bool _busyTransform = false;
   bool _busyFetchLyrics = false;
+  bool _busyRescanSong = false;
   bool _busyYtDownload = false;
+  final Set<String> _autoUpgradedSongIds = <String>{};
   bool _busyAttach = false;
   String _ytDownloadMsg = '';
   AppUpdateInfo? _updateInfo;
@@ -84,6 +88,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     widget.player.addListener(_syncWakeLock);
+    widget.player.addListener(_maybeAutoUpgradePlayingSong);
     PhoneMediaBridge.setSharedTextListener(_handleIncomingSharedText);
     PhoneMediaBridge.addUpdateDownloadListener(_handleUpdateStateEvent);
     unawaited(_loadUiPrefs());
@@ -230,6 +235,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     unawaited(PhoneMediaBridge.setKeepScreenOn(shouldKeep));
   }
 
+  void _maybeAutoUpgradePlayingSong() {
+    if (widget.sync.lyricsEnginePolicy != LyricsEngine.policyAutoUpgrade) return;
+    final song = widget.player.playingSong;
+    if (song == null || !LyricsEngine.isOutdated(song)) return;
+    if (widget.sync.protectManualLyrics && LyricsEngine.isManualLyrics(song)) {
+      return;
+    }
+    if (_autoUpgradedSongIds.contains(song.id)) return;
+    _autoUpgradedSongIds.add(song.id);
+
+    unawaited(() async {
+      try {
+        final outcome = await MediaImporter.rescanSongLyrics(
+          song: song,
+          repo: widget.repo,
+          mode: LyricsEngine.modeFreeUpgrade,
+          apiKey: widget.sync.geminiApiKey,
+          model: widget.sync.geminiModel,
+          markAuditedAsCurrent: true,
+          rescanViaPc: widget.sync.isPcPaired
+              ? (s, m) => widget.sync.rescanSongOnPc(s.id, mode: m)
+              : null,
+        );
+        if (outcome.status == 'upgraded') {
+          widget.sync.scheduleAutoSync(urgent: true);
+          if (mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: Text(
+                  'Auto-upgraded “${song.title}” → ${LyricsEngine.formatOriginString(outcome.afterOrigin)} (v${LyricsEngine.currentVersion})',
+                ),
+              ),
+            );
+          }
+        }
+      } catch (_) {}
+    }());
+  }
+
   Future<void> _checkInitialSharedText() async {
     final text = await PhoneMediaBridge.consumeInitialSharedText();
     if (text != null && text.isNotEmpty && mounted) {
@@ -327,6 +371,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     widget.player.removeListener(_syncWakeLock);
+    widget.player.removeListener(_maybeAutoUpgradePlayingSong);
     PhoneMediaBridge.setSharedTextListener(null);
     PhoneMediaBridge.removeUpdateDownloadListener(_handleUpdateStateEvent);
     unawaited(PhoneMediaBridge.setKeepScreenOn(false));
@@ -671,6 +716,74 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ),
       ),
     );
+  }
+
+  void _openRescanStudio({String initialScope = LyricsEngine.scopeOutdated}) {
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A0D20),
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (_) => LyricsRescanSheet(
+        repo: widget.repo,
+        sync: widget.sync,
+        initialScope: initialScope,
+      ),
+    );
+  }
+
+  Future<void> _rescanSingleSong(
+    SongRecord song, {
+    String mode = LyricsEngine.modeFreeUpgrade,
+  }) async {
+    if (_busyRescanSong) return;
+    setState(() => _busyRescanSong = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'Rescanning “${song.title}” with v${LyricsEngine.currentVersion} engine…',
+        ),
+      ),
+    );
+    try {
+      final outcome = await MediaImporter.rescanSongLyrics(
+        song: song,
+        repo: widget.repo,
+        mode: mode,
+        apiKey: widget.sync.geminiApiKey,
+        model: widget.sync.geminiModel,
+        markAuditedAsCurrent: true,
+        rescanViaPc: widget.sync.isPcPaired
+            ? (s, m) => widget.sync.rescanSongOnPc(s.id, mode: m)
+            : null,
+      );
+      if (outcome.status == 'upgraded' ||
+          outcome.afterVersion != outcome.beforeVersion) {
+        widget.sync.scheduleAutoSync(urgent: true);
+      }
+      if (!mounted) return;
+      final afterLabel = LyricsEngine.formatOriginString(outcome.afterOrigin);
+      final afterVer = LyricsEngine.formatVersionBadge(outcome.afterVersion);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            outcome.status == 'upgraded'
+                ? 'Upgraded “${song.title}” → $afterLabel ($afterVer)!'
+                : outcome.detail,
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Rescan failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyRescanSong = false);
+    }
   }
 
   Future<void> _downloadYtAudio(SongRecord song) async {
@@ -1034,6 +1147,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         rawLyrics: res.rawLyrics,
         cues: res.cues,
         timingSource: res.timingSource,
+        lyricsEngineVersion: LyricsEngine.currentVersion,
+        lyricsOrigin: LyricsEngine.originFromDbSource(res.source),
+        lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
         syncConfidence: res.synced ? 0.92 : null,
         durationSec: latest.durationSec > 0 ? latest.durationSec : res.durationSec,
         tracks: const {},
@@ -1851,6 +1967,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                       ],
                     ),
+                    const SizedBox(height: 14),
+                    Builder(
+                      builder: (context) {
+                        final bd = LyricsEngine.computeBreakdown(songs);
+                        return Container(
+                          padding: const EdgeInsets.all(14),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.05),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: Colors.white12),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Icon(Icons.auto_fix_high_rounded,
+                                      size: 17, color: Color(0xFFFF8CC6)),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    child: Text(
+                                      'Lyric Engine v${bd.currentVersion} Coverage',
+                                      style: const TextStyle(
+                                          fontWeight: FontWeight.w800),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '${bd.currentCount}/${bd.total} on v${bd.currentVersion} · '
+                                '${bd.outdatedCount} legacy/outdated · '
+                                '${bd.aiAsrCount} AI/YT ASR · ${bd.manualCount} manual',
+                                style: const TextStyle(
+                                    fontSize: 12, color: Color(0xBBFFE0F0)),
+                              ),
+                              const SizedBox(height: 10),
+                              FilledButton.icon(
+                                onPressed: () {
+                                  Navigator.pop(ctx);
+                                  _openRescanStudio();
+                                },
+                                icon: const Icon(Icons.refresh_rounded, size: 17),
+                                label: const Text(
+                                    'Open Lyric Engine Rescan Studio (All / Outdated)'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
                     if (missingLyrics.isNotEmpty) ...[
                       const SizedBox(height: 14),
                       Container(
@@ -1889,7 +2056,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                                 rawLyrics: res.rawLyrics,
                                                 cues: res.cues,
                                                 timingSource: res.timingSource,
-                                                syncConfidence: res.synced ? 0.92 : null,
+                                                lyricsEngineVersion:
+                                                    LyricsEngine.currentVersion,
+                                                lyricsOrigin: LyricsEngine
+                                                    .originFromDbSource(
+                                                        res.source),
+                                                lyricsUpdatedAt: DateTime.now()
+                                                    .millisecondsSinceEpoch,
+                                                syncConfidence:
+                                                    res.synced ? 0.92 : null,
                                                 tracks: const {},
                                               ),
                                               urgentSync: true,
@@ -2817,6 +2992,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     _openEditSong(song, tapSync: true);
                   },
                 ),
+              ListTile(
+                leading: const Icon(Icons.refresh_rounded, color: Color(0xFFFF8CC6)),
+                title: Text(
+                  _busyRescanSong
+                      ? 'Rescanning Lyrics…'
+                      : 'Rescan Lyrics (v${LyricsEngine.currentVersion} Engine)',
+                ),
+                subtitle: Text(
+                  'Source: ${LyricsEngine.formatSongBadge(song)} · re-check DBs, captions & sync',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                onTap: _busyRescanSong
+                    ? null
+                    : () {
+                        Navigator.pop(ctx);
+                        _rescanSingleSong(song);
+                      },
+              ),
+              ListTile(
+                leading: const Icon(Icons.auto_fix_high_rounded),
+                title: const Text('Batch Rescan Library (All / Outdated)…'),
+                subtitle: const Text(
+                  'Re-evaluate all songs even if they already have lyrics, or set engine policy',
+                  style: TextStyle(fontSize: 11.5),
+                ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openRescanStudio();
+                },
+              ),
               if (song.cues.isEmpty || song.timingSource == 'bpm')
                 ListTile(
                   leading: const Icon(Icons.auto_awesome_rounded),

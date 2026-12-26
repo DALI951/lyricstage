@@ -2135,8 +2135,11 @@ class MediaImporter {
     if (latest.isYouTube) {
       onProgress?.call('Auditing YouTube captions for “${latest.title}”…');
       try {
-        var cap = await _fetchCaptionsViaExplode(latest.youtubeId);
-        if (cap.cues.isEmpty) {
+        final exCap = await _fetchCaptionsViaExplode(latest.youtubeId);
+        var capCues = exCap.cues;
+        var capLang = exCap.lang;
+        var capTier = exCap.tier;
+        if (capCues.isEmpty) {
           final wr = await http
               .get(
                 Uri.parse('https://www.youtube.com/watch?v=${latest.youtubeId}'),
@@ -2144,35 +2147,38 @@ class MediaImporter {
               )
               .timeout(const Duration(seconds: 12));
           if (wr.statusCode == 200) {
-            cap = await fetchYouTubeCaptions(latest.youtubeId, wr.body);
+            final fallback = await fetchYouTubeCaptions(latest.youtubeId, wr.body);
+            capCues = fallback.cues;
+            capLang = fallback.lang;
+            capTier = fallback.tier;
           }
         }
-        final nonMusic = cap.cues
+        final nonMusic = capCues
             .where((c) => !RegExp(
                     r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$',
                     caseSensitive: false)
                 .hasMatch(c.text.trim()))
             .length;
-        final ytUsable = cap.cues.isNotEmpty &&
+        final ytUsable = capCues.isNotEmpty &&
             nonMusic >= 4 &&
-            (cap.cues.length < 4 || nonMusic / cap.cues.length >= 0.45);
+            (capCues.length < 4 || nonMusic / capCues.length >= 0.45);
         final preferYt = ytUsable &&
-            (cap.tier == 'manual' ||
+            (capTier == 'manual' ||
                 (mode == LyricsEngine.modeFreeUpgrade &&
                     (db == null || !db.found)));
         if (preferYt) {
-          final afterOrigin = cap.tier == 'asr' ? 'yt:asr' : 'yt:cc';
-          final keepTracks = sameCueTexts(latest.cues, cap.cues);
+          final afterOrigin = capTier == 'asr' ? 'yt:asr' : 'yt:cc';
+          final keepTracks = sameCueTexts(latest.cues, capCues);
           final saved = await repo.upsertSong(
             latest.copyWith(
-              cues: cap.cues,
-              rawLyrics: cap.cues.map((c) => c.text).join('\n'),
-              sourceLanguage: cap.lang,
-              timingSource: cap.tier == 'asr' ? 'yt-asr' : 'yt-cc',
+              cues: capCues,
+              rawLyrics: capCues.map((c) => c.text).join('\n'),
+              sourceLanguage: capLang,
+              timingSource: capTier == 'asr' ? 'yt-asr' : 'yt-cc',
               lyricsEngineVersion: LyricsEngine.currentVersion,
               lyricsOrigin: afterOrigin,
               lyricsUpdatedAt: now,
-              syncConfidence: cap.tier == 'manual' ? 0.93 : 0.86,
+              syncConfidence: capTier == 'manual' ? 0.93 : 0.86,
               syncOffsetMs: 0,
               tracks: keepTracks ? latest.tracks : const {},
             ),
@@ -2186,7 +2192,7 @@ class MediaImporter {
             afterOrigin: afterOrigin,
             afterVersion: LyricsEngine.currentVersion,
             detail:
-                'Audited ${LyricsEngine.formatOriginString(afterOrigin)} (${cap.cues.length} lines)',
+                'Audited ${LyricsEngine.formatOriginString(afterOrigin)} (${capCues.length} lines)',
           );
         }
       } catch (_) {}

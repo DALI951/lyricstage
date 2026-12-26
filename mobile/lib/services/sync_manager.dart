@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/song.dart';
 import 'crypto_vault.dart';
 import 'library_repo.dart';
+import 'lyrics_engine.dart';
 import 'media_importer.dart';
 
 class DiscoveredPc {
@@ -63,6 +64,8 @@ class SyncManager extends ChangeNotifier {
   String defaultDisplayTrack = 'original'; // 'original' | 'english' | 'phonetic' | 'lang:<code>'
   bool autoTranslateOnImport = false; // optional: off by default
   String autoTranslateLang = 'en'; // 'en' | 'phonetic' | language code (e.g. 'ar', 'fr', 'es')
+  String lyricsEnginePolicy = LyricsEngine.policyNewOnly; // 'new_only' | 'auto_upgrade_outdated'
+  bool protectManualLyrics = true;
   String cloudRepo = '';
 
   static const List<({String code, String name, String nativeName})> supportedLanguages = [
@@ -194,6 +197,9 @@ class SyncManager extends ChangeNotifier {
     defaultDisplayTrack = prefs.getString('ls_default_display_track') ?? 'original';
     autoTranslateOnImport = prefs.getBool('ls_auto_translate_on_import') ?? false;
     autoTranslateLang = prefs.getString('ls_auto_translate_lang') ?? 'en';
+    lyricsEnginePolicy =
+        prefs.getString('ls_lyrics_engine_policy') ?? LyricsEngine.policyNewOnly;
+    protectManualLyrics = prefs.getBool('ls_protect_manual_lyrics') ?? true;
     cloudRepo = prefs.getString('ls_cloud_repo') ?? '';
     cloudBranch = prefs.getString('ls_cloud_branch') ?? 'main';
     cloudEnabled = prefs.getBool('ls_cloud_enabled') ?? false;
@@ -1780,6 +1786,56 @@ class SyncManager extends ChangeNotifier {
     } finally {
       if (ownsClient) httpClient.close();
     }
+  }
+
+  /// Saves Lyric Engine Rollout Policy (`new_only` vs `auto_upgrade_outdated`)
+  /// and whether manually edited / Tap-Synced lyrics stay protected during rescans.
+  Future<void> saveLyricsEnginePrefs({
+    String? policy,
+    bool? protectManual,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (policy != null &&
+        (policy == LyricsEngine.policyNewOnly ||
+            policy == LyricsEngine.policyAutoUpgrade)) {
+      lyricsEnginePolicy = policy;
+      await prefs.setString('ls_lyrics_engine_policy', policy);
+    }
+    if (protectManual != null) {
+      protectManualLyrics = protectManual;
+      await prefs.setBool('ls_protect_manual_lyrics', protectManual);
+    }
+    notifyListeners();
+  }
+
+  /// Offloads a single-song lyric engine rescan (including FFmpeg vocal offset
+  /// calibration & cadence sweep) to the paired PC over LAN Wi-Fi!
+  Future<SongRecord?> rescanSongOnPc(
+    String songId, {
+    String mode = LyricsEngine.modeFreeUpgrade,
+  }) async {
+    if (!isPcPaired) return null;
+    final uri = Uri.parse(
+      '${pcLanUrl.replaceAll(RegExp(r'/+$'), '')}/api/sync/songs/${Uri.encodeComponent(songId)}/rescan-lyrics',
+    );
+    final res = await http
+        .post(
+          uri,
+          headers: {
+            'Authorization': 'Bearer $_pcSyncToken',
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({'mode': mode}),
+        )
+        .timeout(const Duration(seconds: 90));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      return null;
+    }
+    final decoded = jsonDecode(res.body);
+    if (decoded is Map && decoded['song'] is Map) {
+      return SongRecord.fromJson(Map<String, dynamic>.from(decoded['song'] as Map));
+    }
+    return null;
   }
 
   /// Exports all currently cached tracks on the phone into public `Music/LyricStage/`.

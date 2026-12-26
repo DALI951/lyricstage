@@ -1,9 +1,14 @@
 package dev.dali951.lyricstage_mobile
 
 import android.app.Activity
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.ContentUris
+import android.content.Context
 import android.content.ContentValues
 import android.content.Intent
+import androidx.core.app.NotificationCompat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
@@ -456,6 +461,17 @@ class MainActivity : AudioServiceActivity() {
                     "cancelKaraokeVideoClip" -> {
                         KaraokeReelEncoder.cancelActiveRender()
                         result.success(true)
+                    }
+                    "showTaskNotification" -> {
+                        val title = call.argument<String>("title") ?: "LyricStage"
+                        val body = call.argument<String>("body") ?: ""
+                        val isError = call.argument<Boolean>("isError") ?: false
+                        try {
+                            postTaskNotification(title, body, isError)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.success(false)
+                        }
                     }
                     else -> result.notImplemented()
                 }
@@ -994,5 +1010,42 @@ class MainActivity : AudioServiceActivity() {
             "ext" to ext,
             "sizeBytes" to downloaded.length()
         )
+    }
+
+    private fun postTaskNotification(title: String, body: String, isError: Boolean) {
+        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channelId = "lyricstage_tasks"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val existing = nm.getNotificationChannel(channelId)
+            if (existing == null) {
+                val ch = NotificationChannel(
+                    channelId,
+                    "LyricStage Tasks",
+                    NotificationManager.IMPORTANCE_DEFAULT
+                ).apply {
+                    description = "Completion and status notifications for lyric rescans and exports"
+                }
+                nm.createNotificationChannel(ch)
+            }
+        }
+        val launchIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        val pi = PendingIntent.getActivity(this, 47861, launchIntent, piFlags)
+        val notif = NotificationCompat.Builder(this, channelId)
+            .setSmallIcon(R.mipmap.ic_launcher)
+            .setContentTitle(title)
+            .setContentText(body)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(if (isError) NotificationCompat.PRIORITY_HIGH else NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pi)
+            .build()
+        nm.notify(47861, notif)
     }
 }

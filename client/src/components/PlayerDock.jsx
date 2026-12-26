@@ -30,6 +30,11 @@ import {
 } from 'lucide-react';
 import { formatTime } from '../lib/karaoke.js';
 import { api } from '../lib/api.js';
+import {
+  formatOriginLabel,
+  formatVersionBadge,
+  isSongOutdatedEngine,
+} from '../lib/lyrics-engine-ui.js';
 
 const SPEEDS = [0.75, 0.85, 1, 1.1, 1.25];
 
@@ -76,6 +81,8 @@ export default function PlayerDock({
   onStartTapSync,
   onRunAiSync,
   onAutoAlign = null,
+  onRescanSong = null,
+  onOpenRescanStudio = null,
   onRefetchYtCaptions = null,
   onAttachAudio,
   onImportSubtitles,
@@ -469,7 +476,73 @@ export default function PlayerDock({
                   </div>
                   <p className="pop-hint">Shortcuts: <kbd>[</kbd> earlier · <kbd>]</kbd> later</p>
 
+                  <div
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '6px 8px',
+                      marginTop: 6,
+                      borderRadius: 8,
+                      background: 'rgba(255,255,255,0.05)',
+                      fontSize: 11.5,
+                    }}
+                  >
+                    <span style={{ opacity: 0.78 }}>
+                      Source: <strong>{formatOriginLabel(song.lyricsOrigin, song.timingSource)}</strong>
+                    </span>
+                    <span
+                      style={{
+                        padding: '1px 7px',
+                        borderRadius: 999,
+                        fontSize: 10.5,
+                        fontWeight: 700,
+                        background: isSongOutdatedEngine(song)
+                          ? 'rgba(251,191,36,0.18)'
+                          : 'rgba(16,185,129,0.2)',
+                        color: isSongOutdatedEngine(song) ? '#fde68a' : '#6ee7b7',
+                      }}
+                    >
+                      {formatVersionBadge(song.lyricsEngineVersion)}
+                    </span>
+                  </div>
+
                   <div className="pop-divider" />
+
+                  {onRescanSong && (
+                    <button
+                      type="button"
+                      className="pop-action-item"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        onRescanSong('free_upgrade');
+                      }}
+                      title="Re-evaluates this song against lyric DBs, YouTube captions & v2.7.1 Auto-Align even if it already has lyrics"
+                    >
+                      <RotateCw size={15} />
+                      <span>
+                        {busyAction === 'rescan'
+                          ? 'Rescanning Song…'
+                          : 'Rescan This Song (v2.7.1 Engine)'}
+                      </span>
+                    </button>
+                  )}
+
+                  {onOpenRescanStudio && (
+                    <button
+                      type="button"
+                      className="pop-action-item"
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        onOpenRescanStudio();
+                      }}
+                    >
+                      <Sparkles size={15} />
+                      <span>Batch Rescan All Songs…</span>
+                    </button>
+                  )}
 
                   <button
                     type="button"
