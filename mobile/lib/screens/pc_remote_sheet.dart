@@ -45,6 +45,14 @@ class _PcRemoteSheetState extends State<PcRemoteSheet> {
 
   Future<void> _poll({bool silent = false}) async {
     if (!mounted) return;
+    if (!widget.sync.isPcPaired) {
+      setState(() {
+        _loading = false;
+        _pcState = null;
+        _error = 'PC is not paired yet. Go to the Sync tab and pair with your PC first.';
+      });
+      return;
+    }
     if (!silent) {
       setState(() {
         _loading = true;
@@ -57,17 +65,14 @@ class _PcRemoteSheetState extends State<PcRemoteSheet> {
       setState(() {
         _loading = false;
         _error = null;
-        if (res != null) {
-          _deviceName = res.deviceName;
-          _pcState = res.state;
-        }
+        _deviceName = res.deviceName;
+        _pcState = res.state;
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
-        _error =
-            'PC unreachable on Wi-Fi (${widget.sync.pcLanUrl}). Make sure LyricStage is open on your PC.';
+        _error = e.toString().replaceFirst('Exception: ', '');
       });
     }
   }
@@ -139,26 +144,25 @@ class _PcRemoteSheetState extends State<PcRemoteSheet> {
     }
     setState(() => _busyHandoff = true);
     try {
-      final posSec = widget.player.currentSec;
+      final posSec =
+          widget.player.playingSong?.id == song.id ? widget.player.currentSec : 0.0;
       await widget.player.pauseIfPlaying();
-      await widget.sync.sendPcRemoteCommand(
-        'handoffLoad',
-        payload: {
-          'songId': song.id,
-          'startSec': posSec,
-          'queueIds': widget.player.queue,
-          'queueIndex': widget.player.queueIndex,
-          'shuffle': widget.player.shuffle,
-          'repeatMode': widget.player.repeatMode.name,
-          'autoPlay': true,
-        },
+      final msg = await widget.sync.sendSongToPcHandoff(
+        song: song,
+        startSec: posSec,
+        queueIds: widget.player.queue,
+        queueIndex: widget.player.queueIndex,
+        shuffle: widget.player.shuffle,
+        repeatMode: widget.player.repeatMode.name,
       );
-      unawaited(Future.delayed(const Duration(milliseconds: 450), () => _poll(silent: true)));
+      unawaited(Future.delayed(const Duration(milliseconds: 550), () => _poll(silent: true)));
       if (mounted) {
-        widget.onToast?.call('Sent “${song.title}” to $_deviceName!');
+        widget.onToast?.call(msg);
       }
     } catch (e) {
-      if (mounted) widget.onToast?.call('Send to PC failed: $e');
+      if (mounted) {
+        widget.onToast?.call('Send to PC failed: ${e.toString().replaceFirst('Exception: ', '')}');
+      }
     } finally {
       if (mounted) setState(() => _busyHandoff = false);
     }
@@ -268,10 +272,18 @@ class _PcRemoteSheetState extends State<PcRemoteSheet> {
                 const SizedBox(width: 10),
                 Expanded(
                   child: OutlinedButton.icon(
-                    onPressed: (_busyHandoff || _error != null || widget.player.playingSong == null)
+                    onPressed: (_busyHandoff ||
+                            _error != null ||
+                            (widget.player.playingSong ?? widget.player.viewedSong) == null)
                         ? null
                         : _sendPhoneToPc,
-                    icon: const Icon(Icons.cast_connected_rounded, size: 17),
+                    icon: _busyHandoff
+                        ? const SizedBox(
+                            width: 15,
+                            height: 15,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.cast_connected_rounded, size: 17),
                     label: const Text('Send Phone → PC', style: TextStyle(fontSize: 12.5)),
                     style: OutlinedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 12),
@@ -295,9 +307,26 @@ class _PcRemoteSheetState extends State<PcRemoteSheet> {
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
                 ),
-                child: Text(
-                  _error!,
-                  style: const TextStyle(fontSize: 12.5, color: Colors.white70, height: 1.4),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      _error!,
+                      style: const TextStyle(fontSize: 12.5, color: Colors.white70, height: 1.4),
+                    ),
+                    if (widget.sync.isPcPaired) ...[
+                      const SizedBox(height: 10),
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          setState(() => _loading = true);
+                          await widget.sync.ensurePcReachable();
+                          await _poll();
+                        },
+                        icon: const Icon(Icons.wifi_find_rounded, size: 17),
+                        label: const Text('Auto-Find PC on Wi-Fi'),
+                      ),
+                    ],
+                  ],
                 ),
               )
             else ...[

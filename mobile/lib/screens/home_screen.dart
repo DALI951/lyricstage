@@ -9,7 +9,6 @@ import '../services/library_repo.dart';
 import '../services/library_sort.dart';
 import '../services/lyric_parser.dart';
 import '../services/lyrics_engine.dart';
-import '../services/lyrics_fetcher.dart';
 import '../services/media_importer.dart';
 import '../services/karaoke_schedule.dart';
 import '../services/phone_media_bridge.dart';
@@ -18,6 +17,7 @@ import '../services/sync_manager.dart';
 import '../services/updater_service.dart';
 import '../widgets/karaoke_line.dart';
 import '../widgets/lyric_auto_scroller.dart';
+import '../widgets/notes_stage.dart';
 import '../widgets/song_cover.dart';
 import 'add_song_sheet.dart';
 import 'driving_mode_screen.dart';
@@ -63,6 +63,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _busyTransform = false;
   bool _busyFetchLyrics = false;
   bool _busyRescanSong = false;
+  bool _busyAiNotes = false;
+  String _stageDisplayMode = 'lyrics'; // 'lyrics' | 'notes' | 'both'
   bool _busyYtDownload = false;
   final Set<String> _autoUpgradedSongIds = <String>{};
   bool _busyAttach = false;
@@ -82,6 +84,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   static const String _prefKeepScreenOn = 'ls_keep_screen_on_v1';
   static const String _prefLibrarySort = 'ls_library_sort_v1';
+  static const String _prefStageDisplayMode = 'ls_stage_display_mode_v1';
 
   @override
   void initState() {
@@ -134,11 +137,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final prefs = await SharedPreferences.getInstance();
       final keep = prefs.getBool(_prefKeepScreenOn);
       final savedSort = prefs.getString(_prefLibrarySort);
+      final savedDisplayMode = prefs.getString(_prefStageDisplayMode);
       if (mounted) {
         setState(() {
           if (keep != null) _keepScreenOn = keep;
           if (savedSort != null) {
             _sortMode = LibrarySortMode.fromStorage(savedSort);
+          }
+          if (savedDisplayMode == 'lyrics' ||
+              savedDisplayMode == 'notes' ||
+              savedDisplayMode == 'both') {
+            _stageDisplayMode = savedDisplayMode!;
           }
         });
       }
@@ -151,6 +160,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefLibrarySort, mode.name);
+    } catch (_) {}
+  }
+
+  Future<void> _setStageDisplayMode(String mode) async {
+    if (mode != 'lyrics' && mode != 'notes' && mode != 'both') return;
+    setState(() => _stageDisplayMode = mode);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_prefStageDisplayMode, mode);
     } catch (_) {}
   }
 
@@ -736,14 +754,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Future<void> _rescanSingleSong(
     SongRecord song, {
-    String mode = LyricsEngine.modeFreeUpgrade,
+    String mode = LyricsEngine.modeAiFull,
   }) async {
-    if (_busyRescanSong) return;
+    if (_busyRescanSong || _busyFetchLyrics || _busyAiNotes) return;
     setState(() => _busyRescanSong = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'Rescanning “${song.title}” with v${LyricsEngine.currentVersion} engine…',
+          mode == LyricsEngine.modeAiNotesOnly
+              ? 'Gemini AI is listening to “${song.title}” for musical notes…'
+              : 'Gemini AI is listening to “${song.title}” for lyrics, timing & notes…',
         ),
       ),
     );
@@ -764,13 +784,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         widget.sync.scheduleAutoSync(urgent: true);
       }
       if (!mounted) return;
-      final afterLabel = LyricsEngine.formatOriginString(outcome.afterOrigin);
-      final afterVer = LyricsEngine.formatVersionBadge(outcome.afterVersion);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
             outcome.status == 'upgraded'
-                ? 'Upgraded “${song.title}” → $afterLabel ($afterVer)!'
+                ? 'AI updated “${song.title}”: ${outcome.detail}!'
                 : outcome.detail,
           ),
         ),
@@ -778,11 +796,81 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Rescan failed: $e')),
+          SnackBar(content: Text('AI scan failed: $e')),
         );
       }
     } finally {
       if (mounted) setState(() => _busyRescanSong = false);
+    }
+  }
+
+  Future<void> _generateNotesForSong(SongRecord song) async {
+    if (_busyAiNotes || _busyRescanSong || _busyFetchLyrics) return;
+    setState(() => _busyAiNotes = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text('Gemini AI is extracting musical notes for “${song.title}”…'),
+      ),
+    );
+    try {
+      final outcome = await MediaImporter.rescanSongLyrics(
+        song: song,
+        repo: widget.repo,
+        mode: LyricsEngine.modeAiNotesOnly,
+        apiKey: widget.sync.geminiApiKey,
+        model: widget.sync.geminiModel,
+        rescanViaPc: widget.sync.isPcPaired
+            ? (s, m) => widget.sync.rescanSongOnPc(s.id, mode: m)
+            : null,
+      );
+      if (outcome.status == 'upgraded') {
+        widget.sync.scheduleAutoSync(urgent: true);
+      }
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(outcome.detail)),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('AI notes failed: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _busyAiNotes = false);
+    }
+  }
+
+  Future<void> _sendSongDirectlyToPc(SongRecord song) async {
+    if (!widget.sync.isPcPaired) {
+      _openPcRemoteSheet();
+      return;
+    }
+    try {
+      final posSec =
+          widget.player.playingSong?.id == song.id ? widget.player.currentSec : 0.0;
+      await widget.player.pauseIfPlaying();
+      final msg = await widget.sync.sendSongToPcHandoff(
+        song: song,
+        startSec: posSec,
+        queueIds: widget.player.queue,
+        queueIndex: widget.player.queueIndex,
+        shuffle: widget.player.shuffle,
+        repeatMode: widget.player.repeatMode.name,
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              'Send to PC failed: ${e.toString().replaceFirst('Exception: ', '')}',
+            ),
+          ),
+        );
+      }
     }
   }
 
@@ -1116,74 +1204,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _fetchLyricsForSong(SongRecord song) async {
-    if (_busyFetchLyrics) return;
-    setState(() => _busyFetchLyrics = true);
-    try {
-      final audioFile = widget.repo.getAudioFile(song);
-      final res = await LyricsFetcher.resolveLocalTrackLyrics(
-        audioFile: audioFile,
-        title: song.title,
-        artist: song.artist,
-        durationSec: song.durationSec,
-      );
-      if (!mounted) return;
-      if (res == null || !res.found || (res.cues.isEmpty && res.rawLyrics.isEmpty)) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('No embedded ID3 lyrics or database match (LRCLIB / NetEase / Lyrics.ovh) found.'),
-          ),
-        );
-        return;
-      }
-      final latest = widget.repo.getById(song.id) ?? song;
-      final betterArtist = res.artist.isNotEmpty &&
-              (latest.artist.isEmpty ||
-                  latest.artist.toLowerCase() == 'local track' ||
-                  latest.artist.toLowerCase() == 'unknown')
-          ? res.artist
-          : latest.artist;
-      var updated = latest.copyWith(
-        artist: betterArtist,
-        rawLyrics: res.rawLyrics,
-        cues: res.cues,
-        timingSource: res.timingSource,
-        lyricsEngineVersion: LyricsEngine.currentVersion,
-        lyricsOrigin: LyricsEngine.originFromDbSource(res.source),
-        lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-        syncConfidence: res.synced ? 0.92 : null,
-        durationSec: latest.durationSec > 0 ? latest.durationSec : res.durationSec,
-        tracks: const {},
-      );
-      updated = await widget.repo.upsertSong(updated, urgentSync: true);
-      if (widget.sync.autoTranslateOnImport && widget.sync.geminiApiKey.isNotEmpty) {
-        updated = await MediaImporter.maybeAutoTranslateSong(
-          song: updated,
-          repo: widget.repo,
-          enabled: true,
-          targetLang: widget.sync.autoTranslateLang,
-          apiKey: widget.sync.geminiApiKey,
-          model: widget.sync.geminiModel,
-        );
-      }
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            res.synced
-                ? 'Loaded ${updated.cues.length} synced lines (${res.source})!'
-                : 'Loaded plain lyrics (${res.source}).',
-          ),
-        ),
-      );
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not fetch lyrics: $e')),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _busyFetchLyrics = false);
-    }
+    await _rescanSingleSong(song, mode: LyricsEngine.modeAiFull);
   }
 
   void _showVolumeSheet() {

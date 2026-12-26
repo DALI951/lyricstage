@@ -77,9 +77,7 @@ class MobileRescanController extends ChangeNotifier {
     results.clear();
     notifyListeners();
 
-    final usePc = sync.isPcPaired &&
-        (mode == LyricsEngine.modePcAutoAlign ||
-            mode == LyricsEngine.modeFreeUpgrade);
+    final usePc = sync.isPcPaired;
     var anyMutated = false;
 
     try {
@@ -192,7 +190,7 @@ class LyricsRescanSheet extends StatefulWidget {
 
 class _LyricsRescanSheetState extends State<LyricsRescanSheet> {
   late String _scope;
-  String _mode = LyricsEngine.modeFreeUpgrade;
+  String _mode = LyricsEngine.modeAiFull;
 
   @override
   void initState() {
@@ -394,7 +392,7 @@ class _LyricsRescanSheetState extends State<LyricsRescanSheet> {
 
                 // Mode selector
                 const Text(
-                  '2. Upgrade method',
+                  '2. AI analysis mode',
                   style: TextStyle(fontSize: 13, fontWeight: FontWeight.w800),
                 ),
                 const SizedBox(height: 6),
@@ -404,31 +402,22 @@ class _LyricsRescanSheetState extends State<LyricsRescanSheet> {
                   children: [
                     ChoiceChip(
                       label: Text(widget.sync.isPcPaired
-                          ? 'Free Smart (+ PC Align)'
-                          : 'Free Smart (DBs + YT Audit)'),
-                      selected: _mode == LyricsEngine.modeFreeUpgrade,
+                          ? 'AI Full Scan (Lyrics + Notes · PC/Phone)'
+                          : 'AI Full Scan (Lyrics + Timing + Notes)'),
+                      selected: _mode == LyricsEngine.modeAiFull,
                       onSelected: ctrl.running
                           ? null
                           : (_) =>
-                              setState(() => _mode = LyricsEngine.modeFreeUpgrade),
+                              setState(() => _mode = LyricsEngine.modeAiFull),
                     ),
                     ChoiceChip(
-                      label: const Text('Full Upgrade (+ Gemini AI)'),
-                      selected: _mode == LyricsEngine.modeFullAiUpgrade,
+                      label: const Text('AI Musical Notes Only'),
+                      selected: _mode == LyricsEngine.modeAiNotesOnly,
                       onSelected: ctrl.running
                           ? null
-                          : (_) =>
-                              setState(() => _mode = LyricsEngine.modeFullAiUpgrade),
+                          : (_) => setState(
+                              () => _mode = LyricsEngine.modeAiNotesOnly),
                     ),
-                    if (widget.sync.isPcPaired)
-                      ChoiceChip(
-                        label: const Text('PC Audio Auto-Align Only'),
-                        selected: _mode == LyricsEngine.modePcAutoAlign,
-                        onSelected: ctrl.running
-                            ? null
-                            : (_) =>
-                                setState(() => _mode = LyricsEngine.modePcAutoAlign),
-                      ),
                   ],
                 ),
                 const SizedBox(height: 8),

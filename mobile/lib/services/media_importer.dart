@@ -7,7 +7,6 @@ import 'gemini_client.dart';
 import 'library_repo.dart';
 import 'lyric_parser.dart';
 import 'lyrics_engine.dart';
-import 'lyrics_fetcher.dart';
 import 'phone_media_bridge.dart';
 
 final RegExp _uuidRe = RegExp(
@@ -652,31 +651,45 @@ class MediaImporter {
 
     song = repo.getById(song.id) ?? song;
     if (autoSync && audioFile != null && apiKey.isNotEmpty) {
-      onProgress?.call('Syncing vocals once with Gemini AI…');
+      onProgress?.call('AI analyzing vocals, timing & musical notes…');
       try {
-        final syncedCues = await GeminiClient.syncAudioLyrics(
+        final ai = await GeminiClient.analyzeAudioWithAi(
           apiKey: apiKey,
           model: model,
           audioFile: audioFile,
           mimeType: song.audioMime,
           title: song.title,
           rawLyrics: song.rawLyrics,
+          includeNotes: true,
         );
-        if (syncedCues.isNotEmpty) {
-          song = await repo.upsertSong(song.copyWith(
-            cues: syncedCues,
-            rawLyrics: song.rawLyrics.isNotEmpty
-                ? song.rawLyrics
-                : syncedCues.map((c) => c.text).join('\n'),
-            timingSource: 'ai-line',
+        final tsNow = DateTime.now().millisecondsSinceEpoch;
+        song = await repo.upsertSong(
+          song.copyWith(
+            cues: ai.cues,
+            noteCues: ai.noteCues.isNotEmpty ? ai.noteCues : song.noteCues,
+            musicalKey:
+                ai.musicalKey.isNotEmpty ? ai.musicalKey : song.musicalKey,
+            bpm: ai.bpm ?? song.bpm,
+            isInstrumental: ai.isInstrumental,
+            notesModel: ai.noteCues.isNotEmpty ? ai.modelUsed : song.notesModel,
+            notesUpdatedAt:
+                ai.noteCues.isNotEmpty ? tsNow : song.notesUpdatedAt,
+            rawLyrics: ai.cues.isNotEmpty
+                ? (song.rawLyrics.isNotEmpty
+                    ? song.rawLyrics
+                    : ai.cues.map((c) => c.text).join('\n'))
+                : '',
+            sourceLanguage: ai.language,
+            timingSource: ai.timingSource,
             lyricsEngineVersion: LyricsEngine.currentVersion,
-            lyricsOrigin: 'ai:line',
-            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-            syncConfidence: 0.88,
-            syncModel: model,
-          ), urgentSync: true);
-          return song;
-        }
+            lyricsOrigin: ai.isInstrumental ? 'ai:instrumental' : 'ai:line',
+            lyricsUpdatedAt: tsNow,
+            syncConfidence: 0.9,
+            syncModel: ai.modelUsed,
+          ),
+          urgentSync: true,
+        );
+        return song;
       } catch (_) {
         // Keep downloaded audio + BPM lyrics if Gemini call fails
       }
@@ -1401,98 +1414,48 @@ class MediaImporter {
       urgentSync: true,
     ));
 
-    // Fetch real synced DB lyrics first (LRCLIB / NetEase), then native YouTube subtitles!
-    if (updated.cues.isEmpty) {
-      onProgress?.call('Searching lyric databases (LRCLIB / NetEase)…');
-      try {
-        final db = await LyricsFetcher.resolveLocalTrackLyrics(
-          title: updated.title,
-          artist: updated.artist,
-          durationSec: updated.durationSec,
-        );
-        if (db != null && db.found && db.synced && db.cues.isNotEmpty) {
-          updated = await repo.upsertSong(updated.copyWith(
-            cues: db.cues,
-            rawLyrics: db.rawLyrics,
-            timingSource: db.timingSource,
-            lyricsEngineVersion: LyricsEngine.currentVersion,
-            lyricsOrigin: LyricsEngine.originFromDbSource(db.source),
-            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-            syncConfidence: 0.94,
-          ));
-          return (song: updated, musicPath: dl.musicDisplayPath);
-        }
-        if (db != null && db.found && db.rawLyrics.isNotEmpty) {
-          updated = await repo.upsertSong(updated.copyWith(
-            rawLyrics: db.rawLyrics,
-            cues: db.cues,
-            timingSource: 'bpm',
-            lyricsEngineVersion: LyricsEngine.currentVersion,
-            lyricsOrigin: LyricsEngine.originFromDbSource(db.source),
-            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-          ));
-        }
-      } catch (_) {}
-    }
-
-    if (updated.cues.isEmpty || updated.timingSource == 'bpm') {
-      onProgress?.call('Checking native YouTube subtitles…');
-      final cap = await _fetchCaptionsViaExplode(song.youtubeId);
-      final capNonMusic = cap.cues
-          .where((c) => !RegExp(r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$', caseSensitive: false)
-              .hasMatch(c.text.trim()))
-          .length;
-      if (cap.cues.isNotEmpty && capNonMusic >= 4 && (cap.tier == 'manual' || updated.timingSource != 'bpm')) {
-        updated = await repo.upsertSong(updated.copyWith(
-          cues: cap.cues,
-          rawLyrics: cap.cues.map((c) => c.text).join('\n'),
-          sourceLanguage: cap.lang,
-          timingSource: cap.tier == 'asr' ? 'yt-asr' : 'yt-cc',
-          lyricsEngineVersion: LyricsEngine.currentVersion,
-          lyricsOrigin: cap.tier == 'asr' ? 'yt:asr' : 'yt:cc',
-          lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-          syncConfidence: cap.tier == 'manual' ? 0.93 : 0.86,
-        ));
-        return (song: updated, musicPath: dl.musicDisplayPath);
-      }
-    }
-
-    // Align verified DB plain lyrics (or transcribe if truly zero DB/subtitles exist!)
+    // Pure AI-first analysis directly on the downloaded audio (lyrics + timing + musical notes!)
     if (autoTreatIfNoLyrics &&
-        (updated.cues.isEmpty || updated.timingSource == 'bpm') &&
-        apiKey.isNotEmpty) {
-      onProgress?.call(
-        updated.rawLyrics.isNotEmpty
-            ? 'Aligning verified database lyrics with Gemini AI…'
-            : 'No subtitles — syncing vocals with Gemini AI…',
-      );
+        apiKey.isNotEmpty &&
+        (updated.cues.isEmpty ||
+            updated.timingSource == 'bpm' ||
+            updated.timingSource == 'none')) {
+      onProgress?.call('AI listening to audio for lyrics, timing & musical notes…');
       try {
-        final synced = await GeminiClient.syncAudioLyrics(
+        final ai = await GeminiClient.analyzeAudioWithAi(
           apiKey: apiKey,
           model: model,
           audioFile: dl.file,
           mimeType: dl.mime,
           title: updated.title,
-          rawLyrics: updated.rawLyrics,
+          rawLyrics: '',
+          includeNotes: true,
         );
-        if (synced.isNotEmpty) {
-          final origin = updated.lyricsOrigin.startsWith('db:')
-              ? '${updated.lyricsOrigin.replaceFirst(RegExp(r'\+ai$'), '')}+ai'
-              : 'ai:line';
-          updated = await repo.upsertSong(updated.copyWith(
-            cues: synced,
-            rawLyrics: updated.rawLyrics.isNotEmpty
-                ? updated.rawLyrics
-                : synced.map((c) => c.text).join('\n'),
-            timingSource: 'ai-line',
+        final tsNow = DateTime.now().millisecondsSinceEpoch;
+        updated = await repo.upsertSong(
+          updated.copyWith(
+            cues: ai.cues,
+            noteCues: ai.noteCues.isNotEmpty ? ai.noteCues : updated.noteCues,
+            musicalKey:
+                ai.musicalKey.isNotEmpty ? ai.musicalKey : updated.musicalKey,
+            bpm: ai.bpm ?? updated.bpm,
+            isInstrumental: ai.isInstrumental,
+            notesModel:
+                ai.noteCues.isNotEmpty ? ai.modelUsed : updated.notesModel,
+            notesUpdatedAt:
+                ai.noteCues.isNotEmpty ? tsNow : updated.notesUpdatedAt,
+            rawLyrics: ai.cues.map((c) => c.text).join('\n'),
+            sourceLanguage: ai.language,
+            timingSource: ai.timingSource,
             lyricsEngineVersion: LyricsEngine.currentVersion,
-            lyricsOrigin: origin,
-            lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-            syncConfidence: 0.88,
-            syncModel: model,
-          ));
-          return (song: updated, musicPath: dl.musicDisplayPath);
-        }
+            lyricsOrigin: ai.isInstrumental ? 'ai:instrumental' : 'ai:line',
+            lyricsUpdatedAt: tsNow,
+            syncConfidence: 0.9,
+            syncModel: ai.modelUsed,
+          ),
+          urgentSync: true,
+        );
+        return (song: updated, musicPath: dl.musicDisplayPath);
       } catch (_) {}
     }
 
@@ -1539,75 +1502,22 @@ class MediaImporter {
     var lyricsOrigin = 'none';
     var durationSec = 0.0;
 
-    if (!skipCaptions) {
-      // 1) Check real lyric databases FIRST (LRCLIB / NetEase synced LRC) so we get accurate lyrics!
-      onProgress?.call('Checking lyric databases (LRCLIB / NetEase)…');
-      LocalLyricsResult? dbMatch;
-      try {
-        dbMatch = await LyricsFetcher.resolveLocalTrackLyrics(
-          title: title,
-          artist: artist,
-          durationSec: durationSec,
-        );
-      } catch (_) {}
-
-      if (dbMatch != null && dbMatch.found && dbMatch.synced && dbMatch.cues.isNotEmpty) {
-        cues = dbMatch.cues;
-        rawLyricsStr = dbMatch.rawLyrics;
-        timingSource = dbMatch.timingSource;
-        lyricsOrigin = LyricsEngine.originFromDbSource(dbMatch.source);
-      } else {
-        // 2) Check native YouTube captions (manual first, then filtered ASR)
-        final exCap = await _fetchCaptionsViaExplode(videoId);
-        List<LyricCue> ytCues = exCap.cues;
-        var ytLang = exCap.lang;
-        var ytTier = exCap.tier;
-        if (ytCues.isEmpty) {
-          try {
-            final wr = await http
-                .get(
-                  Uri.parse('https://www.youtube.com/watch?v=$videoId'),
-                  headers: _browserHeaders,
-                )
-                .timeout(const Duration(seconds: 15));
-            if (wr.statusCode == 200) {
-              final dm = RegExp(r'"lengthSeconds":"(\d+)"').firstMatch(wr.body);
-              if (dm != null) durationSec = double.tryParse(dm.group(1)!) ?? 0;
-              final cap = await fetchYouTubeCaptions(videoId, wr.body);
-              if (cap.cues.isNotEmpty) {
-                ytCues = cap.cues;
-                ytLang = cap.lang;
-                ytTier = cap.tier;
-              }
-            }
-          } catch (_) {}
-        }
-
-        final nonMusicCount = ytCues
-            .where((c) => !RegExp(r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$', caseSensitive: false)
-                .hasMatch(c.text.trim()))
-            .length;
-        final ytUsable = ytCues.isNotEmpty &&
-            nonMusicCount >= 4 &&
-            (ytCues.length < 4 || nonMusicCount / ytCues.length >= 0.45);
-
-        if (ytUsable && (ytTier == 'manual' || dbMatch == null || !dbMatch.found)) {
-          cues = ytCues;
-          rawLyricsStr = ytCues.map((c) => c.text).join('\n');
-          lang = ytLang;
-          timingSource = ytTier == 'asr' ? 'yt-asr' : 'yt-cc';
-          lyricsOrigin = ytTier == 'asr' ? 'yt:asr' : 'yt:cc';
-        } else if (dbMatch != null && dbMatch.found && dbMatch.rawLyrics.isNotEmpty) {
-          // Verified plain lyrics from DB -> pass into AI alignment instead of letting AI guess!
-          cues = dbMatch.cues;
-          rawLyricsStr = dbMatch.rawLyrics;
-          timingSource = 'bpm';
-          lyricsOrigin = LyricsEngine.originFromDbSource(dbMatch.source);
-        }
-      }
+    final existing = repo.findByExternalId('youtube', videoId);
+    final keepExistingAi = existing != null &&
+        (existing.timingSource == 'ai-word' ||
+            existing.timingSource == 'ai-line' ||
+            existing.timingSource == 'ai-youtube' ||
+            existing.timingSource == 'ai-instrumental' ||
+            existing.timingSource == 'manual') &&
+        (existing.cues.isNotEmpty || existing.noteCues.isNotEmpty);
+    if (keepExistingAi) {
+      cues = existing.cues;
+      rawLyricsStr = existing.rawLyrics;
+      lang = existing.sourceLanguage;
+      timingSource = existing.timingSource;
+      lyricsOrigin = existing.lyricsOrigin;
     }
 
-    final existing = repo.findByExternalId('youtube', videoId);
     final id = existing?.id ?? LibraryRepository.createId('yt');
     final now = DateTime.now().millisecondsSinceEpoch;
     var song = SongRecord(
@@ -1620,14 +1530,19 @@ class MediaImporter {
       title: title,
       artist: artist,
       durationSec: durationSec > 0 ? durationSec : (existing?.durationSec ?? 0),
+      bpm: existing?.bpm,
       rawLyrics: rawLyricsStr.isNotEmpty ? rawLyricsStr : cues.map((c) => c.text).join('\n'),
       cues: cues,
+      noteCues: keepExistingAi ? existing.noteCues : const [],
+      musicalKey: keepExistingAi ? existing.musicalKey : '',
+      isInstrumental: keepExistingAi ? existing.isInstrumental : false,
+      tracks: keepExistingAi ? existing.tracks : const {},
       sourceLanguage: lang,
       timingSource: timingSource,
       lyricsEngineVersion: LyricsEngine.currentVersion,
       lyricsOrigin: lyricsOrigin,
       lyricsUpdatedAt: now,
-      syncConfidence: cues.isNotEmpty && timingSource != 'bpm' ? 0.92 : null,
+      syncConfidence: keepExistingAi ? existing.syncConfidence : null,
       favorite: existing?.favorite ?? false,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
@@ -1723,77 +1638,43 @@ class MediaImporter {
     );
     song = saved ?? song;
 
-    // Auto-fetch embedded ID3/FLAC lyrics or free synced LRCLIB lyrics when none were provided!
-    if (song.rawLyrics.trim().isEmpty) {
-      final cachedFile = repo.getAudioFile(song);
-      onProgress?.call('Checking embedded ID3 tags & LRCLIB lyrics…');
-      try {
-        final found = await LyricsFetcher.resolveLocalTrackLyrics(
-          audioFile: cachedFile,
-          title: song.title,
-          artist: song.artist,
-          durationSec: song.durationSec,
-        );
-        if (found != null) {
-          final betterArtist = found.artist.isNotEmpty &&
-                  (song.artist.isEmpty ||
-                      song.artist.toLowerCase() == 'local track' ||
-                      song.artist.toLowerCase() == 'unknown')
-              ? found.artist
-              : song.artist;
-          if (found.found && found.cues.isNotEmpty) {
-            song = song.copyWith(
-              artist: betterArtist,
-              rawLyrics: found.rawLyrics,
-              cues: found.cues,
-              timingSource: found.timingSource,
-              lyricsEngineVersion: LyricsEngine.currentVersion,
-              lyricsOrigin: LyricsEngine.originFromDbSource(found.source),
-              lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-              durationSec: song.durationSec > 0 ? song.durationSec : found.durationSec,
-              syncConfidence: found.synced ? 0.92 : null,
-            );
-          } else if (betterArtist != song.artist) {
-            song = song.copyWith(artist: betterArtist);
-          }
-        }
-      } catch (_) {}
-    }
-
-    if (autoSync &&
-        apiKey.isNotEmpty &&
-        song.timingSource != 'lrclib' &&
-        song.timingSource != 'netease' &&
-        song.timingSource != 'id3-synced') {
+    // Pure AI-first analysis directly on the local audio file (lyrics + timing + musical notes!)
+    if (autoSync && apiKey.isNotEmpty) {
       final cachedFile = repo.getAudioFile(song);
       if (cachedFile != null) {
-        onProgress?.call('Syncing vocals once with Gemini AI…');
+        onProgress?.call('AI listening to audio for lyrics, timing & musical notes…');
         try {
-          final synced = await GeminiClient.syncAudioLyrics(
+          final ai = await GeminiClient.analyzeAudioWithAi(
             apiKey: apiKey,
             model: model,
             audioFile: cachedFile,
             mimeType: mime,
             title: song.title,
             rawLyrics: song.rawLyrics,
+            includeNotes: true,
           );
-          if (synced.isNotEmpty) {
-            final origin = song.lyricsOrigin.startsWith('db:')
-                ? '${song.lyricsOrigin.replaceFirst(RegExp(r'\+ai$'), '')}+ai'
-                : 'ai:line';
-            song = song.copyWith(
-              cues: synced,
-              rawLyrics: song.rawLyrics.isNotEmpty
-                  ? song.rawLyrics
-                  : synced.map((c) => c.text).join('\n'),
-              timingSource: 'ai-line',
-              lyricsEngineVersion: LyricsEngine.currentVersion,
-              lyricsOrigin: origin,
-              lyricsUpdatedAt: DateTime.now().millisecondsSinceEpoch,
-              syncConfidence: 0.88,
-              syncModel: model,
-            );
-          }
+          final tsNow = DateTime.now().millisecondsSinceEpoch;
+          song = song.copyWith(
+            cues: ai.cues,
+            noteCues: ai.noteCues.isNotEmpty ? ai.noteCues : song.noteCues,
+            musicalKey: ai.musicalKey.isNotEmpty ? ai.musicalKey : song.musicalKey,
+            bpm: ai.bpm ?? song.bpm,
+            isInstrumental: ai.isInstrumental,
+            notesModel: ai.noteCues.isNotEmpty ? ai.modelUsed : song.notesModel,
+            notesUpdatedAt: ai.noteCues.isNotEmpty ? tsNow : song.notesUpdatedAt,
+            rawLyrics: ai.cues.isNotEmpty
+                ? (song.rawLyrics.isNotEmpty
+                    ? song.rawLyrics
+                    : ai.cues.map((c) => c.text).join('\n'))
+                : '',
+            sourceLanguage: ai.language,
+            timingSource: ai.timingSource,
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+            lyricsOrigin: ai.isInstrumental ? 'ai:instrumental' : 'ai:line',
+            lyricsUpdatedAt: tsNow,
+            syncConfidence: 0.9,
+            syncModel: ai.modelUsed,
+          );
         } catch (_) {}
       }
     }
@@ -1987,11 +1868,11 @@ class MediaImporter {
     return song;
   }
 
-  /// Rescans ANY song (even if it already has lyrics) using the latest v2.7.1 engine:
-  ///   - Optional PC Turbo offload (`rescanViaPc`) when paired over Wi-Fi (gets FFmpeg auto-align!)
-  ///   - Multi-database lookup (LRCLIB synced -> NetEase -> embedded ID3 -> LRCLIB/Lyrics.ovh plain)
-  ///   - YouTube caption quality audit (prefers real DB or manual captions over broken auto-ASR)
-  ///   - Optional Gemini AI forced-alignment / transcription (`mode == LyricsEngine.modeFullAiUpgrade`)
+  /// Pure AI-First Rescan for ANY song (even if it already has lyrics):
+  ///   - Optional paired PC Turbo AI offload (`rescanViaPc`) over Wi-Fi (runs `gemini-transcribe-1` + `gemini-helium`!)
+  ///   - On-device Gemini AI audio analysis (`ai_full`: verbatim lyrics + timing + synced musical notes;
+  ///     `ai_notes_only`: synced musical notes, chords, instruments & key).
+  ///   - Automatically detects pure instrumentals and sets Notes Only!
   static Future<({
     SongRecord song,
     String status,
@@ -2003,9 +1884,9 @@ class MediaImporter {
   })> rescanSongLyrics({
     required SongRecord song,
     required LibraryRepository repo,
-    String mode = LyricsEngine.modeFreeUpgrade,
+    String mode = LyricsEngine.modeAiFull,
     String apiKey = '',
-    String model = 'gemini-3.5-flash-lite',
+    String model = 'gemini-helium',
     bool markAuditedAsCurrent = true,
     Future<SongRecord?> Function(SongRecord song, String mode)? rescanViaPc,
     void Function(String msg)? onProgress,
@@ -2014,12 +1895,15 @@ class MediaImporter {
     final beforeOrigin = LyricsEngine.inferOrigin(latest);
     final beforeVersion = latest.lyricsEngineVersion;
     final now = DateTime.now().millisecondsSinceEpoch;
+    final normMode = mode == LyricsEngine.modeAiNotesOnly
+        ? LyricsEngine.modeAiNotesOnly
+        : LyricsEngine.modeAiFull;
 
-    // 1) Optional paired PC Turbo Rescan (gets full FFmpeg vocal-onset auto-align + cadence sweep!)
+    // 1) Optional paired PC Turbo AI Rescan (gets `gemini-transcribe-1` word-level lock + 60s chunked audio!)
     if (rescanViaPc != null) {
       try {
-        onProgress?.call('Running PC Turbo engine on “${latest.title}”…');
-        final pcSong = await rescanViaPc(latest, mode);
+        onProgress?.call('Running PC Gemini AI engine on “${latest.title}”…');
+        final pcSong = await rescanViaPc(latest, normMode);
         if (pcSong != null) {
           final merged = await repo.upsertSong(
             pcSong.copyWith(
@@ -2039,26 +1923,17 @@ class MediaImporter {
             beforeVersion: beforeVersion,
             afterOrigin: afterOrigin,
             afterVersion: afterVersion,
-            detail:
-                'PC engine: ${LyricsEngine.formatOriginString(afterOrigin)} (${merged.cues.length} lines)',
+            detail: merged.isInstrumental
+                ? 'PC AI: Instrumental Notes (${merged.noteCues.length} phrases)'
+                : 'PC AI: ${merged.cues.length} lines · ${merged.noteCues.length} notes',
           );
         }
       } catch (_) {
-        if (mode == LyricsEngine.modePcAutoAlign) {
-          return (
-            song: latest,
-            status: 'failed',
-            beforeOrigin: beforeOrigin,
-            beforeVersion: beforeVersion,
-            afterOrigin: beforeOrigin,
-            afterVersion: beforeVersion,
-            detail: 'Paired PC unreachable for audio auto-align.',
-          );
-        }
+        // Fall through cleanly to on-device Gemini AI
       }
     }
 
-    if (mode == LyricsEngine.modePcAutoAlign) {
+    if (apiKey.trim().isEmpty) {
       return (
         song: latest,
         status: 'failed',
@@ -2066,23 +1941,22 @@ class MediaImporter {
         beforeVersion: beforeVersion,
         afterOrigin: beforeOrigin,
         afterVersion: beforeVersion,
-        detail: 'Pair with your PC on Wi-Fi to run FFmpeg vocal auto-align.',
+        detail: 'Add your Gemini API key in Sync tab to analyze audio with AI.',
       );
     }
 
     final audioFile = repo.getAudioFile(latest);
-
-    // 2) Query real lyric databases first (embedded ID3 + LRCLIB + NetEase + Lyrics.ovh)
-    onProgress?.call('Searching LRCLIB / NetEase / ID3 for “${latest.title}”…');
-    LocalLyricsResult? db;
-    try {
-      db = await LyricsFetcher.resolveLocalTrackLyrics(
-        audioFile: audioFile,
-        title: latest.title,
-        artist: latest.artist,
-        durationSec: latest.durationSec,
+    if (audioFile == null) {
+      return (
+        song: latest,
+        status: 'skipped',
+        beforeOrigin: beforeOrigin,
+        beforeVersion: beforeVersion,
+        afterOrigin: beforeOrigin,
+        afterVersion: beforeVersion,
+        detail: 'Download or attach audio first so Gemini AI can listen to it.',
       );
-    } catch (_) {}
+    }
 
     bool sameCueTexts(List<LyricCue> a, List<LyricCue> b) {
       if (a.length != b.length) return false;
@@ -2092,29 +1966,107 @@ class MediaImporter {
       return true;
     }
 
-    // 2a) Synced DB / ID3 hit -> immediate verified upgrade!
-    if (db != null && db.found && db.synced && db.cues.isNotEmpty) {
-      final afterOrigin = LyricsEngine.originFromDbSource(db.source);
-      final keepTracks = sameCueTexts(latest.cues, db.cues);
-      final betterArtist = db.artist.isNotEmpty &&
-              (latest.artist.isEmpty ||
-                  latest.artist.toLowerCase() == 'local track' ||
-                  latest.artist.toLowerCase() == 'unknown' ||
-                  latest.artist.toLowerCase() == 'youtube')
-          ? db.artist
-          : latest.artist;
+    // Notes-Only AI mode
+    if (normMode == LyricsEngine.modeAiNotesOnly) {
+      onProgress?.call('AI extracting musical notes for “${latest.title}”…');
+      try {
+        final notesRes = await GeminiClient.generateAudioNotes(
+          apiKey: apiKey.trim(),
+          model: model,
+          audioFile: audioFile,
+          mimeType: latest.audioMime,
+          title: latest.title,
+        );
+        final saved = await repo.upsertSong(
+          latest.copyWith(
+            noteCues: notesRes.noteCues,
+            musicalKey: notesRes.musicalKey.isNotEmpty
+                ? notesRes.musicalKey
+                : latest.musicalKey,
+            bpm: notesRes.bpm ?? latest.bpm,
+            notesModel: notesRes.modelUsed,
+            notesUpdatedAt: now,
+            isInstrumental: latest.cues.isEmpty && notesRes.isInstrumental
+                ? true
+                : latest.isInstrumental,
+            timingSource: latest.cues.isEmpty && notesRes.isInstrumental
+                ? 'ai-instrumental'
+                : latest.timingSource,
+            lyricsOrigin: latest.cues.isEmpty && notesRes.isInstrumental
+                ? 'ai:instrumental'
+                : latest.lyricsOrigin,
+            lyricsEngineVersion: LyricsEngine.currentVersion,
+          ),
+          triggerSync: false,
+        );
+        return (
+          song: saved,
+          status: 'upgraded',
+          beforeOrigin: beforeOrigin,
+          beforeVersion: beforeVersion,
+          afterOrigin: LyricsEngine.inferOrigin(saved),
+          afterVersion: LyricsEngine.currentVersion,
+          detail:
+              'AI Notes (${notesRes.noteCues.length} phrases${notesRes.musicalKey.isNotEmpty ? ' · ${notesRes.musicalKey}' : ''})',
+        );
+      } catch (e) {
+        return (
+          song: latest,
+          status: 'failed',
+          beforeOrigin: beforeOrigin,
+          beforeVersion: beforeVersion,
+          afterOrigin: beforeOrigin,
+          afterVersion: beforeVersion,
+          detail: 'AI notes error: ${e.toString().replaceFirst("Exception: ", "")}',
+        );
+      }
+    }
+
+    // Full Pure-AI Audio Analysis (verbatim lyrics + exact timing + synced musical notes!)
+    final isUserAuthored = latest.source == 'paste' ||
+        (latest.source == 'suno' &&
+            latest.rawLyrics.trim().isNotEmpty &&
+            latest.timingSource == 'bpm');
+    final guideLyrics = isUserAuthored ? latest.rawLyrics.trim() : '';
+
+    onProgress?.call('Gemini AI listening to “${latest.title}” for lyrics & notes…');
+    try {
+      final ai = await GeminiClient.analyzeAudioWithAi(
+        apiKey: apiKey.trim(),
+        model: model,
+        audioFile: audioFile,
+        mimeType: latest.audioMime,
+        title: latest.title,
+        rawLyrics: guideLyrics,
+        includeNotes: true,
+      );
+      final afterOrigin = ai.isInstrumental ? 'ai:instrumental' : 'ai:line';
+      final keepTracks = sameCueTexts(latest.cues, ai.cues);
       final saved = await repo.upsertSong(
         latest.copyWith(
-          artist: betterArtist,
-          rawLyrics: db.rawLyrics,
-          cues: db.cues,
-          timingSource: db.timingSource,
+          cues: ai.cues,
+          noteCues: ai.noteCues.isNotEmpty ? ai.noteCues : latest.noteCues,
+          musicalKey:
+              ai.musicalKey.isNotEmpty ? ai.musicalKey : latest.musicalKey,
+          bpm: ai.bpm ?? latest.bpm,
+          isInstrumental: ai.isInstrumental,
+          notesModel:
+              ai.noteCues.isNotEmpty ? ai.modelUsed : latest.notesModel,
+          notesUpdatedAt:
+              ai.noteCues.isNotEmpty ? now : latest.notesUpdatedAt,
+          rawLyrics: ai.cues.isNotEmpty
+              ? (guideLyrics.isNotEmpty
+                  ? guideLyrics
+                  : ai.cues.map((c) => c.text).join('\n'))
+              : '',
+          sourceLanguage: ai.language,
+          timingSource: ai.timingSource,
           lyricsEngineVersion: LyricsEngine.currentVersion,
           lyricsOrigin: afterOrigin,
           lyricsUpdatedAt: now,
-          syncConfidence: 0.94,
+          syncConfidence: 0.9,
+          syncModel: ai.modelUsed,
           syncOffsetMs: 0,
-          durationSec: latest.durationSec > 0 ? latest.durationSec : db.durationSec,
           tracks: keepTracks ? latest.tracks : const {},
         ),
         triggerSync: false,
@@ -2126,214 +2078,20 @@ class MediaImporter {
         beforeVersion: beforeVersion,
         afterOrigin: afterOrigin,
         afterVersion: LyricsEngine.currentVersion,
-        detail:
-            'Matched synced ${LyricsEngine.formatOriginString(afterOrigin)} (${db.cues.length} lines)',
+        detail: ai.isInstrumental
+            ? 'Instrumental · AI Notes (${ai.noteCues.length} phrases)'
+            : 'Gemini AI (${ai.cues.length} lines · ${ai.noteCues.length} notes)',
       );
-    }
-
-    // 3) YouTube caption audit (manual captions or usable ASR when no DB plain beat it)
-    if (latest.isYouTube) {
-      onProgress?.call('Auditing YouTube captions for “${latest.title}”…');
-      try {
-        final exCap = await _fetchCaptionsViaExplode(latest.youtubeId);
-        var capCues = exCap.cues;
-        var capLang = exCap.lang;
-        var capTier = exCap.tier;
-        if (capCues.isEmpty) {
-          final wr = await http
-              .get(
-                Uri.parse('https://www.youtube.com/watch?v=${latest.youtubeId}'),
-                headers: _browserHeaders,
-              )
-              .timeout(const Duration(seconds: 12));
-          if (wr.statusCode == 200) {
-            final fallback = await fetchYouTubeCaptions(latest.youtubeId, wr.body);
-            capCues = fallback.cues;
-            capLang = fallback.lang;
-            capTier = fallback.tier;
-          }
-        }
-        final nonMusic = capCues
-            .where((c) => !RegExp(
-                    r'^[\s♪♫]*(\[[^\]]+\]|\([^)]*music[^)]*\))[\s♪♫]*$',
-                    caseSensitive: false)
-                .hasMatch(c.text.trim()))
-            .length;
-        final ytUsable = capCues.isNotEmpty &&
-            nonMusic >= 4 &&
-            (capCues.length < 4 || nonMusic / capCues.length >= 0.45);
-        final preferYt = ytUsable &&
-            (capTier == 'manual' ||
-                (mode == LyricsEngine.modeFreeUpgrade &&
-                    (db == null || !db.found)));
-        if (preferYt) {
-          final afterOrigin = capTier == 'asr' ? 'yt:asr' : 'yt:cc';
-          final keepTracks = sameCueTexts(latest.cues, capCues);
-          final saved = await repo.upsertSong(
-            latest.copyWith(
-              cues: capCues,
-              rawLyrics: capCues.map((c) => c.text).join('\n'),
-              sourceLanguage: capLang,
-              timingSource: capTier == 'asr' ? 'yt-asr' : 'yt-cc',
-              lyricsEngineVersion: LyricsEngine.currentVersion,
-              lyricsOrigin: afterOrigin,
-              lyricsUpdatedAt: now,
-              syncConfidence: capTier == 'manual' ? 0.93 : 0.86,
-              syncOffsetMs: 0,
-              tracks: keepTracks ? latest.tracks : const {},
-            ),
-            triggerSync: false,
-          );
-          return (
-            song: saved,
-            status: 'upgraded',
-            beforeOrigin: beforeOrigin,
-            beforeVersion: beforeVersion,
-            afterOrigin: afterOrigin,
-            afterVersion: LyricsEngine.currentVersion,
-            detail:
-                'Audited ${LyricsEngine.formatOriginString(afterOrigin)} (${capCues.length} lines)',
-          );
-        }
-      } catch (_) {}
-    }
-
-    // 4) Full AI Upgrade mode: force-align verified DB plain lyrics (or transcribe audio!)
-    if (mode == LyricsEngine.modeFullAiUpgrade &&
-        apiKey.trim().isNotEmpty &&
-        audioFile != null) {
-      final hasDbPlain = db != null && db.found && db.rawLyrics.trim().isNotEmpty;
-      final guideLyrics = hasDbPlain
-          ? db.rawLyrics.trim()
-          : (latest.rawLyrics.trim().isNotEmpty &&
-                  (latest.timingSource == 'bpm' ||
-                      latest.source == 'suno' ||
-                      latest.source == 'paste'))
-              ? latest.rawLyrics.trim()
-              : '';
-      onProgress?.call(
-        hasDbPlain
-            ? 'AI aligning verified ${db.source} lyrics for “${latest.title}”…'
-            : 'AI syncing vocals for “${latest.title}”…',
-      );
-      try {
-        final synced = await GeminiClient.syncAudioLyrics(
-          apiKey: apiKey.trim(),
-          model: model,
-          audioFile: audioFile,
-          mimeType: latest.audioMime,
-          title: latest.title,
-          rawLyrics: guideLyrics,
-        );
-        if (synced.isNotEmpty) {
-          final afterOrigin = hasDbPlain
-              ? LyricsEngine.originFromDbSource(db.source, alignedWithAi: true)
-              : 'ai:line';
-          final keepTracks = sameCueTexts(latest.cues, synced);
-          final saved = await repo.upsertSong(
-            latest.copyWith(
-              cues: synced,
-              rawLyrics: guideLyrics.isNotEmpty
-                  ? guideLyrics
-                  : synced.map((c) => c.text).join('\n'),
-              timingSource: 'ai-line',
-              lyricsEngineVersion: LyricsEngine.currentVersion,
-              lyricsOrigin: afterOrigin,
-              lyricsUpdatedAt: now,
-              syncConfidence: hasDbPlain ? 0.92 : 0.88,
-              syncModel: model,
-              syncOffsetMs: 0,
-              tracks: keepTracks ? latest.tracks : const {},
-            ),
-            triggerSync: false,
-          );
-          return (
-            song: saved,
-            status: 'upgraded',
-            beforeOrigin: beforeOrigin,
-            beforeVersion: beforeVersion,
-            afterOrigin: afterOrigin,
-            afterVersion: LyricsEngine.currentVersion,
-            detail: hasDbPlain
-                ? 'Aligned verified ${db.source} lyrics with Gemini AI (${synced.length} lines)'
-                : 'Synced vocals with Gemini AI (${synced.length} lines)',
-          );
-        }
-      } catch (e) {
-        return (
-          song: latest,
-          status: 'failed',
-          beforeOrigin: beforeOrigin,
-          beforeVersion: beforeVersion,
-          afterOrigin: beforeOrigin,
-          afterVersion: beforeVersion,
-          detail: 'AI sync error: ${e.toString().replaceFirst("Exception: ", "")}',
-        );
-      }
-    }
-
-    // 5) Plain DB lyrics fallback ONLY if song previously had no lyrics at all
-    if (db != null &&
-        db.found &&
-        db.rawLyrics.trim().isNotEmpty &&
-        latest.cues.isEmpty) {
-      final afterOrigin = LyricsEngine.originFromDbSource(db.source);
-      final saved = await repo.upsertSong(
-        latest.copyWith(
-          rawLyrics: db.rawLyrics,
-          cues: db.cues,
-          timingSource: 'bpm',
-          lyricsEngineVersion: LyricsEngine.currentVersion,
-          lyricsOrigin: afterOrigin,
-          lyricsUpdatedAt: now,
-        ),
-        triggerSync: false,
-      );
+    } catch (e) {
       return (
-        song: saved,
-        status: 'upgraded',
-        beforeOrigin: beforeOrigin,
-        beforeVersion: beforeVersion,
-        afterOrigin: afterOrigin,
-        afterVersion: LyricsEngine.currentVersion,
-        detail: 'Loaded plain ${LyricsEngine.formatOriginString(afterOrigin)} lyrics',
-      );
-    }
-
-    // 6) Audited existing lyrics — mark as checked under current engine version if requested
-    if (markAuditedAsCurrent &&
-        LyricsEngine.isOutdated(latest) &&
-        latest.cues.isNotEmpty) {
-      final saved = await repo.upsertSong(
-        latest.copyWith(
-          lyricsEngineVersion: LyricsEngine.currentVersion,
-          lyricsOrigin: beforeOrigin,
-          lyricsUpdatedAt: now,
-        ),
-        triggerSync: false,
-      );
-      return (
-        song: saved,
-        status: 'unchanged',
+        song: latest,
+        status: 'failed',
         beforeOrigin: beforeOrigin,
         beforeVersion: beforeVersion,
         afterOrigin: beforeOrigin,
-        afterVersion: LyricsEngine.currentVersion,
-        detail:
-            'Kept ${LyricsEngine.formatOriginString(beforeOrigin)} (audited v${LyricsEngine.currentVersion})',
+        afterVersion: beforeVersion,
+        detail: 'AI sync error: ${e.toString().replaceFirst("Exception: ", "")}',
       );
     }
-
-    return (
-      song: latest,
-      status: 'unchanged',
-      beforeOrigin: beforeOrigin,
-      beforeVersion: beforeVersion,
-      afterOrigin: beforeOrigin,
-      afterVersion: beforeVersion,
-      detail: latest.cues.isEmpty
-          ? 'No DB/caption match found (try Full AI mode with audio)'
-          : 'Already up to date (${LyricsEngine.formatOriginString(beforeOrigin)})',
-    );
   }
 }

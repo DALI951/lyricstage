@@ -4,7 +4,7 @@ import '../models/song.dart';
 /// Mirrors `server/lib/lyrics-engine.js` 1:1 so PC, Cloud, and Android agree on
 /// engine versions, provenance labels, outdated detection, and rescan scopes.
 class LyricsEngine {
-  static const String currentVersion = '2.7.1';
+  static const String currentVersion = '2.8.0';
 
   static const String policyNewOnly = 'new_only';
   static const String policyAutoUpgrade = 'auto_upgrade_outdated';
@@ -15,6 +15,8 @@ class LyricsEngine {
   static const String scopeMissing = 'missing';
   static const String scopeSelected = 'selected';
 
+  static const String modeAiFull = 'ai_full';
+  static const String modeAiNotesOnly = 'ai_notes_only';
   static const String modeFreeUpgrade = 'free_upgrade';
   static const String modeFullAiUpgrade = 'full_ai_upgrade';
   static const String modePcAutoAlign = 'realign_only';
@@ -87,6 +89,8 @@ class LyricsEngine {
         return 'ai:word';
       case 'ai-line':
         return 'ai:line';
+      case 'ai-instrumental':
+        return 'ai:instrumental';
       case 'ai-hybrid':
         return 'yt:asr+ai-gap';
       case 'ai-youtube':
@@ -232,9 +236,11 @@ class LyricsEngine {
       'yt:cc': 'YT Captions',
       'yt:asr': 'YT Auto-ASR',
       'yt:asr+ai-gap': 'YT ASR + AI Gaps',
-      'ai:word': 'Gemini AI',
-      'ai:line': 'Gemini Line',
-      'ai:youtube': 'Gemini YT',
+      'ai:word': 'Gemini AI Word',
+      'ai:line': 'Gemini AI Audio',
+      'ai:audio': 'Gemini AI Audio',
+      'ai:instrumental': 'AI Instrumental Notes',
+      'ai:youtube': 'Gemini AI YT',
       'manual:tap-sync': 'Tap-Synced',
       'manual:edit': 'Manual Edit',
       'manual:subtitle-import': 'Subtitle File',

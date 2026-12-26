@@ -605,6 +605,19 @@ class LibraryRepository extends ChangeNotifier {
     final hasAudio = hasLocalAudio(local);
     final hasCover = getCoverFile(local) != null;
 
+    final winnerNotesTs = winner.notesUpdatedAt ?? 0;
+    final loserNotesTs = loser.notesUpdatedAt ?? 0;
+    final keepLoserNotes = loser.noteCues.isNotEmpty &&
+        (winner.noteCues.isEmpty || loserNotesTs > winnerNotesTs);
+    final mergedNoteCues = keepLoserNotes
+        ? loser.noteCues
+        : (winner.noteCues.isNotEmpty ? winner.noteCues : loser.noteCues);
+    final mergedCues = keepLoserCues
+        ? loser.cues
+        : (winner.cues.isNotEmpty ? winner.cues : loser.cues);
+    final mergedNotesTs =
+        winnerNotesTs > loserNotesTs ? winnerNotesTs : loserNotesTs;
+
     return SongRecord(
       id: local.id,
       source: winner.source,
@@ -640,9 +653,23 @@ class LibraryRepository extends ChangeNotifier {
       rawLyrics: keepLoserCues
           ? (loser.rawLyrics.isNotEmpty ? loser.rawLyrics : winner.rawLyrics)
           : (winner.rawLyrics.isNotEmpty ? winner.rawLyrics : loser.rawLyrics),
-      cues: keepLoserCues
-          ? loser.cues
-          : (winner.cues.isNotEmpty ? winner.cues : loser.cues),
+      cues: mergedCues,
+      noteCues: mergedNoteCues,
+      musicalKey: (keepLoserNotes ? loser.musicalKey : winner.musicalKey)
+              .isNotEmpty
+          ? (keepLoserNotes ? loser.musicalKey : winner.musicalKey)
+          : (loser.musicalKey.isNotEmpty
+              ? loser.musicalKey
+              : winner.musicalKey),
+      isInstrumental:
+          mergedCues.isEmpty && (winner.isInstrumental || loser.isInstrumental),
+      notesModel: (keepLoserNotes ? loser.notesModel : winner.notesModel)
+              .isNotEmpty
+          ? (keepLoserNotes ? loser.notesModel : winner.notesModel)
+          : (loser.notesModel.isNotEmpty
+              ? loser.notesModel
+              : winner.notesModel),
+      notesUpdatedAt: mergedNotesTs > 0 ? mergedNotesTs : null,
       tracks: _mergeTrackMaps(
         keepLoserCues ? loser.tracks : winner.tracks,
         keepLoserCues ? winner.tracks : loser.tracks,
