@@ -2465,12 +2465,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         tooltip: 'Play now',
                         icon: const Icon(Icons.play_arrow_rounded),
                         onPressed: () {
-                          widget.player.setQueue(
-                            activePl != null
-                                ? activePl.songIds
-                                : filtered.map((x) => x.id),
-                            startId: s.id,
-                          );
+                          // Never shrink the playback queue to a 1-song search result!
+                          final ctxIds = activePl != null
+                              ? activePl.songIds
+                              : (_search.trim().isEmpty && filtered.length > 1
+                                  ? filtered.map((x) => x.id)
+                                  : null);
+                          if (ctxIds != null) {
+                            widget.player.setQueue(ctxIds, startId: s.id);
+                          }
                           widget.player.playSong(s.id);
                           _openStageTab();
                         },

@@ -72,6 +72,7 @@ class PlayerController extends ChangeNotifier {
   final PlaybackQueue _queue = PlaybackQueue();
   bool _advancing = false;
   int _playEpoch = 0;
+  int _armedCompletionEpoch = -1;
   int _completedEpoch = -1;
 
   /// High-frequency (~50fps) playback clock notifiers so ONLY the seek slider
@@ -315,8 +316,17 @@ class PlayerController extends ChangeNotifier {
     _audio.playerStateStream.listen((st) {
       if (isPlayingYouTube || _isBpmTimer) return;
       if (st.processingState == ProcessingState.completed) {
-        if (_completedEpoch == _playEpoch) return;
+        // Ignore stale `completed` emissions triggered while switching/pausing
+        // the previous track (e.g. pausing an ended ExoPlayer emits
+        // `playing: false, completed` AFTER `_playEpoch++` which previously
+        // poisoned `_completedEpoch` and blocked Track 2 -> Track 3 auto-next!).
+        if (_armedCompletionEpoch != _playEpoch ||
+            _completedEpoch == _playEpoch ||
+            _audio.processingState != ProcessingState.completed) {
+          return;
+        }
         _completedEpoch = _playEpoch;
+        _armedCompletionEpoch = -1;
         unawaited(_handleTrackEnded());
         return;
       }
@@ -834,7 +844,10 @@ class PlayerController extends ChangeNotifier {
     needsAudioFile = false;
     final clampedStart = max(0.0, startSec);
 
-    if (!forceRestart && _playingSongId == song.id && (isPlaying || _audio.duration != null)) {
+    if (!forceRestart &&
+        _playingSongId == song.id &&
+        _audio.processingState != ProcessingState.completed &&
+        (isPlaying || _audio.duration != null)) {
       _viewedSongId = song.id;
       _ensureQueueIndex(song.id);
       if (clampedStart > 0) await seekTo(clampedStart);
@@ -844,7 +857,12 @@ class PlayerController extends ChangeNotifier {
     }
 
     _userTookControl();
+    // Disarm completion detection BEFORE incrementing epoch / pausing previous
+    // player so any trailing `ProcessingState.completed` event from the prior
+    // song can NEVER poison `_completedEpoch` for the newly loading track.
+    _armedCompletionEpoch = -1;
     _playEpoch++;
+    final myEpoch = _playEpoch;
     _smartTrimTriggeredSongId = null;
     _smartFadeActive = false;
     if (_playingSongId != song.id) {
@@ -854,8 +872,10 @@ class PlayerController extends ChangeNotifier {
     // Pause previous engine cleanly WITHOUT calling `_audio.stop()` —
     // `just_audio.stop()` transitions to `ProcessingState.idle`, which causes
     // `audio_service` to deactivate the MediaSession & kill AOD controls.
+    // Skip pausing when already `completed` so ExoPlayer doesn't re-emit a
+    // redundant `(playing: false, completed)` event during track handoff.
     await ytBridge.pause?.call();
-    if (_audio.playing) {
+    if (_audio.playing && _audio.processingState != ProcessingState.completed) {
       await _audio.pause();
     }
     isPlaying = false;
@@ -967,6 +987,11 @@ class PlayerController extends ChangeNotifier {
           await _audio.seek(Duration(milliseconds: (clampedStart * 1000).round()));
         }
         _resetAudioClockAnchor(clampedStart);
+        // Only arm track-end auto-advance if this playSong call is still the
+        // active epoch (user didn't switch tracks while loading).
+        if (myEpoch != _playEpoch || _playingSongId != id) {
+          return;
+        }
         // IMPORTANT: Do NOT await `_audio.play()` — in `just_audio`, the returned Future
         // stays pending until playback is paused or reaches the end of the track!
         unawaited(
@@ -976,6 +1001,7 @@ class PlayerController extends ChangeNotifier {
             notifyListeners();
           }),
         );
+        _armedCompletionEpoch = myEpoch;
         isPlaying = true;
         needsAudioFile = false;
         _maybeRecordPlay();
@@ -1041,14 +1067,23 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_audio.processingState == ProcessingState.idle) {
-      await playSong(deck.id, startSec: currentSec);
+    if (_audio.processingState == ProcessingState.idle ||
+        _audio.processingState == ProcessingState.completed) {
+      await playSong(
+        deck.id,
+        startSec: _audio.processingState == ProcessingState.completed
+            ? 0
+            : currentSec,
+        forceRestart: _audio.processingState == ProcessingState.completed,
+      );
       return;
     }
     if (_audio.playing) {
       await _audio.pause();
       isPlaying = false;
     } else {
+      _armedCompletionEpoch = _playEpoch;
+      if (_completedEpoch == _playEpoch) _completedEpoch = -1;
       unawaited(
         _audio.play().catchError((Object e) {
           isPlaying = false;
@@ -1075,6 +1110,11 @@ class PlayerController extends ChangeNotifier {
       await ytBridge.seekTo?.call(clamped);
     } else if (!_isBpmTimer && _audio.processingState != ProcessingState.idle) {
       await _audio.seek(Duration(milliseconds: (clamped * 1000).round()));
+      // Re-arm completion when seeking back before track end so auto-next works again.
+      if (maxD <= 0 || clamped < maxD - 0.5) {
+        _armedCompletionEpoch = _playEpoch;
+        if (_completedEpoch == _playEpoch) _completedEpoch = -1;
+      }
     }
     _publishSessionState();
     unawaited(persistPlaybackState(force: true));
