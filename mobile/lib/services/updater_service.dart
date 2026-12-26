@@ -82,7 +82,7 @@ class UpdaterService {
   /// Real installed version. The CI release build passes `--dart-define=APP_VERSION=x.y.z`
   /// (read from pubspec.yaml); the literal here is only the local/dev fallback.
   static const String currentVersion = String.fromEnvironment(
-    'APP_VERSION', defaultValue: '2.6.7',
+    'APP_VERSION', defaultValue: '2.6.8',
   );
   static const String githubRepo = 'DALI951/lyricstage';
 
