@@ -182,11 +182,15 @@ export async function ensureSongAudioAsMp3AndMirror(
     });
     if (res && res.sizeBytes >= 4096) {
       removeOtherVariantFiles(mediaDir, 'audio', 'audio.mp3');
-      song = updateSong(song.id, {
-        audioFile: 'audio.mp3',
-        audioMime: 'audio/mpeg',
-        audioUrl: makeMediaUrl(song.id, 'audio.mp3'),
-      });
+      song = updateSong(
+        song.id,
+        {
+          audioFile: 'audio.mp3',
+          audioMime: 'audio/mpeg',
+          audioUrl: makeMediaUrl(song.id, 'audio.mp3'),
+        },
+        { touchUpdatedAt: false }
+      );
       curPath = targetMp3;
       converted = true;
     }
@@ -239,13 +243,17 @@ export async function linkMissingAudioFromMusicFolder(
       fs.copyFileSync(found.fullPath, dest);
       removeOtherVariantFiles(mediaDir, 'audio', fileName);
 
-      let upd = updateSong(s.id, {
-        audioFile: fileName,
-        audioMime: found.mimeType || MUSIC_MIME_BY_EXT[found.ext] || 'audio/mpeg',
-        audioUrl: makeMediaUrl(s.id, fileName),
-        audioSource: s.audioSource && s.audioSource !== 'embed' ? s.audioSource : 'music-folder',
-        audioProtected: false,
-      });
+      let upd = updateSong(
+        s.id,
+        {
+          audioFile: fileName,
+          audioMime: found.mimeType || MUSIC_MIME_BY_EXT[found.ext] || 'audio/mpeg',
+          audioUrl: makeMediaUrl(s.id, fileName),
+          audioSource: s.audioSource && s.audioSource !== 'embed' ? s.audioSource : 'music-folder',
+          audioProtected: false,
+        },
+        { touchUpdatedAt: false }
+      );
       if (convertToMp3 && found.ext !== '.mp3' && findFfmpegBinary()) {
         const res = await ensureSongAudioAsMp3AndMirror(s.id, {
           convertToMp3: true,
@@ -537,15 +545,19 @@ export async function syncWithCloudDb({
             fetchImpl
           );
           if (dl) {
-            updateSong(localSong.id, {
-              audioFile: dl.fileName,
-              audioMime: dl.mimeType,
-              audioUrl: makeMediaUrl(localSong.id, dl.fileName),
-              audioSource: localSong.audioSource && localSong.audioSource !== 'embed'
-                ? localSong.audioSource
-                : 'cloud-db',
-              audioProtected: false,
-            });
+            updateSong(
+              localSong.id,
+              {
+                audioFile: dl.fileName,
+                audioMime: dl.mimeType,
+                audioUrl: makeMediaUrl(localSong.id, dl.fileName),
+                audioSource: localSong.audioSource && localSong.audioSource !== 'embed'
+                  ? localSong.audioSource
+                  : 'cloud-db',
+                audioProtected: false,
+              },
+              { touchUpdatedAt: false }
+            );
             const mRes = await ensureSongAudioAsMp3AndMirror(localSong.id, {
               convertToMp3,
               mirrorToMusic,
@@ -611,10 +623,14 @@ export async function syncWithCloudDb({
             fetchImpl
           );
           if (dl) {
-            updateSong(localSong.id, {
-              coverFile: dl.fileName,
-              coverUrl: makeMediaUrl(localSong.id, dl.fileName),
-            });
+            updateSong(
+              localSong.id,
+              {
+                coverFile: dl.fileName,
+                coverUrl: makeMediaUrl(localSong.id, dl.fileName),
+              },
+              { touchUpdatedAt: false }
+            );
             dlCovers++;
           }
         } catch {}
@@ -773,13 +789,17 @@ async function syncWithLocalDriveFolder(driveDir, { mirrorToMusic = true } = {})
       const fname = `audio${driveAudioExt}`;
       const dest = path.join(lDir, fname);
       fs.copyFileSync(driveAudioPath, dest);
-      updateSong(s.id, {
-        audioFile: fname,
-        audioMime: MUSIC_MIME_BY_EXT[driveAudioExt] || 'audio/mpeg',
-        audioUrl: makeMediaUrl(s.id, fname),
-        audioSource: s.audioSource && s.audioSource !== 'embed' ? s.audioSource : 'drive-backup',
-        audioProtected: false,
-      });
+      updateSong(
+        s.id,
+        {
+          audioFile: fname,
+          audioMime: MUSIC_MIME_BY_EXT[driveAudioExt] || 'audio/mpeg',
+          audioUrl: makeMediaUrl(s.id, fname),
+          audioSource: s.audioSource && s.audioSource !== 'embed' ? s.audioSource : 'drive-backup',
+          audioProtected: false,
+        },
+        { touchUpdatedAt: false }
+      );
       if (mirrorToMusic) {
         await ensureSongAudioAsMp3AndMirror(s.id, { convertToMp3: false, mirrorToMusic: true });
       }
@@ -810,7 +830,7 @@ async function syncWithLocalDriveFolder(driveDir, { mirrorToMusic = true } = {})
       const cName = `cover${cExt}`;
       const lDir = ensureSongMediaDir(s.id);
       fs.copyFileSync(driveCoverPath, path.join(lDir, cName));
-      updateSong(s.id, { coverFile: cName, coverUrl: makeMediaUrl(s.id, cName) });
+      updateSong(s.id, { coverFile: cName, coverUrl: makeMediaUrl(s.id, cName) }, { touchUpdatedAt: false });
     } else if (hasLocalCover && !driveCoverPath) {
       fs.mkdirSync(driveSongDir, { recursive: true });
       const cExt = path.extname(localCover).toLowerCase() || '.jpg';
@@ -867,13 +887,17 @@ async function syncWithDriveWebApp(webAppUrl, token, { mirrorToMusic = true, fet
             const fname = `audio${ext}`;
             const lDir = ensureSongMediaDir(s.id);
             fs.writeFileSync(path.join(lDir, fname), buf);
-            updateSong(s.id, {
-              audioFile: fname,
-              audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
-              audioUrl: makeMediaUrl(s.id, fname),
-              audioSource: 'drive-backup',
-              audioProtected: false,
-            });
+            updateSong(
+              s.id,
+              {
+                audioFile: fname,
+                audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
+                audioUrl: makeMediaUrl(s.id, fname),
+                audioSource: 'drive-backup',
+                audioProtected: false,
+              },
+              { touchUpdatedAt: false }
+            );
             if (mirrorToMusic) {
               await ensureSongAudioAsMp3AndMirror(s.id, { convertToMp3: false, mirrorToMusic: true });
             }
@@ -1023,13 +1047,17 @@ export async function tryRecoverSongAudioFromStorage(
         const fname = `audio${fromMusic.ext}`;
         fs.copyFileSync(fromMusic.fullPath, path.join(mediaDir, fname));
         removeOtherVariantFiles(mediaDir, 'audio', fname);
-        updateSong(song.id, {
-          audioFile: fname,
-          audioMime: fromMusic.mimeType,
-          audioUrl: makeMediaUrl(song.id, fname),
-          audioSource: 'music-folder',
-          audioProtected: false,
-        });
+        updateSong(
+          song.id,
+          {
+            audioFile: fname,
+            audioMime: fromMusic.mimeType,
+            audioUrl: makeMediaUrl(song.id, fname),
+            audioSource: 'music-folder',
+            audioProtected: false,
+          },
+          { touchUpdatedAt: false }
+        );
         const res = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3, mirrorToMusic });
         return { source: 'music-folder', song: res.song, musicMirror: res.musicMirror };
       }
@@ -1048,13 +1076,17 @@ export async function tryRecoverSongAudioFromStorage(
       fetchImpl
     ).catch(() => null);
     if (dl) {
-      updateSong(song.id, {
-        audioFile: dl.fileName,
-        audioMime: dl.mimeType,
-        audioUrl: makeMediaUrl(song.id, dl.fileName),
-        audioSource: 'cloud-db',
-        audioProtected: false,
-      });
+      updateSong(
+        song.id,
+        {
+          audioFile: dl.fileName,
+          audioMime: dl.mimeType,
+          audioUrl: makeMediaUrl(song.id, dl.fileName),
+          audioSource: 'cloud-db',
+          audioProtected: false,
+        },
+        { touchUpdatedAt: false }
+      );
       const res = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3, mirrorToMusic });
       return { source: 'cloud-db', song: res.song, musicMirror: res.musicMirror };
     }
@@ -1072,13 +1104,17 @@ export async function tryRecoverSongAudioFromStorage(
         const mediaDir = ensureSongMediaDir(song.id);
         fs.copyFileSync(path.join(sd, f), path.join(mediaDir, `audio${ext}`));
         removeOtherVariantFiles(mediaDir, 'audio', `audio${ext}`);
-        updateSong(song.id, {
-          audioFile: `audio${ext}`,
-          audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
-          audioUrl: makeMediaUrl(song.id, `audio${ext}`),
-          audioSource: 'drive-backup',
-          audioProtected: false,
-        });
+        updateSong(
+          song.id,
+          {
+            audioFile: `audio${ext}`,
+            audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
+            audioUrl: makeMediaUrl(song.id, `audio${ext}`),
+            audioSource: 'drive-backup',
+            audioProtected: false,
+          },
+          { touchUpdatedAt: false }
+        );
         const res = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3, mirrorToMusic });
         return { source: 'drive-backup', song: res.song, musicMirror: res.musicMirror };
       }
@@ -1104,13 +1140,17 @@ export async function tryRecoverSongAudioFromStorage(
           const mediaDir = ensureSongMediaDir(song.id);
           fs.writeFileSync(path.join(mediaDir, fname), buf);
           removeOtherVariantFiles(mediaDir, 'audio', fname);
-          updateSong(song.id, {
-            audioFile: fname,
-            audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
-            audioUrl: makeMediaUrl(song.id, fname),
-            audioSource: 'drive-backup',
-            audioProtected: false,
-          });
+          updateSong(
+            song.id,
+            {
+              audioFile: fname,
+              audioMime: MUSIC_MIME_BY_EXT[ext] || 'audio/mpeg',
+              audioUrl: makeMediaUrl(song.id, fname),
+              audioSource: 'drive-backup',
+              audioProtected: false,
+            },
+            { touchUpdatedAt: false }
+          );
           const res = await ensureSongAudioAsMp3AndMirror(song.id, { convertToMp3, mirrorToMusic });
           return { source: 'drive-backup', song: res.song, musicMirror: res.musicMirror };
         }

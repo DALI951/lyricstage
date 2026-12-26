@@ -1351,7 +1351,10 @@ app.patch('/api/songs/:id', (req, res) => {
     });
   }
 
-  const updated = updateSong(existing.id, patch);
+  const patchKeys = Object.keys(patch);
+  const onlyHousekeeping =
+    patchKeys.length > 0 && patchKeys.every((k) => k === 'durationSec');
+  const updated = updateSong(existing.id, patch, { touchUpdatedAt: !onlyHousekeeping });
   res.json({ song: updated });
 });
 
@@ -1417,13 +1420,17 @@ app.get('/api/songs/:id/audio/download', async (req, res) => {
     if (!hasFile() && song.source === 'youtube' && song.youtubeId) {
       const mediaDir = ensureSongMediaDir(song.id);
       const audio = await downloadYouTubeAudio(song.youtubeId, mediaDir, { preferMp3: true });
-      song = updateSong(song.id, {
-        audioFile: audio.fileName,
-        audioMime: audio.mimeType,
-        audioUrl: mediaUrl(song.id, audio.fileName),
-        audioSource: 'yt-download',
-        audioProtected: false,
-      });
+      song = updateSong(
+        song.id,
+        {
+          audioFile: audio.fileName,
+          audioMime: audio.mimeType,
+          audioUrl: mediaUrl(song.id, audio.fileName),
+          audioSource: 'yt-download',
+          audioProtected: false,
+        },
+        { touchUpdatedAt: false }
+      );
     }
     if (!hasFile()) {
       return res.status(404).json({ error: 'No audio file cached for this track yet.' });
@@ -3252,7 +3259,7 @@ app.post('/api/songs/:id/audio-cadence', async (req, res) => {
     const { cues, refinedCount } = await refineCuesWithAudioCadence(song.cues, audioPath, {
       overwriteExistingBeats: Boolean(req.body?.force),
     });
-    const updated = updateSong(song.id, { cues });
+    const updated = updateSong(song.id, { cues }, { touchUpdatedAt: false });
     res.json({ ok: true, refinedCount, song: updated });
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Audio cadence analysis failed.' });
@@ -3640,13 +3647,17 @@ app.post('/api/sync/songs/:id/audio', requireSyncAuth, upload.single('audio'), a
     if (!req.file) return res.status(400).json({ error: 'Missing audio file.' });
     const mediaDir = ensureSongMediaDir(song.id);
     const saved = saveUploadedBuffer(mediaDir, 'audio', req.file, '.mp3', ALLOWED_AUDIO_EXTS);
-    let updated = updateSong(song.id, {
-      audioFile: saved.fileName,
-      audioMime: saved.mimeType,
-      audioUrl: mediaUrl(song.id, saved.fileName),
-      audioSource: song.audioSource || 'upload',
-      audioProtected: false,
-    });
+    let updated = updateSong(
+      song.id,
+      {
+        audioFile: saved.fileName,
+        audioMime: saved.mimeType,
+        audioUrl: mediaUrl(song.id, saved.fileName),
+        audioSource: song.audioSource || 'upload',
+        audioProtected: false,
+      },
+      { touchUpdatedAt: false }
+    );
     const prep = await ensureSongAudioAsMp3AndMirror(song.id, {
       convertToMp3: true,
       mirrorToMusic: true,
@@ -3675,10 +3686,14 @@ app.post('/api/sync/songs/:id/cover', requireSyncAuth, upload.single('cover'), (
     if (!req.file) return res.status(400).json({ error: 'Missing cover image.' });
     const mediaDir = ensureSongMediaDir(song.id);
     const saved = saveUploadedBuffer(mediaDir, 'cover', req.file, '.jpg', ALLOWED_IMAGE_EXTS);
-    const updated = updateSong(song.id, {
-      coverFile: saved.fileName,
-      coverUrl: mediaUrl(song.id, saved.fileName),
-    });
+    const updated = updateSong(
+      song.id,
+      {
+        coverFile: saved.fileName,
+        coverUrl: mediaUrl(song.id, saved.fileName),
+      },
+      { touchUpdatedAt: false }
+    );
     res.json({ ok: true, fileName: saved.fileName, song: updated });
   } catch (err) {
     res.status(400).json({ error: err?.message || 'Cover upload failed.' });
@@ -3724,12 +3739,16 @@ app.post('/api/sync/fetch-audio', requireSyncAuth, async (req, res) => {
       if (!vid) return res.status(400).json({ error: 'Missing valid YouTube video ID.' });
       downloaded = await downloadYouTubeAudio(vid, targetDir, { preferMp3: true });
       if (existing && downloaded?.fileName) {
-        updateSong(existing.id, {
-          audioFile: downloaded.fileName,
-          audioMime: downloaded.mimeType || 'audio/mpeg',
-          audioUrl: mediaUrl(existing.id, downloaded.fileName),
-          audioSource: 'yt-dlp',
-        });
+        updateSong(
+          existing.id,
+          {
+            audioFile: downloaded.fileName,
+            audioMime: downloaded.mimeType || 'audio/mpeg',
+            audioUrl: mediaUrl(existing.id, downloaded.fileName),
+            audioSource: 'yt-dlp',
+          },
+          { touchUpdatedAt: false }
+        );
       }
     } else if (source === 'suno' || isSunoUrl(rawUrl)) {
       if (!isSunoUrl(rawUrl)) return res.status(400).json({ error: 'Missing valid Suno link.' });
@@ -3738,13 +3757,17 @@ app.post('/api/sync/fetch-audio', requireSyncAuth, async (req, res) => {
       if (assets?.audio?.filePath) {
         downloaded = assets.audio;
         if (existing && downloaded.fileName) {
-          updateSong(existing.id, {
-            audioFile: downloaded.fileName,
-            audioMime: downloaded.mimeType || 'audio/mpeg',
-            audioUrl: mediaUrl(existing.id, downloaded.fileName),
-            audioSource: 'suno-cdn',
-            audioProtected: false,
-          });
+          updateSong(
+            existing.id,
+            {
+              audioFile: downloaded.fileName,
+              audioMime: downloaded.mimeType || 'audio/mpeg',
+              audioUrl: mediaUrl(existing.id, downloaded.fileName),
+              audioSource: 'suno-cdn',
+              audioProtected: false,
+            },
+            { touchUpdatedAt: false }
+          );
         }
       }
     } else {

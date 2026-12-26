@@ -150,7 +150,12 @@ export function summarizeSong(song) {
 export function listSongs() {
   const db = readDb();
   return [...db.songs]
-    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+    .sort(
+      (a, b) =>
+        (b.updatedAt || 0) - (a.updatedAt || 0) ||
+        (b.createdAt || 0) - (a.createdAt || 0) ||
+        String(a.id || '').localeCompare(String(b.id || ''))
+    )
     .map(summarizeSong);
 }
 
@@ -188,7 +193,7 @@ export function upsertSong(song) {
   return record;
 }
 
-export function updateSong(songId, updater) {
+export function updateSong(songId, updater, { touchUpdatedAt = true } = {}) {
   const db = readDb();
   const idx = db.songs.findIndex((s) => s.id === songId);
   if (idx === -1) return null;
@@ -199,7 +204,7 @@ export function updateSong(songId, updater) {
     ...patch,
     id: current.id,
     createdAt: current.createdAt,
-    updatedAt: Date.now(),
+    updatedAt: touchUpdatedAt ? Date.now() : current.updatedAt || current.createdAt || Date.now(),
   };
   db.songs[idx] = updated;
   writeDb(db);

@@ -29,6 +29,24 @@ import { analyzeAudioUrlCadence, buildSongCadenceMap } from './lib/audio-cadence
 import { AudioReactiveEngine, EQ_PRESETS } from './lib/audio-engine.js';
 import { buildEffectiveMood, extractCoverColors } from './lib/color-extract.js';
 import { findActiveCueIndex, isTrackCached, resolveTrackText } from './lib/karaoke.js';
+import {
+  clearUpcomingQueue,
+  createEmptyQueue,
+  deserializeQueue,
+  enqueueSongs,
+  getNextQueueId,
+  getPrevQueueId,
+  getUpcomingQueueItems,
+  insertQueueNext,
+  jumpQueueToIndex,
+  moveQueueItem,
+  pruneMissingFromQueue,
+  removeQueueAt,
+  replaceQueue,
+  serializeQueue,
+  setQueueShuffle,
+  syncQueueToSong,
+} from './lib/playback-queue.js';
 import MoodStageCanvas from './components/MoodStageCanvas.jsx';
 import KaraokeStage from './components/KaraokeStage.jsx';
 import YouTubePlayer from './components/YouTubePlayer.jsx';
@@ -156,12 +174,73 @@ export default function App() {
   const sleepTimerModeRef = useRef('off');
   sleepTimerModeRef.current = sleepTimerMode;
 
-  // Playlists, Queue, Shuffle & Repeat
+  // Playlists, Snapshot Playback Queue, Shuffle & Repeat
+  // Playback order is owned strictly by `playbackQueue` (a persisted snapshot of
+  // song IDs) so library refreshes, syncs, favorites, or browsing another
+  // playlist can NEVER reorder playback or jump back to index 0.
   const [playlists, setPlaylists] = useState([]);
   const [activePlaylistId, setActivePlaylistId] = useState(null);
-  const [queueIds, setQueueIds] = useState([]);
-  const [shuffle, setShuffle] = useState(false);
-  const [repeatMode, setRepeatMode] = useState('off'); // 'off' | 'all' | 'one'
+  const [playbackQueue, setPlaybackQueue] = useState(() => createEmptyQueue());
+  const playbackQueueRef = useRef(playbackQueue);
+  playbackQueueRef.current = playbackQueue;
+  const queueHydratedRef = useRef(false);
+  const advancingTrackRef = useRef(false);
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
+  const [shuffle, setShuffle] = useState(() => {
+    try {
+      const m = JSON.parse(localStorage.getItem('lyricstage_playback_modes_v1') || '{}');
+      return Boolean(m.shuffle);
+    } catch {
+      return false;
+    }
+  });
+  const shuffleRef = useRef(shuffle);
+  shuffleRef.current = shuffle;
+  const [repeatMode, setRepeatMode] = useState(() => {
+    try {
+      const m = JSON.parse(localStorage.getItem('lyricstage_playback_modes_v1') || '{}');
+      return m.repeatMode === 'all' || m.repeatMode === 'one' ? m.repeatMode : 'off';
+    } catch {
+      return 'off';
+    }
+  });
+  const repeatModeRef = useRef(repeatMode);
+  repeatModeRef.current = repeatMode;
+
+  const commitQueue = useCallback((updater) => {
+    setPlaybackQueue((prev) => {
+      const next = typeof updater === 'function' ? updater(prev) : updater;
+      playbackQueueRef.current = next;
+      try {
+        localStorage.setItem('lyricstage_playback_queue_v1', serializeQueue(next));
+      } catch {
+        // ignore storage quota errors
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        'lyricstage_playback_modes_v1',
+        JSON.stringify({ shuffle, repeatMode })
+      );
+    } catch {
+      // ignore
+    }
+  }, [shuffle, repeatMode]);
+
+  const stableLibraryIds = useCallback((list = songsRef.current) => {
+    return [...(list || [])]
+      .sort(
+        (a, b) =>
+          (b.createdAt || 0) - (a.createdAt || 0) ||
+          String(a.id || '').localeCompare(String(b.id || ''))
+      )
+      .map((s) => s.id);
+  }, []);
 
   // Audio Studio DSP & A-B Loop (persisted across restarts)
   const savedDsp = useMemo(() => {
@@ -259,8 +338,12 @@ export default function App() {
   const refreshLibrary = useCallback(async () => {
     const { songs: list } = await api.listSongs();
     setSongs(list);
+    if (queueHydratedRef.current) {
+      const validSet = new Set(list.map((s) => s.id));
+      commitQueue((prev) => pruneMissingFromQueue(prev, validSet));
+    }
     return list;
-  }, []);
+  }, [commitQueue]);
 
   const applyUpdatedSong = useCallback((updated) => {
     if (!updated?.id) return;
@@ -308,13 +391,30 @@ export default function App() {
     setLoopB(null);
     playRecordedRef.current = null;
     setPlayingSong(song);
-  }, []);
+    if (playbackQueueRef.current.ids.includes(song.id)) {
+      commitQueue((prev) => syncQueueToSong(prev, song.id, [], { shuffle: shuffleRef.current }));
+    }
+  }, [commitQueue, resolvePreferredTrack]);
 
   // Explicitly stop the current track (if different) and start playing another song.
   const playSongById = useCallback(
-    async (id, { startSec = 0, resetTrack = true } = {}) => {
+    async (id, { startSec = 0, resetTrack = true, queueContextIds = null } = {}) => {
       if (!id) return;
       const safeStart = Math.max(0, Number(startSec) || 0);
+      if (Array.isArray(queueContextIds) && queueContextIds.length > 0) {
+        commitQueue((prev) =>
+          replaceQueue(prev, queueContextIds, {
+            startId: id,
+            shuffle: shuffleRef.current,
+          })
+        );
+      } else {
+        commitQueue((prev) =>
+          syncQueueToSong(prev, id, stableLibraryIds(), {
+            shuffle: shuffleRef.current,
+          })
+        );
+      }
       const curPlaying = playingSongRef.current;
 
       if (curPlaying?.id === id) {
@@ -376,7 +476,7 @@ export default function App() {
         // ignore
       }
     },
-    [activeSong?.id, showToast]
+    [activeSong?.id, commitQueue, stableLibraryIds, showToast]
   );
 
   // Initial load
@@ -411,8 +511,39 @@ export default function App() {
             return null;
           }
         })();
+        const allSongs = lib.songs || [];
+        const validSet = new Set(allSongs.map((s) => s.id));
+        const restoredQueue = (() => {
+          try {
+            return deserializeQueue(localStorage.getItem('lyricstage_playback_queue_v1'), validSet);
+          } catch {
+            return createEmptyQueue();
+          }
+        })();
+        const orderedSeed = stableLibraryIds(allSongs);
         const initial =
-          (savedId && lib.songs?.find((s) => s.id === savedId)) || lib.songs?.[0] || null;
+          (savedId && allSongs.find((s) => s.id === savedId)) ||
+          (restoredQueue.ids.length > 0 &&
+            restoredQueue.index >= 0 &&
+            allSongs.find((s) => s.id === restoredQueue.ids[restoredQueue.index])) ||
+          (orderedSeed[0] && allSongs.find((s) => s.id === orderedSeed[0])) ||
+          allSongs[0] ||
+          null;
+        if (restoredQueue.ids.length > 0) {
+          commitQueue(
+            initial
+              ? syncQueueToSong(restoredQueue, initial.id, orderedSeed, { shuffle: shuffleRef.current })
+              : restoredQueue
+          );
+        } else if (orderedSeed.length > 0) {
+          commitQueue(
+            replaceQueue(createEmptyQueue(), orderedSeed, {
+              startId: initial?.id || null,
+              shuffle: shuffleRef.current,
+            })
+          );
+        }
+        queueHydratedRef.current = true;
         if (initial) {
           const { song } = await api.getSong(initial.id);
           let restoredSec = 0;
@@ -1356,60 +1487,90 @@ export default function App() {
     [currentSec, seekToSec]
   );
 
-  // Playlist-aware playback sequence: when a playlist is active, Next/Prev stay inside that playlist!
-  const playbackList = useMemo(() => {
+  // Snapshot playback queue navigation: completely decoupled from live `songs` sorting
+  // and sidebar browsing so syncs, favorites, offset edits, or browsing another playlist
+  // can NEVER reorder playback or jump back to the start of the queue!
+  const upcomingQueueItems = useMemo(
+    () => getUpcomingQueueItems(playbackQueue),
+    [playbackQueue]
+  );
+
+  const activeContextIds = useMemo(() => {
     if (activePlaylistId) {
       const pl = playlists.find((p) => p.id === activePlaylistId);
       if (pl?.songIds?.length) {
-        const byId = new Map(songs.map((s) => [s.id, s]));
-        const resolved = pl.songIds.map((id) => byId.get(id)).filter(Boolean);
+        const valid = new Set(songs.map((s) => s.id));
+        const resolved = pl.songIds.filter((id) => valid.has(id));
         if (resolved.length > 0) return resolved;
       }
     }
-    return songs;
-  }, [activePlaylistId, playlists, songs]);
+    return stableLibraryIds(songs);
+  }, [activePlaylistId, playlists, songs, stableLibraryIds]);
 
-  const deckSongListIdx = playbackList.findIndex((s) => s.id === deckSong?.id);
-  const handlePrevSong = useCallback(() => {
+  const handleToggleShuffle = useCallback(() => {
+    const next = !shuffleRef.current;
+    shuffleRef.current = next;
+    setShuffle(next);
+    commitQueue((prev) => {
+      let base = prev;
+      if (base.ids.length === 0 && deckSong?.id) {
+        base = syncQueueToSong(base, deckSong.id, activeContextIds, { shuffle: false });
+      }
+      return setQueueShuffle(base, next);
+    });
+  }, [commitQueue, deckSong?.id, activeContextIds]);
+
+  const handlePrevSong = useCallback(async () => {
     if (currentSec > 4) {
       seekToSec(0);
       return;
     }
-    if (deckSongListIdx > 0) {
-      const prevId = playbackList[deckSongListIdx - 1].id;
-      if (isPlaying) playSongById(prevId);
-      else selectSongById(prevId);
-    } else if (repeatMode === 'all' && playbackList.length > 1) {
-      const prevId = playbackList[playbackList.length - 1].id;
-      if (isPlaying) playSongById(prevId);
-      else selectSongById(prevId);
+    if (advancingTrackRef.current) return;
+    advancingTrackRef.current = true;
+    try {
+      let q = playbackQueueRef.current;
+      if (q.ids.length === 0 && deckSong?.id) {
+        q = syncQueueToSong(q, deckSong.id, activeContextIds, { shuffle: shuffleRef.current });
+        commitQueue(q);
+      }
+      const prevId = getPrevQueueId(q, { repeatAll: repeatModeRef.current === 'all' });
+      if (prevId) {
+        if (isPlayingRef.current) await playSongById(prevId);
+        else {
+          commitQueue((cur) => syncQueueToSong(cur, prevId, activeContextIds, { shuffle: shuffleRef.current }));
+          await selectSongById(prevId);
+        }
+      } else {
+        seekToSec(0);
+      }
+    } finally {
+      advancingTrackRef.current = false;
     }
-  }, [deckSongListIdx, playbackList, repeatMode, isPlaying, playSongById, selectSongById, currentSec, seekToSec]);
+  }, [currentSec, seekToSec, deckSong?.id, activeContextIds, commitQueue, playSongById, selectSongById]);
 
   const handleNextSong = useCallback(
     async (autoPlay = false) => {
-      let nextId = null;
-      if (queueIds.length > 0) {
-        nextId = queueIds[0];
-        setQueueIds((prev) => prev.slice(1));
-      } else if (shuffle && playbackList.length > 1) {
-        const pool = playbackList.filter((s) => s.id !== deckSong?.id);
-        nextId = pool[Math.floor(Math.random() * pool.length)]?.id || null;
-      } else if (deckSongListIdx >= 0 && deckSongListIdx < playbackList.length - 1) {
-        nextId = playbackList[deckSongListIdx + 1].id;
-      } else if (repeatMode === 'all' && playbackList.length > 0) {
-        nextId = playbackList[0].id;
-      } else if (deckSongListIdx < 0 && playbackList.length > 0) {
-        nextId = playbackList[0].id;
-      }
-      if (!nextId) return;
-      if (autoPlay || isPlaying) {
-        await playSongById(nextId);
-      } else {
-        await selectSongById(nextId);
+      if (advancingTrackRef.current) return;
+      advancingTrackRef.current = true;
+      try {
+        let q = playbackQueueRef.current;
+        if (q.ids.length === 0 && deckSong?.id) {
+          q = syncQueueToSong(q, deckSong.id, activeContextIds, { shuffle: shuffleRef.current });
+          commitQueue(q);
+        }
+        const nextId = getNextQueueId(q, { repeatAll: repeatModeRef.current === 'all' });
+        if (!nextId) return;
+        if (autoPlay || isPlayingRef.current) {
+          await playSongById(nextId);
+        } else {
+          commitQueue((cur) => syncQueueToSong(cur, nextId, activeContextIds, { shuffle: shuffleRef.current }));
+          await selectSongById(nextId);
+        }
+      } finally {
+        advancingTrackRef.current = false;
       }
     },
-    [queueIds, shuffle, playbackList, deckSong?.id, deckSongListIdx, repeatMode, isPlaying, playSongById, selectSongById]
+    [deckSong?.id, activeContextIds, commitQueue, playSongById, selectSongById]
   );
 
   // OS Hardware Media Keys & Windows 11 Media Flyout integration (navigator.mediaSession)
@@ -1608,7 +1769,7 @@ export default function App() {
       showToast('Sleep timer paused at end of track', 'info', 3600);
       return;
     }
-    if (repeatMode === 'one') {
+    if (repeatModeRef.current === 'one') {
       seekToSec(0);
       if (hasPlayingHtmlAudio && audioRef.current) {
         audioRef.current.play().catch(() => {});
@@ -1617,12 +1778,15 @@ export default function App() {
       }
       return;
     }
-    if (queueIds.length > 0 || repeatMode === 'all' || shuffle || (deckSongListIdx >= 0 && deckSongListIdx < playbackList.length - 1)) {
+    const nextId = getNextQueueId(playbackQueueRef.current, {
+      repeatAll: repeatModeRef.current === 'all',
+    });
+    if (nextId) {
       handleNextSong(true);
     } else {
       setIsPlaying(false);
     }
-  }, [repeatMode, seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, queueIds.length, shuffle, deckSongListIdx, playbackList.length, handleNextSong]);
+  }, [seekToSec, hasPlayingHtmlAudio, isPlayingYouTube, handleNextSong, showToast]);
 
   // Keep Windows media flyout progress bar in sync (throttled safely)
   useEffect(() => {
@@ -1654,10 +1818,21 @@ export default function App() {
   }, [isPlaying, deckSong?.id]);
 
   // Playlists & Queue helpers
-  const handleEnqueueSong = useCallback((s) => {
-    setQueueIds((prev) => [...prev, s.id]);
-    showToast(`Queued “${s.title}” next`, 'info', 1800);
-  }, [showToast]);
+  const handleEnqueueSong = useCallback(
+    (s) => {
+      commitQueue((prev) => {
+        let base = prev;
+        if (base.ids.length === 0 && playingSongRef.current?.id) {
+          base = syncQueueToSong(base, playingSongRef.current.id, stableLibraryIds(), {
+            shuffle: shuffleRef.current,
+          });
+        }
+        return insertQueueNext(base, s.id);
+      });
+      showToast(`Queued “${s.title}” to play next`, 'info', 1800);
+    },
+    [commitQueue, stableLibraryIds, showToast]
+  );
 
   const handleCreatePlaylist = async (name) => {
     try {
@@ -1715,7 +1890,8 @@ export default function App() {
       }
       const deletedSet = new Set(songIds);
       const list = await refreshLibrary();
-      setQueueIds((q) => q.filter((id) => !deletedSet.has(id)));
+      const validSet = new Set(list.map((s) => s.id));
+      commitQueue((q) => pruneMissingFromQueue(q, validSet));
       if (playingSong && deletedSet.has(playingSong.id)) {
         if (audioRef.current) audioRef.current.pause();
         ytRef.current?.pause?.();
@@ -1734,7 +1910,15 @@ export default function App() {
 
   const handleBatchEnqueue = (songIds) => {
     if (!songIds.length) return;
-    setQueueIds((prev) => [...prev, ...songIds]);
+    commitQueue((prev) => {
+      let base = prev;
+      if (base.ids.length === 0 && playingSongRef.current?.id) {
+        base = syncQueueToSong(base, playingSongRef.current.id, stableLibraryIds(), {
+          shuffle: shuffleRef.current,
+        });
+      }
+      return enqueueSongs(base, songIds);
+    });
     showToast(`Queued ${songIds.length} songs`, 'info', 1800);
   };
 
@@ -2241,8 +2425,8 @@ export default function App() {
   const handleDeleteSong = async (id, title) => {
     if (!window.confirm(`Delete “${title}” from your LyricStage library?`)) return;
     await api.deleteSong(id);
-    setQueueIds((prev) => prev.filter((q) => q !== id));
     const nextList = await refreshLibrary();
+    commitQueue((prev) => pruneMissingFromQueue(prev, new Set(nextList.map((s) => s.id))));
     const deletedPlaying = playingSongRef.current?.id === id;
     const deletedActive = activeSong?.id === id;
 
@@ -2441,7 +2625,7 @@ export default function App() {
           showToast('Loop cleared', 'info', 1200);
         }
       } else if (lk === 'r') {
-        setShuffle((v) => !v);
+        handleToggleShuffle();
       } else if (lk === 'l') {
         cycleRepeat();
       } else if (e.key === '[') {
@@ -2485,6 +2669,7 @@ export default function App() {
     togglePlay,
     skipSec,
     ensureTrack,
+    handleToggleShuffle,
     cycleRepeat,
     adjustOffset,
     toggleFullscreen,
@@ -3102,7 +3287,9 @@ export default function App() {
           isPlaying={isPlaying}
           onClose={() => setSidebarOpen(false)}
           onSelectSong={selectSongById}
-          onPlaySong={(id) => playSongById(id)}
+          onPlaySong={(id, visibleIds) =>
+            playSongById(id, { queueContextIds: Array.isArray(visibleIds) && visibleIds.length > 0 ? visibleIds : null })
+          }
           onDeleteSong={handleDeleteSong}
           onToggleFavorite={handleToggleFavorite}
           onEnqueueSong={handleEnqueueSong}
@@ -3269,14 +3456,17 @@ export default function App() {
         secondaryTrack={secondaryTrack}
         busyAction={busyAction}
         tapSyncActive={tapSync.active}
-        canPrev={deckSongListIdx > 0 || currentSec > 4 || (repeatMode === 'all' && playbackList.length > 1)}
-        canNext={queueIds.length > 0 || repeatMode === 'all' || (shuffle && playbackList.length > 1) || (deckSongListIdx >= 0 && deckSongListIdx < playbackList.length - 1)}
+        canPrev={
+          currentSec > 4 ||
+          Boolean(getPrevQueueId(playbackQueue, { repeatAll: repeatMode === 'all' }))
+        }
+        canNext={Boolean(getNextQueueId(playbackQueue, { repeatAll: repeatMode === 'all' }))}
         shuffle={shuffle}
         repeatMode={repeatMode}
         loopA={loopA}
         loopB={loopB}
         studioActive={studioActive}
-        queueCount={queueIds.length}
+        queueCount={upcomingQueueItems.length}
         sleepTimerMode={sleepTimerMode}
         sleepTimerLabel={sleepTimerLabel}
         onSetSleepTimer={handleSetSleepTimer}
@@ -3285,7 +3475,7 @@ export default function App() {
         onSkipSec={skipSec}
         onPrev={handlePrevSong}
         onNext={() => handleNextSong(isPlaying)}
-        onToggleShuffle={() => setShuffle((v) => !v)}
+        onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={cycleRepeat}
         onVolumeChange={(v) => {
           setVolume(v);
@@ -3492,28 +3682,31 @@ export default function App() {
         open={queueOpen}
         activeSong={deckSong}
         songs={songs}
-        queueIds={queueIds}
+        upcomingItems={upcomingQueueItems}
         shuffle={shuffle}
         repeatMode={repeatMode}
         onClose={() => setQueueOpen(false)}
-        onSelectSong={(id) => playSongById(id)}
-        onMoveQueue={(from, to) => {
-          setQueueIds((prev) => {
-            if (to < 0 || to >= prev.length) return prev;
-            const copy = [...prev];
-            const [item] = copy.splice(from, 1);
-            copy.splice(to, 0, item);
-            return copy;
-          });
+        onJumpQueue={(qIdx) => {
+          const { state: nextQ, songId } = jumpQueueToIndex(playbackQueueRef.current, qIdx);
+          if (songId) {
+            commitQueue(nextQ);
+            playSongById(songId);
+          }
         }}
-        onRemoveQueue={(idx) => setQueueIds((prev) => prev.filter((_, i) => i !== idx))}
-        onClearQueue={() => setQueueIds([])}
-        onToggleShuffle={() => setShuffle((v) => !v)}
+        onMoveQueue={(from, to) => commitQueue((prev) => moveQueueItem(prev, from, to))}
+        onRemoveQueue={(idx) => commitQueue((prev) => removeQueueAt(prev, idx))}
+        onClearQueue={() => commitQueue((prev) => clearUpcomingQueue(prev))}
+        onToggleShuffle={handleToggleShuffle}
         onCycleRepeat={cycleRepeat}
         onFillQueueFromLibrary={() => {
-          const rest = playbackList.filter((s) => s.id !== deckSong?.id).map((s) => s.id);
-          setQueueIds(rest);
-          showToast(`Queued ${rest.length} tracks`, 'info', 1600);
+          const seed = activeContextIds;
+          commitQueue((prev) =>
+            replaceQueue(prev, seed, {
+              startId: deckSong?.id || seed[0] || null,
+              shuffle: shuffleRef.current,
+            })
+          );
+          showToast(`Queued ${Math.max(0, seed.length - (deckSong ? 1 : 0))} upcoming tracks`, 'info', 1600);
         }}
       />
 

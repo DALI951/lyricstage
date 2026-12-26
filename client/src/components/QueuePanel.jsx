@@ -6,11 +6,11 @@ export default function QueuePanel({
   open,
   activeSong,
   songs,
-  queueIds,
+  upcomingItems = [],
   shuffle,
   repeatMode, // 'off' | 'all' | 'one'
   onClose,
-  onSelectSong,
+  onJumpQueue,
   onMoveQueue,
   onRemoveQueue,
   onClearQueue,
@@ -21,7 +21,12 @@ export default function QueuePanel({
   if (!open) return null;
 
   const byId = new Map((songs || []).map((s) => [s.id, s]));
-  const items = (queueIds || []).map((id) => byId.get(id)).filter(Boolean);
+  const items = (upcomingItems || [])
+    .map((entry) => {
+      const song = byId.get(entry.id);
+      return song ? { song, queueIndex: entry.queueIndex } : null;
+    })
+    .filter(Boolean);
 
   return (
     <>
@@ -90,19 +95,16 @@ export default function QueuePanel({
 
             {items.length === 0 ? (
               <div className="studio-notice" style={{ textAlign: 'center' }}>
-                Queue is empty — hover any song in your Library and click <strong>+</strong> to queue it next, or LyricStage will auto-advance through your library.
+                No upcoming songs in queue — hover any song in your Library and click <strong>+</strong> to play it next, or click <strong>Queue all library</strong>.
               </div>
             ) : (
               <div className="queue-list">
-                {items.map((s, idx) => (
-                  <div key={`${s.id}-${idx}`} className="queue-row">
+                {items.map(({ song: s, queueIndex }, idx) => (
+                  <div key={`${s.id}-${queueIndex}`} className="queue-row">
                     <button
                       type="button"
                       className="qr-play"
-                      onClick={() => {
-                        onRemoveQueue(idx);
-                        onSelectSong(s.id);
-                      }}
+                      onClick={() => onJumpQueue?.(queueIndex)}
                       title="Play now"
                     >
                       <Play size={12} fill="currentColor" />
@@ -118,7 +120,7 @@ export default function QueuePanel({
                         type="button"
                         className="sc-act-btn"
                         disabled={idx === 0}
-                        onClick={() => onMoveQueue(idx, idx - 1)}
+                        onClick={() => onMoveQueue(queueIndex, items[idx - 1].queueIndex)}
                         title="Move up"
                       >
                         <ArrowUp size={12} />
@@ -127,7 +129,7 @@ export default function QueuePanel({
                         type="button"
                         className="sc-act-btn"
                         disabled={idx === items.length - 1}
-                        onClick={() => onMoveQueue(idx, idx + 1)}
+                        onClick={() => onMoveQueue(queueIndex, items[idx + 1].queueIndex)}
                         title="Move down"
                       >
                         <ArrowDown size={12} />
@@ -135,7 +137,7 @@ export default function QueuePanel({
                       <button
                         type="button"
                         className="sc-act-btn del"
-                        onClick={() => onRemoveQueue(idx)}
+                        onClick={() => onRemoveQueue(queueIndex)}
                         title="Remove"
                       >
                         <Trash2 size={12} />
