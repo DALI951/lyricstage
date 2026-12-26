@@ -16,21 +16,22 @@ declare(strict_types=1);
  * and are served ONLY via authenticated `action=download_media` with HTTP Range (206).
  */
 
-const LS_CLOUD_VERSION = '2.7.2';
+const LS_CLOUD_VERSION = '2.8.0';
 const LS_TIMING_RANK = [
-    'ai-word'    => 6,
-    'manual'     => 5,
-    'yt-karaoke' => 5,
-    'id3-synced' => 5,
-    'lrclib'     => 4,
-    'netease'    => 4,
-    'yt-cc'      => 4,
-    'ai-hybrid'  => 4,
-    'ai-line'    => 3,
-    'yt-asr'     => 3,
-    'ai-youtube' => 2,
-    'bpm'        => 1,
-    'none'       => 0,
+    'ai-word'         => 6,
+    'manual'          => 5,
+    'yt-karaoke'      => 5,
+    'id3-synced'      => 5,
+    'lrclib'          => 4,
+    'netease'         => 4,
+    'yt-cc'           => 4,
+    'ai-hybrid'       => 4,
+    'ai-line'         => 4,
+    'ai-instrumental' => 4,
+    'yt-asr'          => 3,
+    'ai-youtube'      => 3,
+    'bpm'             => 1,
+    'none'            => 0,
 ];
 
 const LS_AUDIO_MIME = [
@@ -430,6 +431,19 @@ function ls_merge_two_songs(array $local, array $incoming): array
         }
         $merged['tracks'] = ls_merge_track_maps($winner['tracks'] ?? [], $loser['tracks'] ?? []);
     }
+    // Preserve AI-generated synced musical notes across merges
+    $wNotes = isset($winner['noteCues']) && is_array($winner['noteCues']) ? $winner['noteCues'] : [];
+    $lNotes = isset($loser['noteCues']) && is_array($loser['noteCues']) ? $loser['noteCues'] : [];
+    $wNotesTs = ls_to_epoch_ms($winner['notesUpdatedAt'] ?? 0);
+    $lNotesTs = ls_to_epoch_ms($loser['notesUpdatedAt'] ?? 0);
+    $keepLoserNotes = count($lNotes) > 0 && (count($wNotes) === 0 || $lNotesTs > $wNotesTs);
+    $merged['noteCues'] = $keepLoserNotes ? $lNotes : (count($wNotes) > 0 ? $wNotes : $lNotes);
+    $merged['musicalKey'] = (string)(($keepLoserNotes ? ($loser['musicalKey'] ?? '') : ($winner['musicalKey'] ?? '')) ?: ($loser['musicalKey'] ?? $winner['musicalKey'] ?? ''));
+    $merged['isInstrumental'] = count($merged['cues'] ?? []) === 0 && (!empty($winner['isInstrumental']) || !empty($loser['isInstrumental']));
+    $merged['notesModel'] = (string)(($keepLoserNotes ? ($loser['notesModel'] ?? '') : ($winner['notesModel'] ?? '')) ?: ($loser['notesModel'] ?? $winner['notesModel'] ?? ''));
+    $notesTsMax = max($wNotesTs, $lNotesTs);
+    if ($notesTsMax > 0) $merged['notesUpdatedAt'] = $notesTsMax;
+
     $wLang = (string)($winner['sourceLanguage'] ?? 'auto');
     $lLang = (string)($loser['sourceLanguage'] ?? 'auto');
     $merged['sourceLanguage'] = ($wLang !== '' && $wLang !== 'auto') ? $wLang : ($lLang !== '' ? $lLang : 'auto');

@@ -219,7 +219,7 @@ class NotesStageStrip extends StatelessWidget {
         active != null ? ((nowMs - active.startMs) / dur).clamp(0.0, 1.0) : 0.0;
 
     return GestureDetector(
-      onTap: () => onSeekMs?.(display.startMs),
+      onTap: () => onSeekMs?.call(display.startMs),
       child: Container(
         margin: const EdgeInsets.fromLTRB(14, 2, 14, 6),
         padding: const EdgeInsets.fromLTRB(12, 9, 12, 9),
@@ -598,7 +598,7 @@ class _NotesStageFullState extends State<NotesStageFull> {
                         ),
                       ),
                     GestureDetector(
-                      onTap: () => widget.onSeekMs?.(nc.startMs),
+                      onTap: () => widget.onSeekMs?.call(nc.startMs),
                       child: AnimatedOpacity(
                         duration: const Duration(milliseconds: 180),
                         opacity: isActive ? 1.0 : (isPast ? 0.45 : 0.72),

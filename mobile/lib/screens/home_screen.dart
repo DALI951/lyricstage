@@ -61,7 +61,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _lastHandledShareAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool _busyTransform = false;
-  bool _busyFetchLyrics = false;
   bool _busyRescanSong = false;
   bool _busyAiNotes = false;
   String _stageDisplayMode = 'lyrics'; // 'lyrics' | 'notes' | 'both'
@@ -268,7 +267,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         final outcome = await MediaImporter.rescanSongLyrics(
           song: song,
           repo: widget.repo,
-          mode: LyricsEngine.modeFreeUpgrade,
+          mode: LyricsEngine.modeAiFull,
           apiKey: widget.sync.geminiApiKey,
           model: widget.sync.geminiModel,
           markAuditedAsCurrent: true,
@@ -756,7 +755,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     SongRecord song, {
     String mode = LyricsEngine.modeAiFull,
   }) async {
-    if (_busyRescanSong || _busyFetchLyrics || _busyAiNotes) return;
+    if (_busyRescanSong || _busyAiNotes) return;
     setState(() => _busyRescanSong = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -805,7 +804,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _generateNotesForSong(SongRecord song) async {
-    if (_busyAiNotes || _busyRescanSong || _busyFetchLyrics) return;
+    if (_busyAiNotes || _busyRescanSong) return;
     setState(() => _busyAiNotes = true);
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -1201,10 +1200,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         },
       ),
     );
-  }
-
-  Future<void> _fetchLyricsForSong(SongRecord song) async {
-    await _rescanSingleSong(song, mode: LyricsEngine.modeAiFull);
   }
 
   void _showVolumeSheet() {
@@ -1783,12 +1778,17 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             style: TextStyle(fontSize: 18, fontWeight: FontWeight.w900, letterSpacing: -0.4),
           ),
           const Spacer(),
-          if (s.isPcPaired)
-            IconButton(
-              tooltip: 'PC Remote Control & 1-Tap Handoff',
-              icon: Icon(Icons.cast_connected_rounded, size: 22, color: pal.lit),
-              onPressed: _openPcRemoteSheet,
+          IconButton(
+            tooltip: s.isPcPaired
+                ? 'PC Remote Control & Send to PC'
+                : 'Pair PC for Remote Control & Send to PC',
+            icon: Icon(
+              Icons.cast_connected_rounded,
+              size: 22,
+              color: s.isPcPaired ? pal.lit : Colors.white54,
             ),
+            onPressed: _openPcRemoteSheet,
+          ),
           IconButton(
             tooltip: 'Listening Stats & Library Health',
             icon: const Icon(Icons.bar_chart_rounded, size: 22),
@@ -1870,7 +1870,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         maxChildSize: 0.92,
         expand: false,
         builder: (ctx, scrollCtrl) {
-          var batchFetching = false;
           return StatefulBuilder(
             builder: (ctx, setSheetState) {
               final songs = widget.repo.songs;
@@ -2052,73 +2051,19 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             Text(
-                              '${missingLyrics.length} tracks missing synced lyrics',
+                              '${missingLyrics.length} tracks missing AI lyrics or notes',
                               style: const TextStyle(fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 8),
                             FilledButton.icon(
-                              onPressed: batchFetching
-                                  ? null
-                                  : () async {
-                                      setSheetState(() => batchFetching = true);
-                                      var ok = 0;
-                                      final batch = missingLyrics.take(12).toList();
-                                      for (final s in batch) {
-                                        try {
-                                          final res = await LyricsFetcher.resolveLocalTrackLyrics(
-                                            audioFile: widget.repo.getAudioFile(s),
-                                            title: s.title,
-                                            artist: s.artist,
-                                            durationSec: s.durationSec,
-                                          );
-                                          if (res != null && res.found && res.cues.isNotEmpty) {
-                                            await widget.repo.upsertSong(
-                                              s.copyWith(
-                                                rawLyrics: res.rawLyrics,
-                                                cues: res.cues,
-                                                timingSource: res.timingSource,
-                                                lyricsEngineVersion:
-                                                    LyricsEngine.currentVersion,
-                                                lyricsOrigin: LyricsEngine
-                                                    .originFromDbSource(
-                                                        res.source),
-                                                lyricsUpdatedAt: DateTime.now()
-                                                    .millisecondsSinceEpoch,
-                                                syncConfidence:
-                                                    res.synced ? 0.92 : null,
-                                                tracks: const {},
-                                              ),
-                                              urgentSync: true,
-                                            );
-                                            ok++;
-                                          }
-                                        } catch (_) {}
-                                      }
-                                      if (ctx.mounted) {
-                                        setSheetState(() => batchFetching = false);
-                                      }
-                                      if (mounted) {
-                                        ScaffoldMessenger.of(context).showSnackBar(
-                                          SnackBar(
-                                            content: Text(
-                                              'Auto-fetched lyrics for $ok/${batch.length} songs!',
-                                            ),
-                                          ),
-                                        );
-                                      }
-                                    },
-                              icon: batchFetching
-                                  ? const SizedBox(
-                                      width: 15,
-                                      height: 15,
-                                      child: CircularProgressIndicator(strokeWidth: 2),
-                                    )
-                                  : const Icon(Icons.auto_awesome_rounded, size: 17),
-                              label: Text(
-                                batchFetching
-                                    ? 'Searching LRCLIB…'
-                                    : 'Auto-Fetch Missing Lyrics (Free)',
-                              ),
+                              onPressed: () {
+                                Navigator.pop(ctx);
+                                _openRescanStudio(
+                                  initialScope: LyricsEngine.scopeMissing,
+                                );
+                              },
+                              icon: const Icon(Icons.auto_awesome_rounded, size: 17),
+                              label: const Text('Scan Missing Tracks with AI'),
                             ),
                           ],
                         ),
@@ -2818,6 +2763,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   );
                 },
               ),
+              if (widget.sync.isPcPaired)
+                ListTile(
+                  leading: const Icon(Icons.cast_connected_rounded, color: Color(0xFFFF8CC6)),
+                  title: const Text('Send to PC & Play'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _sendSongDirectlyToPc(s);
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.edit_note_rounded),
                 title: const Text('Edit Song, Cover & Lyrics'),
@@ -2986,19 +2940,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _openDrivingMode();
                 },
               ),
-              if (widget.sync.isPcPaired)
-                ListTile(
-                  leading: const Icon(Icons.cast_connected_rounded),
-                  title: const Text('PC Remote Control & 1-Tap Handoff'),
-                  subtitle: const Text(
-                    'Control PC playback or move this song between phone & PC',
-                    style: TextStyle(fontSize: 11.5),
-                  ),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _openPcRemoteSheet();
-                  },
+              ListTile(
+                leading: const Icon(Icons.cast_connected_rounded),
+                title: Text(widget.sync.isPcPaired
+                    ? 'PC Remote Control & Send to PC'
+                    : 'Connect PC (Remote & Send to PC)'),
+                subtitle: const Text(
+                  'Control PC playback or send this song straight to your PC',
+                  style: TextStyle(fontSize: 11.5),
                 ),
+                onTap: () {
+                  Navigator.pop(ctx);
+                  _openPcRemoteSheet();
+                },
+              ),
               ListTile(
                 leading: const Icon(Icons.edit_note_rounded),
                 title: const Text('Edit Song, Cover & Lyrics'),
@@ -3017,28 +2972,48 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   },
                 ),
               ListTile(
-                leading: const Icon(Icons.refresh_rounded, color: Color(0xFFFF8CC6)),
+                leading: const Icon(Icons.auto_awesome_rounded, color: Color(0xFFFF8CC6)),
                 title: Text(
                   _busyRescanSong
-                      ? 'Rescanning Lyrics…'
-                      : 'Rescan Lyrics (v${LyricsEngine.currentVersion} Engine)',
+                      ? 'AI Listening & Syncing…'
+                      : 'AI Sync Lyrics & Notes',
                 ),
                 subtitle: Text(
-                  'Source: ${LyricsEngine.formatSongBadge(song)} · re-check DBs, captions & sync',
+                  'Source: ${LyricsEngine.formatSongBadge(song)} · listens directly to audio with Gemini AI',
                   style: const TextStyle(fontSize: 11.5),
                 ),
-                onTap: _busyRescanSong
+                onTap: (_busyRescanSong || _busyAiNotes)
                     ? null
                     : () {
                         Navigator.pop(ctx);
-                        _rescanSingleSong(song);
+                        _rescanSingleSong(song, mode: LyricsEngine.modeAiFull);
+                      },
+              ),
+              ListTile(
+                leading: const Icon(Icons.music_note_rounded, color: Color(0xFFFF8CC6)),
+                title: Text(
+                  _busyAiNotes
+                      ? 'AI Extracting Musical Notes…'
+                      : 'AI Generate Musical Notes Only',
+                ),
+                subtitle: Text(
+                  song.noteCues.isNotEmpty
+                      ? '${song.noteCues.length} note phrases${song.musicalKey.isNotEmpty ? ' · ${song.musicalKey}' : ''} — tap to regenerate'
+                      : 'Extracts synced melody notes, chords, instruments & key from audio',
+                  style: const TextStyle(fontSize: 11.5),
+                ),
+                onTap: (_busyAiNotes || _busyRescanSong)
+                    ? null
+                    : () {
+                        Navigator.pop(ctx);
+                        _generateNotesForSong(song);
                       },
               ),
               ListTile(
                 leading: const Icon(Icons.auto_fix_high_rounded),
-                title: const Text('Batch Rescan Library (All / Outdated)…'),
+                title: const Text('Batch AI Scan Library (All / Outdated)…'),
                 subtitle: const Text(
-                  'Re-evaluate all songs even if they already have lyrics, or set engine policy',
+                  'Re-analyze songs directly from audio with Gemini AI',
                   style: TextStyle(fontSize: 11.5),
                 ),
                 onTap: () {
@@ -3046,15 +3021,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   _openRescanStudio();
                 },
               ),
-              if (song.cues.isEmpty || song.timingSource == 'bpm')
-                ListTile(
-                  leading: const Icon(Icons.auto_awesome_rounded),
-                  title: const Text('Fetch Synced Lyrics (LRCLIB / NetEase / ID3)'),
-                  onTap: () {
-                    Navigator.pop(ctx);
-                    _fetchLyricsForSong(song);
-                  },
-                ),
               if (!hasAudio && song.isYouTube)
                 ListTile(
                   leading: const Icon(Icons.download_rounded),
@@ -3452,7 +3418,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     ],
                   ),
                 ),
-                if (_busyTransform || _busyFetchLyrics)
+                if (_busyTransform || _busyRescanSong || _busyAiNotes)
                   const Padding(
                     padding: EdgeInsets.symmetric(horizontal: 6),
                     child: SizedBox(
@@ -3650,19 +3616,142 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ),
           ),
 
-        // Main Centered Karaoke Stage (ONLY this subtree rebuilds on 50fps clock ticks!)
+        // Lyrics | Notes | Both Mode Switcher (automatically selects Notes Only for instrumentals!)
+        if (!_cinemaMode)
+          Builder(
+            builder: (_) {
+              final autoNotesOnly = song.cues.isEmpty &&
+                  (song.noteCues.isNotEmpty || song.isInstrumental);
+              final effMode = autoNotesOnly ? 'notes' : _stageDisplayMode;
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+                child: Row(
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(99),
+                        border: Border.all(color: Colors.white12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (final opt in const [
+                            ('lyrics', 'Lyrics'),
+                            ('notes', 'Notes'),
+                            ('both', 'Both'),
+                          ])
+                            GestureDetector(
+                              onTap: (autoNotesOnly && opt.$1 != 'notes')
+                                  ? null
+                                  : () => _setStageDisplayMode(opt.$1),
+                              child: AnimatedContainer(
+                                duration: const Duration(milliseconds: 140),
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 12, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: effMode == opt.$1
+                                      ? pal.accent
+                                      : Colors.transparent,
+                                  borderRadius: BorderRadius.circular(99),
+                                ),
+                                child: Text(
+                                  opt.$2,
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: effMode == opt.$1
+                                        ? const Color(0xFF120814)
+                                        : (autoNotesOnly && opt.$1 != 'notes')
+                                            ? Colors.white24
+                                            : Colors.white70,
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        autoNotesOnly
+                            ? 'Instrumental · Notes Only'
+                            : song.musicalKey.isNotEmpty
+                                ? 'Key: ${song.musicalKey}'
+                                : (song.noteCues.isNotEmpty
+                                    ? '${song.noteCues.length} note phrases'
+                                    : ''),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                            fontSize: 11, color: Color(0x88FFE0F0)),
+                      ),
+                    ),
+                    if (_busyRescanSong || _busyAiNotes)
+                      const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(strokeWidth: 2),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+
+        // Main Centered Karaoke / Musical Notes Stage (ONLY this subtree rebuilds on 50fps clock ticks!)
         Expanded(
-          child: song.cues.isEmpty
-              ? Center(
+          child: Builder(
+            builder: (_) {
+              final autoNotesOnly = song.cues.isEmpty &&
+                  (song.noteCues.isNotEmpty || song.isInstrumental);
+              final effMode = autoNotesOnly ? 'notes' : _stageDisplayMode;
+
+              if (effMode == 'notes') {
+                return ValueListenableBuilder<int>(
+                  valueListenable: widget.player.deckNowMsNotifier,
+                  builder: (context, deckMs, _) {
+                    final nowMs = isViewingPlaying ? deckMs : 0;
+                    return NotesStageFull(
+                      song: song,
+                      nowMs: nowMs,
+                      pal: pal,
+                      busySync: _busyRescanSong,
+                      busyNotes: _busyAiNotes,
+                      canGenerate: hasAudio,
+                      onSeekMs: (ms) {
+                        final targetSec =
+                            ((ms + song.syncOffsetMs) / 1000.0).clamp(0.0, 36000.0);
+                        if (isViewingPlaying) {
+                          widget.player.seekTo(targetSec);
+                          if (!widget.player.isPlaying) {
+                            widget.player.togglePlay();
+                          }
+                        } else {
+                          widget.player.playSong(song.id, startSec: targetSec);
+                        }
+                      },
+                      onGenerateNotes: () => _generateNotesForSong(song),
+                      onRunAiSync: () =>
+                          _rescanSingleSong(song, mode: LyricsEngine.modeAiFull),
+                    );
+                  },
+                );
+              }
+
+              if (song.cues.isEmpty) {
+                return Center(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        Icon(Icons.lyrics_outlined, size: 46, color: pal.accent),
+                        Icon(Icons.auto_awesome_rounded, size: 46, color: pal.accent),
                         const SizedBox(height: 12),
                         const Text(
-                          'No timed lyrics yet for this track.',
+                          'No AI lyrics or notes yet for this track.',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w800,
@@ -3672,7 +3761,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         ),
                         const SizedBox(height: 6),
                         const Text(
-                          'Search embedded ID3 tags & free LRCLIB synced lyrics, or paste your own.',
+                          'Gemini AI listens directly to the audio for exact lyrics, sound-locked timing & musical notes (shows Notes Only if instrumental).',
                           style: TextStyle(fontSize: 12.5, color: Color(0x88FFE0F0)),
                           textAlign: TextAlign.center,
                         ),
@@ -3683,10 +3772,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                           alignment: WrapAlignment.center,
                           children: [
                             FilledButton.icon(
-                              onPressed: _busyFetchLyrics
+                              onPressed: (_busyRescanSong || _busyAiNotes)
                                   ? null
-                                  : () => _fetchLyricsForSong(song),
-                              icon: _busyFetchLyrics
+                                  : () => _rescanSingleSong(
+                                        song,
+                                        mode: LyricsEngine.modeAiFull,
+                                      ),
+                              icon: _busyRescanSong
                                   ? const SizedBox(
                                       width: 15,
                                       height: 15,
@@ -3694,23 +3786,40 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                     )
                                   : const Icon(Icons.auto_awesome_rounded, size: 17),
                               label: Text(
-                                _busyFetchLyrics
-                                    ? 'Searching LRCLIB…'
-                                    : 'Fetch Synced Lyrics (Free)',
+                                _busyRescanSong
+                                    ? 'AI Listening…'
+                                    : 'AI Sync Lyrics & Notes',
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              onPressed: (_busyAiNotes || _busyRescanSong)
+                                  ? null
+                                  : () => _generateNotesForSong(song),
+                              icon: _busyAiNotes
+                                  ? const SizedBox(
+                                      width: 15,
+                                      height: 15,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.music_note_rounded, size: 17),
+                              label: Text(
+                                _busyAiNotes ? 'Extracting…' : 'AI Notes Only',
                               ),
                             ),
                             OutlinedButton.icon(
                               onPressed: () => _openEditSong(song),
                               icon: const Icon(Icons.edit_note_rounded, size: 17),
-                              label: const Text('Paste / Edit Lyrics'),
+                              label: const Text('Paste / Edit'),
                             ),
                           ],
                         ),
                       ],
                     ),
                   ),
-                )
-              : ValueListenableBuilder<int>(
+                );
+              }
+
+              return ValueListenableBuilder<int>(
                   valueListenable: widget.player.deckNowMsNotifier,
                   builder: (context, deckMs, _) {
                     final nowMs = isViewingPlaying ? deckMs : 0;
@@ -3766,6 +3875,25 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
                     return Column(
                       children: [
+                        if (effMode == 'both' && !_cinemaMode)
+                          NotesStageStrip(
+                            song: song,
+                            nowMs: nowMs,
+                            pal: pal,
+                            busyNotes: _busyAiNotes,
+                            canGenerate: hasAudio,
+                            onSeekMs: (ms) {
+                              final targetSec =
+                                  ((ms + song.syncOffsetMs) / 1000.0)
+                                      .clamp(0.0, 36000.0);
+                              if (isViewingPlaying) {
+                                widget.player.seekTo(targetSec);
+                              } else {
+                                widget.player.playSong(song.id, startSec: targetSec);
+                              }
+                            },
+                            onGenerateNotes: () => _generateNotesForSong(song),
+                          ),
                         if (sections.length > 1 && !_cinemaMode)
                           SizedBox(
                             height: 32,
@@ -4155,7 +4283,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ],
                     );
                   },
-                ),
+                );
+            },
+          ),
         ),
 
         if (_cinemaMode && deck != null) _buildCinemaMiniDock(pal, deck),
