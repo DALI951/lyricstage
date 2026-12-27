@@ -33,6 +33,13 @@ import {
   saveReadyUpdate,
 } from './lib/update-downloader.js';
 import {
+  applyHotDeltaPatch,
+  pickHotDeltaAssets,
+  readHotReadyMarker,
+  readLocalDepsHash,
+  resolveHotLiveDir,
+} from './lib/hot-updater.js';
+import {
   completeGoogleAuthCallback,
   createGoogleAuthStart,
   fetchServerAuthConfig,
@@ -665,13 +672,138 @@ async function verifyAssetSha256(filePath, checksumUrl, assetName) {
   }
 }
 
+async function tryRunHotDeltaUpdate({ tag, assets = [], checksumUrl = '', releaseUrl = '' }) {
+  // Hot-delta only applies on Windows packaged/installed Electron builds (not Git dev checkouts)
+  if (process.platform !== 'win32' || fs.existsSync(path.join(ROOT_DIR, '.git'))) {
+    return { handled: false };
+  }
+  const { manifestAsset, patchZipAsset } = pickHotDeltaAssets(assets);
+  if (!manifestAsset?.browser_download_url || !patchZipAsset?.browser_download_url) {
+    return { handled: false };
+  }
+
+  // Already applied this exact version? Trigger activation directly without re-downloading!
+  const existingHot = readHotReadyMarker(resolveHotLiveDir());
+  if (existingHot && compareSemver(existingHot.version, tag) >= 0 && compareSemver(existingHot.version, APP_VERSION) > 0) {
+    const appliedMeta = {
+      status: 'applied',
+      hotDelta: true,
+      tag,
+      version: existingHot.version,
+      changedCount: existingHot.changedCount || 0,
+      unchangedCount: existingHot.unchangedCount || 0,
+      label: `Updated to ${tag} automatically — activating new features…`,
+      releaseUrl,
+    };
+    publishPcUpdateState(appliedMeta);
+    try {
+      globalThis.__lyricstageOnHotUpdateApplied?.(appliedMeta);
+    } catch {}
+    return { handled: true, meta: appliedMeta };
+  }
+
+  let remoteManifest;
+  try {
+    const mr = await fetch(manifestAsset.browser_download_url, {
+      redirect: 'follow',
+      headers: { 'User-Agent': `LyricStage-Updater/${APP_VERSION}` },
+      signal: AbortSignal.timeout(15000),
+    });
+    if (!mr.ok) return { handled: false };
+    remoteManifest = await mr.json();
+  } catch {
+    return { handled: false };
+  }
+
+  const localDepsHash = readLocalDepsHash(process.env.LYRICSTAGE_BUNDLED_ROOT || ROOT_DIR);
+  if (!remoteManifest?.files || (localDepsHash && remoteManifest.depsHash && remoteManifest.depsHash !== localDepsHash)) {
+    return { handled: false };
+  }
+
+  const zipDest = path.join(UPDATES_DIR, `hot-patch-${String(tag).replace(/[^a-zA-Z0-9._-]/g, '_')}.zip`);
+  publishPcUpdateState({
+    status: 'downloading',
+    hotDelta: true,
+    tag,
+    assetName: patchZipAsset.name,
+    progress: 0.08,
+    bytesDownloaded: 0,
+    totalBytes: Number(patchZipAsset.size) || 0,
+    label: `Downloading tiny delta update ${tag} (${Math.max(1, Math.round((Number(patchZipAsset.size) || 0) / 1024))} KB)…`,
+  });
+
+  const dl = await downloadFileResumable({
+    url: patchZipAsset.browser_download_url,
+    destPath: zipDest,
+    expectedSize: Number(patchZipAsset.size) || 0,
+    userAgent: `LyricStage-Updater/${APP_VERSION}`,
+    maxAttempts: 10,
+    onProgress: (p) => {
+      const kb = Math.round((p.bytesDownloaded || 0) / 1024);
+      publishPcUpdateState({
+        status: p.status,
+        hotDelta: true,
+        tag,
+        assetName: patchZipAsset.name,
+        progress: p.progress || 0,
+        bytesDownloaded: p.bytesDownloaded || 0,
+        totalBytes: p.totalBytes || Number(patchZipAsset.size) || 0,
+        label: `Downloading delta ${tag} · ${kb} KB`,
+      });
+    },
+  });
+
+  publishPcUpdateState({
+    status: 'verifying',
+    hotDelta: true,
+    tag,
+    assetName: patchZipAsset.name,
+    progress: 0.92,
+    bytesDownloaded: dl.sizeBytes,
+    totalBytes: dl.sizeBytes,
+    label: `Applying changed files for ${tag}…`,
+  });
+
+  const chk = await verifyAssetSha256(dl.filePath, checksumUrl, patchZipAsset.name);
+  if (chk.mismatch) {
+    try { fs.unlinkSync(dl.filePath); } catch {}
+    return { handled: false };
+  }
+
+  const applied = await applyHotDeltaPatch({
+    zipPath: dl.filePath,
+    remoteManifest,
+    currentRootDir: ROOT_DIR,
+    bundledNodeModulesDir: process.env.LYRICSTAGE_BUNDLED_NODE_MODULES || '',
+    liveDir: resolveHotLiveDir(),
+  });
+  try { fs.unlinkSync(dl.filePath); } catch {}
+
+  const appliedMeta = {
+    status: 'applied',
+    hotDelta: true,
+    tag,
+    version: applied.version,
+    changedCount: applied.changedCount,
+    unchangedCount: applied.unchangedCount,
+    bytesDownloaded: dl.sizeBytes,
+    totalBytes: dl.sizeBytes,
+    progress: 1,
+    verifiedSha256: true,
+    label: `Auto-updated to ${tag} (${applied.changedCount} changed files · ${Math.max(1, Math.round(dl.sizeBytes / 1024))} KB)`,
+    releaseUrl,
+  };
+  publishPcUpdateState(appliedMeta);
+  try {
+    globalThis.__lyricstageOnHotUpdateApplied?.(appliedMeta);
+  } catch {
+    // ignore
+  }
+  return { handled: true, meta: appliedMeta };
+}
+
 function startBackgroundPcUpdateDownload(info) {
-  if (
-    !info?.hasUpdate ||
-    !info?.canSelfInstall ||
-    !info?.downloadUrl ||
-    !info?.assetName
-  ) {
+  if (!info?.hasUpdate || !info?.canSelfInstall) {
     return null;
   }
   const existingReady = readReadyUpdate(UPDATES_DIR, APP_VERSION);
@@ -688,9 +820,25 @@ function startBackgroundPcUpdateDownload(info) {
     return _updateDownloadPromise;
   }
 
-  const destPath = path.join(UPDATES_DIR, path.basename(info.assetName));
   _updateDownloadPromise = (async () => {
     try {
+      // 1. Prefer zero-UAC, changed-files-only hot-delta patch (~350 KB instead of 110 MB!)
+      if (Array.isArray(info.rawAssets) && info.rawAssets.length > 0) {
+        try {
+          const hotRes = await tryRunHotDeltaUpdate({
+            tag: info.latestTag,
+            assets: info.rawAssets,
+            checksumUrl: info.checksumUrl || '',
+            releaseUrl: info.releaseUrl || '',
+          });
+          if (hotRes.handled) return hotRes.meta;
+        } catch (hotErr) {
+          console.warn('[LyricStage] Hot-delta fallback to full installer:', hotErr?.message || hotErr);
+        }
+      }
+
+      if (!info?.downloadUrl || !info?.assetName) return null;
+      const destPath = path.join(UPDATES_DIR, path.basename(info.assetName));
       publishPcUpdateState({
         status: 'downloading',
         tag: info.latestTag,
@@ -836,6 +984,8 @@ app.get('/api/update/check', async (req, res) => {
       assets.find((a) => /\.apk$/i.test(a?.name || '')) ||
       null;
     const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || '')) || null;
+    const { manifestAsset, patchZipAsset } = pickHotDeltaAssets(assets);
+    const hasHotDelta = Boolean(manifestAsset?.browser_download_url && patchZipAsset?.browser_download_url);
     const isGitDevRepo = fs.existsSync(path.join(ROOT_DIR, '.git'));
     const data = {
       ok: true,
@@ -845,18 +995,19 @@ app.get('/api/update/check', async (req, res) => {
       releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases`,
       downloadUrl: winAsset?.browser_download_url || j.html_url || '',
       assetName: winAsset?.name || '',
-      assetKind: winPick.kind,
-      assetSizeBytes: Number(winAsset?.size) || 0,
+      assetKind: hasHotDelta ? 'hot-delta' : winPick.kind,
+      assetSizeBytes: Number(hasHotDelta ? patchZipAsset?.size : winAsset?.size) || 0,
+      hotDeltaAvailable: hasHotDelta,
       apkUrl: apkAsset?.browser_download_url || '',
       checksumUrl: sumAsset?.browser_download_url || '',
-      canSelfInstall: process.platform === 'win32' && Boolean(winAsset?.browser_download_url) && !isGitDevRepo,
+      canSelfInstall: process.platform === 'win32' && Boolean(hasHotDelta || winAsset?.browser_download_url) && !isGitDevRepo,
       isGitDevRepo,
       publishedAt: j.published_at || '',
       notes: String(j.body || '').slice(0, 1500),
     };
     _updateCache = { at: Date.now(), data };
     if (data.hasUpdate && data.canSelfInstall) {
-      startBackgroundPcUpdateDownload(data);
+      startBackgroundPcUpdateDownload({ ...data, rawAssets: assets });
     }
     return res.json({ ...data, downloadState: getEffectiveUpdateDownloadState() });
   } catch (err) {
@@ -898,6 +1049,28 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
   try {
     const runtime = detectWindowsRuntime();
     const force = Boolean(req.body?.force);
+
+    // 0. If a zero-UAC hot-delta update is already applied on disk, activate it immediately!
+    const existingHot = !force ? readHotReadyMarker(resolveHotLiveDir()) : null;
+    if (existingHot && compareSemver(existingHot.version, APP_VERSION) > 0) {
+      res.json({
+        ok: true,
+        restarting: true,
+        hotDelta: true,
+        latestTag: `v${existingHot.version}`,
+        verifiedSha256: true,
+        message: `Activating v${existingHot.version} (${existingHot.changedCount || 0} changed files, zero UAC)…`,
+      });
+      setTimeout(() => {
+        globalThis.__lyricstageOnHotUpdateApplied?.({
+          tag: `v${existingHot.version}`,
+          version: existingHot.version,
+          hotDelta: true,
+        });
+      }, 250);
+      return;
+    }
+
     const cachedReady = !force ? readReadyUpdate(UPDATES_DIR, APP_VERSION) : null;
 
     let tag = cachedReady?.tag || '';
@@ -919,6 +1092,29 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
         return res.json({ ok: true, alreadyLatest: true, message: `Already running latest release (${tag}).` });
       }
       const assets = Array.isArray(j.assets) ? j.assets : [];
+      const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
+      // Try zero-UAC hot-delta first (~350 KB changed files only!) before downloading 110 MB installer
+      try {
+        const hotRes = await tryRunHotDeltaUpdate({
+          tag,
+          assets,
+          checksumUrl: sumAsset?.browser_download_url || '',
+          releaseUrl,
+        });
+        if (hotRes.handled) {
+          return res.json({
+            ok: true,
+            restarting: true,
+            hotDelta: true,
+            latestTag: tag,
+            verifiedSha256: true,
+            message: hotRes.meta?.label || `Updated to ${tag} automatically!`,
+          });
+        }
+      } catch (hotErr) {
+        console.warn('[LyricStage] Hot-delta install fallback:', hotErr?.message || hotErr);
+      }
+
       const winPick = pickWindowsReleaseAsset(assets, runtime);
       winAsset = winPick.asset;
       winPickKind = winPick.kind;
@@ -950,7 +1146,6 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
         },
       });
 
-      const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
       const chk = await verifyAssetSha256(dl.filePath, sumAsset?.browser_download_url || '', winAsset.name);
       if (chk.mismatch) {
         try { fs.unlinkSync(dl.filePath); } catch {}
@@ -1014,7 +1209,9 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
 
     if (isExe) {
       const isSetup = /Setup/i.test(String(assetName));
-      const child = spawn(downloadPath, [], { detached: true, stdio: 'ignore', cwd: path.dirname(downloadPath) });
+      // Silent per-user NSIS update (/S) — zero UAC since allowElevation=false & perMachine=false!
+      const args = isSetup ? ['/S'] : [];
+      const child = spawn(downloadPath, args, { detached: true, stdio: 'ignore', cwd: path.dirname(downloadPath) });
       child.unref();
       res.json({
         ok: true,
@@ -1023,7 +1220,7 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
         assetName,
         verifiedSha256,
         message: isSetup
-          ? `Launching ${tag} installer (your library & settings are preserved). Finish the installer, then reopen LyricStage.`
+          ? `Silently updating to ${tag} (zero UAC — your library & settings are preserved). LyricStage will reopen automatically.`
           : `Launched ${tag} (${assetName}) — you can close this window.`,
       });
       setTimeout(() => {
@@ -5314,8 +5511,35 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
     ).catch(() => {});
   }, 5000);
 
-  // Auto-detect & resumably download Windows updates in the background (packaged/portable builds)
+  // Zero-UAC, zero-click automatic Windows hot-delta updater (checks 8s after launch & every 20m)
   if (process.platform === 'win32' && !fs.existsSync(path.join(ROOT_DIR, '.git'))) {
+    const runSilentAutoUpdateCheck = async () => {
+      try {
+        const { status, release: j } = await fetchLatestGitHubRelease();
+        if (status !== 200 || !j) return;
+        const tag = String(j.tag_name || `v${APP_VERSION}`);
+        if (compareSemver(tag, APP_VERSION) <= 0) return;
+        const assets = Array.isArray(j.assets) ? j.assets : [];
+        const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || '')) || null;
+        const winPick = pickWindowsReleaseAsset(assets, detectWindowsRuntime());
+        const winAsset = winPick.asset;
+        startBackgroundPcUpdateDownload({
+          hasUpdate: true,
+          canSelfInstall: true,
+          latestTag: tag,
+          rawAssets: assets,
+          downloadUrl: winAsset?.browser_download_url || '',
+          assetName: winAsset?.name || '',
+          assetKind: winPick.kind,
+          assetSizeBytes: Number(winAsset?.size) || 0,
+          checksumUrl: sumAsset?.browser_download_url || '',
+          releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+        });
+      } catch {
+        // silent offline boot
+      }
+    };
+
     const existingReady = readReadyUpdate(UPDATES_DIR, APP_VERSION);
     if (existingReady) {
       setTimeout(() => {
@@ -5325,34 +5549,10 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
           // ignore
         }
       }, 2500);
-    } else {
-      setTimeout(async () => {
-        try {
-          const { status, release: j } = await fetchLatestGitHubRelease();
-          if (status !== 200 || !j) return;
-          const tag = String(j.tag_name || `v${APP_VERSION}`);
-          if (compareSemver(tag, APP_VERSION) <= 0) return;
-          const assets = Array.isArray(j.assets) ? j.assets : [];
-          const winPick = pickWindowsReleaseAsset(assets, detectWindowsRuntime());
-          const winAsset = winPick.asset;
-          if (!winAsset?.browser_download_url) return;
-          const sumAsset = assets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || '')) || null;
-          startBackgroundPcUpdateDownload({
-            hasUpdate: true,
-            canSelfInstall: true,
-            latestTag: tag,
-            downloadUrl: winAsset.browser_download_url,
-            assetName: winAsset.name || '',
-            assetKind: winPick.kind,
-            assetSizeBytes: Number(winAsset.size) || 0,
-            checksumUrl: sumAsset?.browser_download_url || '',
-            releaseUrl: j.html_url || `https://github.com/${GITHUB_REPO}/releases`,
-          });
-        } catch {
-          // silent offline boot
-        }
-      }, 10000);
     }
+    setTimeout(runSilentAutoUpdateCheck, 8000);
+    const autoCheckTimer = setInterval(runSilentAutoUpdateCheck, 20 * 60 * 1000);
+    if (autoCheckTimer.unref) autoCheckTimer.unref();
   }
 
   if (lanEnabled) {

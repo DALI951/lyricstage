@@ -809,10 +809,17 @@ export default function App() {
         setUpdateInfo((prev) => ({
           ...(prev || {}),
           ok: true,
-          hasUpdate: data.status === 'ready' || data.status === 'downloading' || data.status === 'waiting_network' ? true : prev?.hasUpdate,
+          hasUpdate: data.status === 'ready' || data.status === 'applied' || data.status === 'downloading' || data.status === 'waiting_network' ? true : prev?.hasUpdate,
           latestTag: data.tag || prev?.latestTag || '',
           downloadState: data,
         }));
+        if (data.status === 'applied' && data.hotDelta) {
+          showToast(
+            data.label || `Updated to ${data.tag} automatically — activating new features!`,
+            'good',
+            6000
+          );
+        }
       } catch {
         // ignore
       }

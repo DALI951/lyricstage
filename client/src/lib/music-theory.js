@@ -151,25 +151,25 @@ export function parseKeyScale(musicalKey = '') {
 // ---------------------------------------------------------------------------
 
 const CHORD_QUALITIES = [
-  { re: /^(?:maj7|M7|Δ7?)$/i, id: 'maj7', intervals: [0, 4, 7, 11], label: 'Major 7 · dreamy & lush', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:m7b5|ø7?)$/i, id: 'm7b5', intervals: [0, 3, 6, 10], label: 'Half-dim · dramatic pull', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:m7|min7|-7)$/i, id: 'min7', intervals: [0, 3, 7, 10], label: 'Minor 7 · warm & soulful', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:m9|min9)$/i, id: 'min9', intervals: [0, 3, 7, 10, 14], label: 'Minor 9 · silky R&B', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:maj9|M9)$/i, id: 'maj9', intervals: [0, 4, 7, 11, 14], label: 'Major 9 · floating', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:maj7|Maj7|MAJ7|M7|Δ7?)$/, id: 'maj7', intervals: [0, 4, 7, 11], label: 'Major 7 · dreamy & lush', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:m7b5|min7b5|ø7?)$/i, id: 'm7b5', intervals: [0, 3, 6, 10], label: 'Half-dim · dramatic pull', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:m7|min7|-7)$/, id: 'min7', intervals: [0, 3, 7, 10], label: 'Minor 7 · warm & soulful', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:m9|min9)$/, id: 'min9', intervals: [0, 3, 7, 10, 14], label: 'Minor 9 · silky R&B', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:maj9|Maj9|MAJ9|M9)$/, id: 'maj9', intervals: [0, 4, 7, 11, 14], label: 'Major 9 · floating', fingers: ['1', '2', '3', '5'] },
   { re: /^(?:7|dom7)$/i, id: 'dom7', intervals: [0, 4, 7, 10], label: 'Dominant 7 · tension → resolve', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:9)$/i, id: 'dom9', intervals: [0, 4, 7, 10, 14], label: '9th · funky color', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:9)$/, id: 'dom9', intervals: [0, 4, 7, 10, 14], label: '9th · funky color', fingers: ['1', '2', '3', '5'] },
   { re: /^(?:add9|add2)$/i, id: 'add9', intervals: [0, 4, 7, 14], label: 'Add 9 · shimmering major', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:madd9)$/i, id: 'madd9', intervals: [0, 3, 7, 14], label: 'Minor add 9 · cinematic', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:madd9|minadd9)$/, id: 'madd9', intervals: [0, 3, 7, 14], label: 'Minor add 9 · cinematic', fingers: ['1', '2', '3', '5'] },
   { re: /^(?:sus4|4)$/i, id: 'sus4', intervals: [0, 5, 7], label: 'Sus 4 · open & expectant', fingers: ['1', '3', '5'] },
   { re: /^(?:sus2|2)$/i, id: 'sus2', intervals: [0, 2, 7], label: 'Sus 2 · airy & modern', fingers: ['1', '2', '5'] },
   { re: /^(?:dim7|°7)$/i, id: 'dim7', intervals: [0, 3, 6, 9], label: 'Diminished 7 · suspense', fingers: ['1', '2', '3', '5'] },
   { re: /^(?:dim|°)$/i, id: 'dim', intervals: [0, 3, 6], label: 'Diminished · tense', fingers: ['1', '3', '5'] },
   { re: /^(?:aug|\+)$/i, id: 'aug', intervals: [0, 4, 8], label: 'Augmented · lifted', fingers: ['1', '3', '5'] },
-  { re: /^(?:5)$/i, id: 'power', intervals: [0, 7], label: 'Power chord · punchy', fingers: ['1', '5'] },
-  { re: /^(?:m6|min6)$/i, id: 'm6', intervals: [0, 3, 7, 9], label: 'Minor 6 · noir vintage', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:6)$/i, id: 'maj6', intervals: [0, 4, 7, 9], label: 'Major 6 · sweet warm', fingers: ['1', '2', '3', '5'] },
-  { re: /^(?:m|min|-)$/i, id: 'minor', intervals: [0, 3, 7], label: 'Minor · emotional & moody', fingers: ['1', '3', '5'] },
-  { re: /^(?:|maj|M)$/i, id: 'major', intervals: [0, 4, 7], label: 'Major · bright & stable', fingers: ['1', '3', '5'] },
+  { re: /^(?:5)$/, id: 'power', intervals: [0, 7], label: 'Power chord · punchy', fingers: ['1', '5'] },
+  { re: /^(?:m6|min6)$/, id: 'm6', intervals: [0, 3, 7, 9], label: 'Minor 6 · noir vintage', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:6)$/, id: 'maj6', intervals: [0, 4, 7, 9], label: 'Major 6 · sweet warm', fingers: ['1', '2', '3', '5'] },
+  { re: /^(?:m|min|-)$/, id: 'minor', intervals: [0, 3, 7], label: 'Minor · emotional & moody', fingers: ['1', '3', '5'] },
+  { re: /^(?:|maj|Maj|MAJ|M)$/, id: 'major', intervals: [0, 4, 7], label: 'Major · bright & stable', fingers: ['1', '3', '5'] },
 ];
 
 export function parseChordSymbol(chordStr = '') {

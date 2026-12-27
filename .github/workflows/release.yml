@@ -40,6 +40,9 @@ jobs:
           }
           Compress-Archive -Path "extension\*" -DestinationPath "dist\lyricstage-extension.zip" -Force
 
+          # Tiny changed-files hot-delta patch (~350 KB) + SHA-256 manifest for zero-UAC auto-updates
+          node scripts/build-hot-patch.mjs
+
           # Legacy portable ZIP (source-layout) so older in-app updaters (<=2.4.5) can self-update.
           # Must have server/index.js at ZIP ROOT (old updater checks for it there). Preserves user data/ on target.
           $stage = "dist-portable"
