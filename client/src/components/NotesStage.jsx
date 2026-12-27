@@ -296,30 +296,20 @@ export function MusicalStaffSvg({
           </g>
         )}
 
-        {/* 5 Crisp Luminous Horizontal Staff Lines */}
+        {/* 5 Crisp Luminous Horizontal Staff Lines floating openly across the stage */}
         {[0, 2, 4, 6, 8].map((lineStep) => {
           const y = stepToY(lineStep);
           return (
             <line
               key={lineStep}
-              x1={8}
+              x1={4}
               y1={y}
-              x2={svgWidth - 8}
+              x2={svgWidth - 4}
               y2={y}
               className="staff-line"
             />
           );
         })}
-
-        {/* Left & Right Measure Barlines */}
-        <line x1={8} y1={stepToY(8)} x2={8} y2={stepToY(0)} className="staff-barline" />
-        <line
-          x1={svgWidth - 8}
-          y1={stepToY(8)}
-          x2={svgWidth - 8}
-          y2={stepToY(0)}
-          className="staff-barline"
-        />
 
         {/* Treble or Bass Clef */}
         <text
@@ -1031,13 +1021,13 @@ export default function NotesStage({
                 >
                   <div className="note-cue-top">
                     <span className="lyric-time-tag">{formatTime((nc.startMs || 0) / 1000)}</span>
-                    {nc.chord && (
+                    {notesViewMode !== 'staff' && nc.chord && (
                       <span className="notes-chord-badge">
                         {ncChord?.symbol || nc.chord}
                         {ncDegree ? <span className="notes-degree-mini">{ncDegree}</span> : null}
                       </span>
                     )}
-                    {ncChord && (
+                    {notesViewMode !== 'staff' && ncChord && (
                       <span className="notes-chord-tones-pill">
                         {ncChord.prettyNoteNames.join(' · ')}
                       </span>

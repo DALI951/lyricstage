@@ -199,10 +199,15 @@ test('browser extension manifest & playlist auto-extractor scripts are valid MV3
   const contentSrc = fs.readFileSync(path.join(ROOT, 'extension/content.js'), 'utf8');
   assert.match(contentSrc, /START_PLAYLIST_EXTRACTION/);
   assert.match(contentSrc, /STOP_PLAYLIST_EXTRACTION/);
+  assert.match(contentSrc, /FORCE_STOP_PLAYLIST/);
   assert.match(contentSrc, /CHECK_DUPLICATE/);
   assert.match(contentSrc, /advanceToNextTrack/);
+  assert.match(contentSrc, /pauseAndSilencePageMedia/);
+  assert.match(contentSrc, /enableMediaAutoPauseTrap/);
 
   const bgSrc = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
   assert.match(bgSrc, /\/api\/extension\/check-duplicate/);
   assert.match(bgSrc, /NOTIFY_PLAYLIST_DONE/);
+  assert.match(bgSrc, /STOP_PLAYLIST_JOB/);
+  assert.match(bgSrc, /AbortController/);
 });

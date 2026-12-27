@@ -12,6 +12,7 @@
   let stopSignal = false;
   let activeRunId = 0;
   let mediaTrapInstalled = false;
+  let mediaTrapActive = false;
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
@@ -77,7 +78,7 @@
   }
 
   function onMediaAttemptPlay(ev) {
-    if (!localWalkActive || stopSignal) return;
+    if (!mediaTrapActive || stopSignal) return;
     const el = ev?.target;
     if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
       if (!el.dataset.lsPrevMutedSaved) {
@@ -94,21 +95,25 @@
   }
 
   function enableMediaAutoPauseTrap() {
+    mediaTrapActive = true;
     pauseAndSilencePageMedia();
     if (!mediaTrapInstalled) {
       mediaTrapInstalled = true;
       document.addEventListener('play', onMediaAttemptPlay, true);
       document.addEventListener('playing', onMediaAttemptPlay, true);
       document.addEventListener('loadeddata', onMediaAttemptPlay, true);
+      document.addEventListener('canplay', onMediaAttemptPlay, true);
     }
   }
 
   function disableMediaAutoPauseTrap() {
+    mediaTrapActive = false;
     if (mediaTrapInstalled) {
       mediaTrapInstalled = false;
       document.removeEventListener('play', onMediaAttemptPlay, true);
       document.removeEventListener('playing', onMediaAttemptPlay, true);
       document.removeEventListener('loadeddata', onMediaAttemptPlay, true);
+      document.removeEventListener('canplay', onMediaAttemptPlay, true);
     }
     restorePageMediaMuteKeepingPaused();
   }

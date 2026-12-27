@@ -311,12 +311,22 @@ async function stopActivePlaylistJob() {
 
   await setBadge('', '#10b981');
 
-  // 3. Tell the extracting tab to release media traps & halt loop synchronously
-  if (targetTabId) {
+  // 3. Tell the extracting tab (and active YouTube/Suno tabs) to release media traps & halt synchronously
+  const notifyIds = new Set();
+  if (targetTabId) notifyIds.add(targetTabId);
+  try {
+    const activeTabs = await chrome.tabs.query({ active: true });
+    for (const t of activeTabs) {
+      if (t?.id) notifyIds.add(t.id);
+    }
+  } catch {
+    // ignore
+  }
+  for (const tid of notifyIds) {
     try {
-      await chrome.tabs.sendMessage(targetTabId, { type: 'FORCE_STOP_PLAYLIST' });
+      await chrome.tabs.sendMessage(tid, { type: 'FORCE_STOP_PLAYLIST' });
     } catch {
-      // ignore if tab navigated/closed
+      // ignore if tab navigated/closed or has no content script
     }
   }
   return { ok: true };

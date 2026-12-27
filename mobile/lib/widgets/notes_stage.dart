@@ -278,18 +278,8 @@ class _MusicalStaffPainter extends CustomPainter {
 
     for (final s in const [0, 2, 4, 6, 8]) {
       final y = stepToY(s);
-      canvas.drawLine(Offset(8, y), Offset(size.width - 8, y), staffPaint);
+      canvas.drawLine(Offset(4, y), Offset(size.width - 4, y), staffPaint);
     }
-
-    final barPaint = Paint()
-      ..color = Colors.white.withValues(alpha: 0.34)
-      ..strokeWidth = 1.6;
-    canvas.drawLine(Offset(8, stepToY(8)), Offset(8, stepToY(0)), barPaint);
-    canvas.drawLine(
-      Offset(size.width - 8, stepToY(8)),
-      Offset(size.width - 8, stepToY(0)),
-      barPaint,
-    );
 
     final clefTp = TextPainter(
       text: TextSpan(
@@ -594,54 +584,33 @@ class MusicalStaffView extends StatelessWidget {
     final leftTotal = (compact ? 34.0 : 44.0) + (chordStack.isNotEmpty ? 36.0 : 0.0);
     final minW = math.max(compact ? 220.0 : 300.0, leftTotal + 22.0 + pitches.length * slotW);
 
-    return Container(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: isActive
-              ? [
-                  Color.lerp(const Color(0xFF0E0818), pal.orb1, 0.14)!,
-                  Color.lerp(const Color(0xFF130B1F), pal.orb2, 0.12)!,
-                ]
-              : const [Color(0x990A0612), Color(0xBD0F091A)],
-        ),
-        borderRadius: BorderRadius.circular(compact ? 11 : 14),
-        border: Border.all(
-          color: isActive
-              ? pal.accent.withValues(alpha: 0.72)
-              : Colors.white.withValues(alpha: 0.11),
-          width: isActive ? 1.4 : 1.0,
-        ),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: GestureDetector(
-          onTapUp: (details) {
-            if (onSeekMs == null) return;
-            final rightPad = compact ? 14.0 : 20.0;
-            final usableW = math.max(60.0, minW - leftTotal - rightPad);
-            final rel = ((details.localPosition.dx - leftTotal) / usableW).clamp(0.0, 0.999);
-            final noteIdx = (rel * pitches.length).floor().clamp(0, pitches.length - 1);
-            onSeekMs!(getNoteSeekMs(noteCue, noteIdx, pitches.length));
-          },
-          child: RepaintBoundary(
-            child: CustomPaint(
-              size: Size(minW, height),
-              painter: _MusicalStaffPainter(
-                pitches: pitches,
-                chordStack: chordStack,
-                chordHeader: chordHeader,
-                bassClef: bassClef,
-                progress: progress,
-                isActive: isActive,
-                isPast: isPast,
-                compact: compact,
-                labelMode: effLabelMode,
-                instrument: instrument,
-                pal: pal,
-                topPad: topPad,
-              ),
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: GestureDetector(
+        onTapUp: (details) {
+          if (onSeekMs == null) return;
+          final rightPad = compact ? 14.0 : 20.0;
+          final usableW = math.max(60.0, minW - leftTotal - rightPad);
+          final rel = ((details.localPosition.dx - leftTotal) / usableW).clamp(0.0, 0.999);
+          final noteIdx = (rel * pitches.length).floor().clamp(0, pitches.length - 1);
+          onSeekMs!(getNoteSeekMs(noteCue, noteIdx, pitches.length));
+        },
+        child: RepaintBoundary(
+          child: CustomPaint(
+            size: Size(minW, height),
+            painter: _MusicalStaffPainter(
+              pitches: pitches,
+              chordStack: chordStack,
+              chordHeader: chordHeader,
+              bassClef: bassClef,
+              progress: progress,
+              isActive: isActive,
+              isPast: isPast,
+              compact: compact,
+              labelMode: effLabelMode,
+              instrument: instrument,
+              pal: pal,
+              topPad: topPad,
             ),
           ),
         ),
@@ -1158,65 +1127,45 @@ class _InstrumentGuideDeck extends StatelessWidget {
     final activeMidi = activeNote.isNotEmpty ? pitchToMidi(activeNote) : -1;
 
     return Container(
-      margin: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-      padding: const EdgeInsets.all(10),
+      margin: const EdgeInsets.fromLTRB(14, 0, 14, 4),
+      padding: const EdgeInsets.fromLTRB(2, 6, 2, 10),
       decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [
-            Color.lerp(const Color(0xD90A0612), pal.orb1, 0.14)!,
-            Color.lerp(const Color(0xD90F091A), pal.orb2, 0.16)!,
-          ],
+        border: Border(
+          bottom: BorderSide(color: Colors.white.withValues(alpha: 0.08)),
         ),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: Colors.white.withValues(alpha: 0.13)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(
-                  color: pal.accent.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(9),
-                  border: Border.all(color: pal.accent.withValues(alpha: 0.55)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.baseline,
+                textBaseline: TextBaseline.alphabetic,
+                children: [
+                  Text(
+                    chordInfo?.symbol ?? '♪',
+                    style: TextStyle(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w900,
+                      fontFamily: 'monospace',
+                      color: pal.accent,
+                    ),
+                  ),
+                  if (degree.isNotEmpty) ...[
+                    const SizedBox(width: 5),
                     Text(
-                      chordInfo?.symbol ?? '♪',
-                      style: const TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w900,
+                      degree,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
                         fontFamily: 'monospace',
-                        color: Colors.white,
+                        color: Colors.white.withValues(alpha: 0.65),
                       ),
                     ),
-                    if (degree.isNotEmpty) ...[
-                      const SizedBox(width: 5),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        child: Text(
-                          degree,
-                          style: TextStyle(
-                            fontSize: 10,
-                            fontWeight: FontWeight.w800,
-                            fontFamily: 'monospace',
-                            color: pal.lit,
-                          ),
-                        ),
-                      ),
-                    ],
                   ],
-                ),
+                ],
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -1313,40 +1262,24 @@ class _InstrumentGuideDeck extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
                   if (voicing != null) ...[
-                    Container(
-                      padding: const EdgeInsets.all(4),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.045),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      child: RepaintBoundary(
-                        child: CustomPaint(
-                          size: Size(isUke ? 84 : 102, 96),
-                          painter: _ChordBoxPainter(voicing: voicing, pal: pal),
-                        ),
+                    RepaintBoundary(
+                      child: CustomPaint(
+                        size: Size(isUke ? 84 : 102, 96),
+                        painter: _ChordBoxPainter(voicing: voicing, pal: pal),
                       ),
                     ),
                     const SizedBox(width: 8),
                   ],
                   Expanded(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.035),
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white12),
-                      ),
-                      child: RepaintBoundary(
-                        child: SizedBox(
-                          height: isUke ? 72 : 88,
-                          child: CustomPaint(
-                            painter: _TabStripPainter(
-                              strings: isUke ? kUkuleleStrings : kGuitarStrings,
-                              positions: mapped,
-                              activeIdx: activeNoteIdx,
-                              pal: pal,
-                            ),
+                    child: RepaintBoundary(
+                      child: SizedBox(
+                        height: isUke ? 72 : 88,
+                        child: CustomPaint(
+                          painter: _TabStripPainter(
+                            strings: isUke ? kUkuleleStrings : kGuitarStrings,
+                            positions: mapped,
+                            activeIdx: activeNoteIdx,
+                            pal: pal,
                           ),
                         ),
                       ),
@@ -1378,24 +1311,16 @@ class _InstrumentGuideDeck extends StatelessWidget {
                         ),
                       ),
                     ),
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 4),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.035),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: RepaintBoundary(
-                      child: SizedBox(
-                        height: 68,
-                        width: double.infinity,
-                        child: CustomPaint(
-                          painter: _TabStripPainter(
-                            strings: kBassStrings,
-                            positions: mapped,
-                            activeIdx: activeNoteIdx,
-                            pal: pal,
-                          ),
+                  RepaintBoundary(
+                    child: SizedBox(
+                      height: 68,
+                      width: double.infinity,
+                      child: CustomPaint(
+                        painter: _TabStripPainter(
+                          strings: kBassStrings,
+                          positions: mapped,
+                          activeIdx: activeNoteIdx,
+                          pal: pal,
                         ),
                       ),
                     ),
@@ -1410,23 +1335,15 @@ class _InstrumentGuideDeck extends StatelessWidget {
               return Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(vertical: 3),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.035),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: Colors.white12),
-                    ),
-                    child: RepaintBoundary(
-                      child: SizedBox(
-                        height: 76,
-                        width: double.infinity,
-                        child: CustomPaint(
-                          painter: _ViolinBoardPainter(
-                            activePos: pos,
-                            chordPcs: (chordInfo?.pitchClasses ?? const <int>[]).toSet(),
-                            pal: pal,
-                          ),
+                  RepaintBoundary(
+                    child: SizedBox(
+                      height: 82,
+                      width: double.infinity,
+                      child: CustomPaint(
+                        painter: _ViolinBoardPainter(
+                          activePos: pos,
+                          chordPcs: (chordInfo?.pitchClasses ?? const <int>[]).toSet(),
+                          pal: pal,
                         ),
                       ),
                     ),
@@ -1705,23 +1622,15 @@ class _NotesStageStripState extends State<NotesStageStrip> {
         builder: (_, labelMode, __) => GestureDetector(
           onTap: () => widget.onSeekMs?.call(display.startMs),
           child: Container(
-            margin: const EdgeInsets.fromLTRB(14, 2, 14, 6),
-            padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
+            margin: const EdgeInsets.fromLTRB(14, 2, 14, 4),
+            padding: const EdgeInsets.fromLTRB(2, 4, 2, 8),
             decoration: BoxDecoration(
-              gradient: active != null
-                  ? LinearGradient(
-                      colors: [
-                        pal.orb1.withValues(alpha: 0.16),
-                        pal.orb2.withValues(alpha: 0.16),
-                      ],
-                    )
-                  : null,
-              color: active == null ? Colors.white.withValues(alpha: 0.05) : null,
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(
-                color: active != null
-                    ? pal.accent.withValues(alpha: 0.45)
-                    : Colors.white12,
+              border: Border(
+                bottom: BorderSide(
+                  color: active != null
+                      ? pal.accent.withValues(alpha: 0.28)
+                      : Colors.white.withValues(alpha: 0.08),
+                ),
               ),
             ),
             child: Column(
@@ -2272,29 +2181,26 @@ class _NotesStageFullState extends State<NotesStageFull> {
                             onTap: () => widget.onSeekMs?.call(nc.startMs),
                             child: AnimatedOpacity(
                               duration: const Duration(milliseconds: 180),
-                              opacity: isActive ? 1.0 : (isPast ? 0.56 : 0.88),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                margin: const EdgeInsets.only(bottom: 10),
-                                padding: const EdgeInsets.all(11),
+                              opacity: isActive ? 1.0 : (isPast ? 0.46 : 0.82),
+                              child: Container(
+                                margin: const EdgeInsets.only(bottom: 4),
+                                padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 2),
                                 decoration: BoxDecoration(
                                   gradient: isActive
-                                      ? LinearGradient(
+                                      ? RadialGradient(
+                                          radius: 0.9,
                                           colors: [
-                                            pal.orb1.withValues(alpha: 0.2),
-                                            pal.orb2.withValues(alpha: 0.2),
+                                            pal.accent.withValues(alpha: 0.11),
+                                            Colors.transparent,
                                           ],
                                         )
                                       : null,
-                                  color: isActive
-                                      ? null
-                                      : Colors.white.withValues(alpha: 0.04),
-                                  borderRadius: BorderRadius.circular(16),
-                                  border: Border.all(
-                                    color: isActive
-                                        ? pal.accent
-                                        : Colors.white.withValues(alpha: 0.09),
-                                    width: isActive ? 1.4 : 1.0,
+                                  border: Border(
+                                    bottom: BorderSide(
+                                      color: isActive
+                                          ? pal.accent.withValues(alpha: 0.25)
+                                          : Colors.white.withValues(alpha: 0.06),
+                                    ),
                                   ),
                                 ),
                                 child: Column(
@@ -2311,25 +2217,14 @@ class _NotesStageFullState extends State<NotesStageFull> {
                                           ),
                                         ),
                                         const SizedBox(width: 8),
-                                        if (nc.chord.isNotEmpty) ...[
-                                          Container(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 8, vertical: 2),
-                                            decoration: BoxDecoration(
-                                              color: pal.accent.withValues(alpha: 0.22),
-                                              borderRadius: BorderRadius.circular(7),
-                                              border: Border.all(
-                                                color: pal.accent.withValues(alpha: 0.45),
-                                              ),
-                                            ),
-                                            child: Text(
-                                              '${ncChord?.symbol ?? nc.chord}${ncDeg.isNotEmpty ? ' ($ncDeg)' : ''}',
-                                              style: TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w900,
-                                                fontFamily: 'monospace',
-                                                color: pal.lit,
-                                              ),
+                                        if (viewMode != 'staff' && nc.chord.isNotEmpty) ...[
+                                          Text(
+                                            '${ncChord?.symbol ?? nc.chord}${ncDeg.isNotEmpty ? ' ($ncDeg)' : ''}',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w900,
+                                              fontFamily: 'monospace',
+                                              color: pal.lit,
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -2340,9 +2235,9 @@ class _NotesStageFullState extends State<NotesStageFull> {
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: const TextStyle(
-                                              fontSize: 11.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: Color(0xCCFFE0F0),
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: Color(0x99FFE0F0),
                                             ),
                                           ),
                                         ),

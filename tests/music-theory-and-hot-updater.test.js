@@ -104,9 +104,12 @@ test('6 distinct instrument systems have zero repetition and accurate physical m
   assert.deepEqual(prog.map((p) => p.chord), ['Am', 'F', 'C']);
 });
 
-test('NotesStage dark-glass staff replaces white paper background and extension never auto-opens app tabs', () => {
+test('NotesStage borderless floating staff replaces white paper & boxes, and extension never auto-opens app tabs', () => {
   const css = fs.readFileSync(path.join(ROOT, 'client/src/styles.css'), 'utf8');
-  assert.doesNotMatch(css, /#fcfaf6|#f5f1e8/i, 'White paper staff background must be replaced by mood-adaptive dark glass');
+  assert.doesNotMatch(css, /#fcfaf6|#f5f1e8/i, 'White paper staff background must be replaced by open mood stage');
+  assert.match(css, /\.staff-sheet-wrap\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;/s, 'Staff must float directly with no square box');
+  assert.match(css, /\.note-cue-card\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;/s, 'Note cue rows must have no square card box');
+  assert.match(css, /\.inst-deck\s*\{[^}]*background:\s*transparent;[^}]*border:\s*none;/s, 'Instrument guide deck must float borderlessly');
 
   const bgJs = fs.readFileSync(path.join(ROOT, 'extension/background.js'), 'utf8');
   assert.doesNotMatch(bgJs, /autoOpenTab/, 'Extension must never auto-open a browser tab when adding a song');
