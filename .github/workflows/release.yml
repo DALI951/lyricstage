@@ -81,6 +81,16 @@ jobs:
           channel: 'stable'
           cache: true
 
+      - name: Cache Gradle packages & wrapper
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-android-${{ hashFiles('mobile/android/**/*.gradle*', 'mobile/android/gradle/wrapper/gradle-wrapper.properties', 'mobile/pubspec.lock') }}
+          restore-keys: |
+            gradle-android-
+
       - name: Flutter pub get, analyze & test
         working-directory: mobile
         run: |
@@ -88,8 +98,7 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test
 
-      - name: Decode Android release signing keystore (if configured)
-        if: ${{ env.ANDROID_KEYSTORE_B64 != '' }}
+      - name: Decode Android release signing keystore (required)
         working-directory: mobile/android
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -97,18 +106,42 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          if [ -z "$ANDROID_KEYSTORE_B64" ] || [ -z "$ANDROID_STORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
+            echo "ERROR: Missing Android release signing secrets (ANDROID_KEYSTORE_B64 / ANDROID_STORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD)."
+            exit 1
+          fi
           printf '%s' "$ANDROID_KEYSTORE_B64" | tr -d '\r\n ' | base64 --decode > app/lyricstage-release.jks
           CLEAN_SP=$(printf '%s' "$ANDROID_STORE_PASSWORD" | tr -d '\r\n')
           CLEAN_AL=$(printf '%s' "$ANDROID_KEY_ALIAS" | tr -d '\r\n')
           CLEAN_KP=$(printf '%s' "$ANDROID_KEY_PASSWORD" | tr -d '\r\n')
           printf 'storeFile=lyricstage-release.jks\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$CLEAN_SP" "$CLEAN_AL" "$CLEAN_KP" > key.properties
 
-      - name: Build Android release APK
+      - name: Build Android release APK (with transient network retry)
         working-directory: mobile
         run: |
           APP_VERSION="$(grep '^version:' pubspec.yaml | sed 's/^version: *//; s/+.*$//' | tr -d '\r')"
           echo "Building APK v$APP_VERSION"
-          flutter build apk --release --dart-define=APP_VERSION="$APP_VERSION"
+          for attempt in 1 2 3; do
+            if flutter build apk --release --dart-define=APP_VERSION="$APP_VERSION"; then
+              break
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              echo "Android APK build failed after 3 attempts."
+              exit 1
+            fi
+            echo "Gradle build attempt $attempt failed (likely transient Maven 429). Retrying in 20s..."
+            sleep 20
+          done
+
+      - name: Verify APK is release-signed (never Android Debug)
+        run: |
+          APK_PATH="mobile/build/app/outputs/flutter-apk/app-release.apk"
+          CERT_INFO="$(keytool -printcert -jarfile "$APK_PATH")"
+          echo "$CERT_INFO" | grep -E "Owner:|Issuer:|Valid from:" || true
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "ERROR: APK is signed with Android Debug certificate! Aborting release."
+            exit 1
+          fi
 
       - name: Stage APK artifact
         run: |

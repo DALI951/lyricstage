@@ -1,0 +1,101 @@
+name: Sync & Release Ayoub Edition
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Optional release tag to create & push on DALI951/lyricstage-ayoub (e.g. v2.8.2). Leave blank to auto-use current tag or sync main only.'
+        required: false
+        default: ''
+
+concurrency:
+  group: sync-ayoub-edition
+  cancel-in-progress: false
+
+jobs:
+  sync-to-ayoub:
+    name: Mirror to DALI951/lyricstage-ayoub & Trigger Release
+    # Skip noisy automatic workspace checkpoints on main; ALWAYS run on v* tags and manual dispatches.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      startsWith(github.ref, 'refs/tags/v') ||
+      !startsWith(github.event.head_commit.message, 'chore(agy-sync)')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout upstream LyricStage
+        uses: actions/checkout@v4
+        with:
+          path: upstream
+
+      - name: Checkout DALI951/lyricstage-ayoub (via Deploy Key)
+        uses: actions/checkout@v4
+        with:
+          repository: DALI951/lyricstage-ayoub
+          ref: main
+          ssh-key: ${{ secrets.AYOUB_DEPLOY_KEY }}
+          fetch-depth: 0
+          path: ayoub
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Sync LyricStage into Ayoub Edition
+        run: |
+          node upstream/scripts/sync-to-ayoub.mjs --target "$PWD/ayoub"
+
+      - name: Verify Ayoub Edition tests & client build
+        working-directory: ayoub
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Commit, push main & trigger release on DALI951/lyricstage-ayoub
+        working-directory: ayoub
+        env:
+          UPSTREAM_SHA: ${{ github.sha }}
+          UPSTREAM_REF: ${{ github.ref }}
+          UPSTREAM_REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          git config user.name "LyricStage Release Bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          RELEASE_TAG=""
+          if [[ -n "$INPUT_TAG" ]]; then
+            RELEASE_TAG="$INPUT_TAG"
+          elif [[ "$UPSTREAM_REF" == refs/tags/v* ]]; then
+            RELEASE_TAG="$UPSTREAM_REF_NAME"
+          fi
+
+          APP_VERSION="$(node -p "require('./package.json').version")"
+          git add -A
+
+          if ! git diff --cached --quiet; then
+            if [[ -n "$RELEASE_TAG" ]]; then
+              COMMIT_MSG="${RELEASE_TAG}: auto-sync LyricStage v${APP_VERSION} into Ayoub Edition (from ${UPSTREAM_SHA:0:7})"
+            else
+              COMMIT_MSG="sync: auto-sync LyricStage v${APP_VERSION} into Ayoub Edition (from ${UPSTREAM_SHA:0:7})"
+            fi
+            git commit -m "$COMMIT_MSG"
+            git push origin HEAD:main
+          else
+            echo "No file changes needed on Ayoub Edition main."
+          fi
+
+          if [[ -n "$RELEASE_TAG" ]]; then
+            if git rev-parse -q --verify "refs/tags/${RELEASE_TAG}" >/dev/null; then
+              echo "Tag ${RELEASE_TAG} already exists on DALI951/lyricstage-ayoub; skipping tag push."
+            else
+              git tag -a "$RELEASE_TAG" -m "LyricStage Ayoub Edition ${RELEASE_TAG} (synced from DALI951/lyricstage@${UPSTREAM_SHA:0:7})"
+              git push origin "$RELEASE_TAG"
+              echo "Pushed tag ${RELEASE_TAG} to DALI951/lyricstage-ayoub — release workflow triggered!"
+            fi
+          fi

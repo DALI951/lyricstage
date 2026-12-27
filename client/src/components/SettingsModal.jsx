@@ -22,6 +22,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { api } from '../lib/api.js';
+import { SOLO_EDITION } from '../lib/edition.js';
 import { qrToSvgDataUri } from '../lib/qr-svg.js';
 
 export default function SettingsModal({ open, settings, updateInfo, onClose, onSaved, onLibraryRestored, onUpdateChecked, onOpenLogin, onOpenStats }) {
@@ -608,7 +609,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
             </div>
           )}
 
-          {showSelfHostedDb && (
+          {!SOLO_EDITION && showSelfHostedDb && (
           <div className="settings-section">
             <div className="label-row">
               <label className="field-label">
@@ -1067,7 +1068,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
           </div>
 
           {/* Optional Self-Hosted Cloud Database & MP3 Storage (automatically expanded when Owner Profile is active) */}
-          {!showSelfHostedDb ? (
+          {!SOLO_EDITION && (!showSelfHostedDb ? (
             <div className="settings-mini-box" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <span className="studio-hint" style={{ margin: 0 }}>
                 <Database size={12} style={{ marginRight: 6, verticalAlign: '-2px' }} />
@@ -1152,9 +1153,10 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
               )}
             </div>
           </div>
-          )}
+          ))}
 
           {/* Backup Plan: Google Drive Folder / Apps Script Web App */}
+          {!SOLO_EDITION && (
           <div className="settings-mini-box">
             <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1232,6 +1234,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
               )}
             </div>
           </div>
+          )}
 
           {/* Phone APK Pairing (First-use API key + MP3 + Cloud Config sync over Wi-Fi) */}
           <div className="settings-mini-box">
@@ -1381,6 +1384,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
           </div>
 
           {/* Always-On Private GitHub Cloud Sync (JSON only — NO MP3s in Git!) */}
+          {!SOLO_EDITION && (
           <div className="settings-mini-box">
             <div className="shortcuts-title" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -1471,6 +1475,7 @@ export default function SettingsModal({ open, settings, updateInfo, onClose, onS
               </div>
             )}
           </div>
+          )}
 
           {/* Chrome / Edge / Brave Extension direct installer */}
           <div className="settings-mini-box">

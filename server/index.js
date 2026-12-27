@@ -14,6 +14,8 @@ import {
   DEFAULT_CLOUD_DB_URL,
   DEFAULT_OWNER_EMAIL,
   DEFAULT_PORT,
+  GITHUB_REPO,
+  SOLO_EDITION,
   ROOT_DIR,
   ensureDataDirs,
   readSettings,
@@ -168,7 +170,6 @@ const APP_VERSION = (() => {
     return process.env.LYRICSTAGE_VERSION || '0.0.0';
   }
 })();
-const GITHUB_REPO = 'DALI951/lyricstage';
 const DISCOVERY_PORT = 4786;
 const DISCOVERY_MAGIC = 'LYRICSTAGE_DISCOVER_V1';
 let _updateCache = { at: 0, data: null };
@@ -357,6 +358,23 @@ ensureDataDirs();
 const app = express();
 app.disable('x-powered-by');
 app.use(express.json({ limit: '16mb' }));
+
+// Offline / Ayoub edition: cloud DB, Drive fallback, GitHub sync and the account gate do not exist.
+if (SOLO_EDITION) {
+  app.use((req, res, next) => {
+    const p = String(req.path || '');
+    if (
+      p.startsWith('/api/auth/') ||
+      p.startsWith('/api/sync/db/') ||
+      p.startsWith('/api/sync/cloud') ||
+      p.startsWith('/api/sync/drive/') ||
+      p.startsWith('/api/sync/github')
+    ) {
+      return res.status(404).json({ ok: false, error: 'Not available in this edition.' });
+    }
+    return next();
+  });
+}
 
 // Restricted CORS for local app, LAN devices, mobile WebViews, and the LyricStage Chrome/Edge browser extension
 app.use((req, res, next) => {

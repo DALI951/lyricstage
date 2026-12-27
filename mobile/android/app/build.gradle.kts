@@ -13,6 +13,14 @@ val hasReleaseKeystore = keystorePropsFile.exists()
 if (hasReleaseKeystore) {
     keystoreProps.load(FileInputStream(keystorePropsFile))
 }
+val isReleaseBuildTask = gradle.startParameter.taskNames.any {
+    it.contains("Release", ignoreCase = true) || it.contains("bundle", ignoreCase = true)
+}
+if (isReleaseBuildTask && !hasReleaseKeystore) {
+    throw GradleException(
+        "Missing mobile/android/key.properties for release build. Refusing to sign a release APK with the debug key."
+    )
+}
 
 android {
     namespace = "dev.dali951.lyricstage_mobile"
@@ -54,10 +62,8 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (hasReleaseKeystore) {
-                signingConfigs.getByName("release")
-            } else {
-                signingConfigs.getByName("debug")
+            if (hasReleaseKeystore) {
+                signingConfig = signingConfigs.getByName("release")
             }
             isMinifyEnabled = false
             isShrinkResources = false

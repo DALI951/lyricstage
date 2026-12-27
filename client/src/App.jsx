@@ -78,6 +78,8 @@ import TvCastModal from './components/TvCastModal.jsx';
 import StatsModal from './components/StatsModal.jsx';
 import CommandPalette from './components/CommandPalette.jsx';
 import LoginGate from './components/LoginGate.jsx';
+import ApiKeyGate from './components/ApiKeyGate.jsx';
+import { SOLO_EDITION } from './lib/edition.js';
 
 const FALLBACK_MOOD = {
   id: 'dreamy',
@@ -184,6 +186,7 @@ export default function App() {
   const autoUpgradedIdsRef = useRef(new Set());
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [loginOpen, setLoginOpen] = useState(false);
+  const [keyGateOpen, setKeyGateOpen] = useState(false);
   const [authStatus, setAuthStatus] = useState(null);
   const [authSyncEvent, setAuthSyncEvent] = useState(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -544,10 +547,14 @@ export default function App() {
           if (info?.ok) setUpdateInfo(info);
         }).catch(() => {});
 
-        // Account sign-in is optional. Probe status in background (no forced gate).
-        api.getAuthStatus(true).then((ast) => {
-          if (ast?.ok) setAuthStatus(ast);
-        }).catch(() => {});
+        if (SOLO_EDITION) {
+          if (!st.hasApiKey) setKeyGateOpen(true);
+        } else {
+          // Account sign-in is optional. Probe status in background (no forced gate).
+          api.getAuthStatus(true).then((ast) => {
+            if (ast?.ok) setAuthStatus(ast);
+          }).catch(() => {});
+        }
 
         const savedId = (() => {
           try {
@@ -3958,22 +3965,34 @@ export default function App() {
         }}
       />
 
-      <LoginGate
-        open={loginOpen}
-        authStatus={authStatus}
-        syncEvent={authSyncEvent}
-        canDismiss={true}
-        onClose={() => {
-          setLoginOpen(false);
-          setAuthSyncEvent(null);
-        }}
-        onSignedIn={(res) => {
-          if (res?.settings) setSettings(res.settings);
-          if (res?.songs) setSongs(res.songs);
-          if (res?.playlists) setPlaylists(res.playlists);
-          api.getAuthStatus(false).then((ast) => ast?.ok && setAuthStatus(ast)).catch(() => {});
-        }}
-      />
+      {SOLO_EDITION ? (
+        <ApiKeyGate
+          open={keyGateOpen}
+          hasKey={Boolean(settings?.hasApiKey)}
+          onClose={() => setKeyGateOpen(false)}
+          onSaved={(updated) => {
+            if (updated) setSettings(updated);
+            showToast(updated?.hasApiKey ? 'Gemini key saved' : 'Key saved', 'good');
+          }}
+        />
+      ) : (
+        <LoginGate
+          open={loginOpen}
+          authStatus={authStatus}
+          syncEvent={authSyncEvent}
+          canDismiss={true}
+          onClose={() => {
+            setLoginOpen(false);
+            setAuthSyncEvent(null);
+          }}
+          onSignedIn={(res) => {
+            if (res?.settings) setSettings(res.settings);
+            if (res?.songs) setSongs(res.songs);
+            if (res?.playlists) setPlaylists(res.playlists);
+            api.getAuthStatus(false).then((ast) => ast?.ok && setAuthStatus(ast)).catch(() => {});
+          }}
+        />
+      )}
 
       <EditSongModal
         open={editOpen}

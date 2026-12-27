@@ -26,9 +26,12 @@ test('every surface reports the same version', () => {
   const manifest = readJson('extension/manifest.json').version;
   assert.equal(manifest, pkgVersion, 'extension/manifest.json version must match package.json');
 
-  const php = readText('cloud/api.php');
-  const phpVersion = /LS_CLOUD_VERSION\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'/.exec(php)?.[1];
-  assert.equal(phpVersion, pkgVersion, 'cloud/api.php LS_CLOUD_VERSION must match package.json');
+  const phpPath = path.join(root, 'cloud/api.php');
+  if (fs.existsSync(phpPath)) {
+    const php = readText('cloud/api.php');
+    const phpVersion = /LS_CLOUD_VERSION\s*=\s*'([0-9]+\.[0-9]+\.[0-9]+)'/.exec(php)?.[1];
+    assert.equal(phpVersion, pkgVersion, 'cloud/api.php LS_CLOUD_VERSION must match package.json');
+  }
 
   const html = readText('client/index.html');
   assert.match(html, new RegExp(`LyricStage v${pkgVersion.replace(/\./g, '\\.')}`));

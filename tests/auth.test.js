@@ -17,9 +17,9 @@ const {
   logoutLocalAccount,
   publishAccountBundleToServer,
 } = await import('../server/lib/auth-service.js');
-const { readSettings } = await import('../server/lib/config.js');
+const { readSettings, SOLO_EDITION } = await import('../server/lib/config.js');
 
-test('Google OAuth PKCE start + callback applies full connection bundle', async () => {
+test('Google OAuth PKCE start + callback applies full connection bundle', { skip: SOLO_EDITION ? 'account / OAuth removed in the Ayoub edition' : false }, async () => {
   const mockFetch = async (url, opts) => {
     const u = String(url);
     if (u.includes('action=auth_config')) {

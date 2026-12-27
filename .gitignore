@@ -12,3 +12,6 @@ dist-extension/
 release-stage/
 cloud/config.php
 cloud/storage/
+key.properties
+*.jks
+*.keystore

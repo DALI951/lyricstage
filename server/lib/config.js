@@ -15,6 +15,9 @@ export const SETTINGS_PATH = path.join(DATA_DIR, 'settings.json');
 export const SYNC_DEVICES_PATH = path.join(DATA_DIR, 'sync-devices.json');
 export const CLIENT_DIST_DIR = path.join(ROOT_DIR, 'client', 'dist');
 export const DEFAULT_PORT = Number(process.env.PORT) || 4785;
+// Flipped automatically to SOLO_EDITION = true / 'DALI951/lyricstage-ayoub' by scripts/sync-to-ayoub.mjs
+export const SOLO_EDITION = false;
+export const GITHUB_REPO = 'DALI951/lyricstage';
 export const DEFAULT_CLOUD_DB_URL = '';
 export const DEFAULT_OWNER_EMAIL = '';
 
