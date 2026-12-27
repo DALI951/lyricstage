@@ -14,6 +14,7 @@ export default function KaraokeLine({
   langCode = '',
   nextCueStartMs = null,
   songPace = null,
+  localPace = null,
   audioCadence = null,
   status = 'upcoming', // 'past' | 'active' | 'upcoming'
   nowMs = 0,
@@ -26,9 +27,10 @@ export default function KaraokeLine({
       buildWordSchedule(cue, text, isOriginal, langCode, {
         nextCueStartMs,
         songPace,
+        localPace,
         audioCadence,
       }),
-    [cue, text, isOriginal, langCode, nextCueStartMs, songPace, audioCadence]
+    [cue, text, isOriginal, langCode, nextCueStartMs, songPace, localPace, audioCadence]
   );
 
   // Fast path for non-active lines (keeps even huge songs pinned at 60fps!)

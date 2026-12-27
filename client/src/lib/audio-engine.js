@@ -327,6 +327,19 @@ export class AudioReactiveEngine {
     );
   }
 
+  /**
+   * Returns the hardware/Bluetooth audio output pipeline latency in milliseconds
+   * (clamped to [0, 160ms]) so live karaoke & staff visuals stay phase-locked to
+   * what the user actually hears rather than early decoder timestamps.
+   */
+  getOutputLatencyMs() {
+    if (!this.ctx || !this.connectedEl) return 0;
+    const base = Number.isFinite(this.ctx.baseLatency) ? this.ctx.baseLatency : 0;
+    const out = Number.isFinite(this.ctx.outputLatency) ? this.ctx.outputLatency : 0;
+    const totalMs = Math.round((base + out) * 1000);
+    return Math.max(0, Math.min(160, totalMs));
+  }
+
   resume() {
     if (this.ctx && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});

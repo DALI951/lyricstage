@@ -3960,23 +3960,24 @@ app.post('/api/songs/:id/audio-cadence', async (req, res) => {
     if (!Array.isArray(song.cues) || song.cues.length === 0) {
       return res.status(400).json({ error: 'This song has no lyric cues yet.' });
     }
-    const { cues, refinedCount, offsetAppliedMs, offsetConfidence } = await refineCuesWithAudioCadence(
+    const { cues, refinedCount, offsetAppliedMs, offsetConfidence, piecewiseApplied } = await refineCuesWithAudioCadence(
       song.cues,
       audioPath,
       {
         overwriteExistingBeats: Boolean(req.body?.force),
         autoCalibrateOffset: Boolean(req.body?.autoCalibrateOffset),
+        piecewiseTempoLock: req.body?.piecewiseTempoLock !== false,
         maxOffsetShiftMs: Number(req.body?.maxOffsetShiftMs) || 8000,
       }
     );
     const updated = updateSong(song.id, { cues }, { touchUpdatedAt: false });
-    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, song: updated });
+    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, piecewiseApplied, song: updated });
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Audio cadence analysis failed.' });
   }
 });
 
-// 1-Click Free Auto-Align: automatically detects global timing lag/lead AND refines color sweep pace against vocals!
+// 1-Click Free Variable-Tempo Auto-Align: locks global & piecewise section drift AND refines color sweep pace against real vocals!
 app.post('/api/songs/:id/auto-align', async (req, res) => {
   try {
     const song = getSong(req.params.id);
@@ -3989,12 +3990,13 @@ app.post('/api/songs/:id/auto-align', async (req, res) => {
       return res.status(400).json({ error: 'This song has no lyric cues yet.' });
     }
     const maxShift = Math.max(2000, Math.min(15000, Number(req.body?.maxShiftMs) || 10000));
-    const { cues, refinedCount, offsetAppliedMs, offsetConfidence } = await refineCuesWithAudioCadence(
+    const { cues, refinedCount, offsetAppliedMs, offsetConfidence, piecewiseApplied } = await refineCuesWithAudioCadence(
       song.cues,
       audioPath,
       {
         overwriteExistingBeats: true,
         autoCalibrateOffset: true,
+        piecewiseTempoLock: true,
         maxOffsetShiftMs: maxShift,
       }
     );
@@ -4003,7 +4005,7 @@ app.post('/api/songs/:id/auto-align', async (req, res) => {
       syncOffsetMs: 0,
       ...buildLyricsMeta({ origin: appendAutoAlignOrigin(inferLyricsOrigin(song)) }),
     });
-    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, song: updated });
+    res.json({ ok: true, refinedCount, offsetAppliedMs, offsetConfidence, piecewiseApplied, song: updated });
   } catch (err) {
     res.status(500).json({ error: err?.message || 'Auto-align failed.' });
   }

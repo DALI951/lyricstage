@@ -11,7 +11,13 @@
  *      held notes or mid-line breath pauses.
  */
 
-import { computeSongPace, countSyllables, isNonVocalCueText, tokenizeLines } from './karaoke.js';
+import {
+  computeLocalCuePace,
+  computeSongPace,
+  countSyllables,
+  isNonVocalCueText,
+  tokenizeLines,
+} from './karaoke.js';
 
 const HOP_MS = 20;
 const TARGET_SR = 8000;
@@ -174,14 +180,14 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
   const msPerSyll = songPace?.msPerSyllable || 215;
   const minVocalFrames = Math.min(
     len - 1,
-    Math.max(10, Math.round((totalSylls * msPerSyll * 0.58) / env.hopMs))
+    Math.max(10, Math.round((totalSylls * msPerSyll * 0.52) / env.hopMs))
   );
 
   let activeStart = 0;
   let activeEnd = len - 1;
 
   // Trim dead silent/instrumental tail when vocals clearly drop into the floor
-  if (contrast >= 0.22) {
+  if (contrast >= 0.20) {
     const tailThresh = vLo + 0.24 * (vHi - vLo);
     let endIdx = len - 1;
     while (endIdx > minVocalFrames && vSmooth[endIdx] < tailThresh) {
@@ -193,10 +199,10 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
     }
   }
 
-  // Trim leading instrumental silence before vocal entry (capped at 34% so intros don't start color sweep early)
-  if (contrast >= 0.24) {
+  // Trim leading instrumental silence before vocal entry (capped at 36% so intros don't start color sweep early)
+  if (contrast >= 0.22) {
     const headThresh = vLo + 0.19 * (vHi - vLo);
-    const maxHeadSkip = Math.min(Math.floor(len * 0.34), Math.max(0, activeEnd - minVocalFrames));
+    const maxHeadSkip = Math.min(Math.floor(len * 0.36), Math.max(0, activeEnd - minVocalFrames));
     let startIdx = 0;
     while (startIdx < maxHeadSkip && vSmooth[startIdx] < headThresh) {
       startIdx++;
@@ -206,8 +212,9 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
     }
   }
 
-  // Soft syllable-rate ceiling: if cue window is way longer than realistic singing duration and trailing vocal dips, pull in tail
-  const maxNaturalFrames = Math.round((totalSylls * msPerSyll * 1.55 + 450) / env.hopMs);
+  // Soft locally-adapted syllable-rate ceiling: respects slow held phrases while trimming multi-second dead tails
+  const capMsPerSyll = totalSylls <= 4 ? Math.max(msPerSyll, 420) : msPerSyll;
+  const maxNaturalFrames = Math.round((totalSylls * capMsPerSyll * 1.75 + 500) / env.hopMs);
   if (activeEnd - activeStart > maxNaturalFrames && contrast >= 0.18) {
     const softTailThresh = vLo + 0.34 * (vHi - vLo);
     let endIdx = activeEnd;
@@ -221,8 +228,23 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
   }
 
   const activeLen = Math.max(4, activeEnd - activeStart + 1);
-  // Vocal-dominant gentle warp: sustained voice guides pacing instead of transient drums racing the sweep!
-  const warpStrength = Math.max(0.18, Math.min(0.92, (contrast - 0.12) / 0.45));
+  // Variable-Tempo Syllable-Activity Model:
+  //  - True silence / mid-line breath gap (low vocal energy): slows down (~0.14x) so highlight WAITS for singer!
+  //  - Sustained held vowel (high steady vocal energy, low onset flux): glides gently (~0.58x) instead of racing!
+  //  - Rapid articulated syllables / double-time rap (active voice + strong syllable-onset flux): accelerates smoothly (up to 2.35x)!
+  const warpStrength = Math.max(0.24, Math.min(1.0, (contrast - 0.10) / 0.42));
+
+  // Compute short-range envelope modulation (captures syllable attacks even on smooth legato singing)
+  const mod = new Float32Array(activeLen);
+  let modMax = 1e-4;
+  for (let i = 0; i < activeLen; i++) {
+    const fi = activeStart + i;
+    const prev = fi > activeStart ? vSmooth[fi - 1] : vSmooth[fi];
+    const prev2 = fi > activeStart + 2 ? vSmooth[fi - 3] : prev;
+    const rise = Math.max(0, vSmooth[fi] - Math.min(prev, prev2));
+    mod[i] = rise;
+    if (rise > modMax) modMax = rise;
+  }
 
   const cum = new Float32Array(activeLen);
   let acc = 0;
@@ -230,10 +252,21 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
     const fi = activeStart + i;
     const nv = Math.max(0, Math.min(1, (vSmooth[fi] - vLo) / (vHi - vLo)));
     const nf = Math.max(0, Math.min(1, flSmooth[fi] / flHi));
-    const activity = 0.72 * nv + 0.28 * nf;
-    // Balanced rate [0.36x .. 1.60x]: slows genuinely during quiet breath gaps while capping fast drum spikes at 1.60x
-    const centered = (activity - 0.42) * 1.45;
-    const rate = Math.max(0.36, Math.min(1.60, 1 + centered * warpStrength));
+    const nm = Math.max(0, Math.min(1, mod[i] / modMax));
+    const onset = Math.max(nf, nm * 0.85);
+
+    let targetRate;
+    if (nv < 0.16) {
+      // Mid-line breath / silence gap: wait almost still so next word starts right on re-entry!
+      targetRate = 0.14 + nv * 0.8;
+    } else if (nv >= 0.48 && onset < 0.18) {
+      // Held sustained note (e.g. belted vowel / Arabic melisma): steady gentle glide, NEVER race!
+      targetRate = 0.56 + onset * 1.4;
+    } else {
+      // Active articulated singing: scales smoothly from gentle phrasing (~0.85x) to double-time rap (~2.35x)
+      targetRate = 0.52 + 0.58 * nv + 1.25 * onset;
+    }
+    const rate = Math.max(0.12, Math.min(2.35, 1 + (targetRate - 1) * warpStrength));
     acc += rate;
     cum[i] = acc;
   }
@@ -242,7 +275,7 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
   const vocalStartMs = Math.min(effEndMs - 120, startMs + activeStart * env.hopMs);
   const vocalEndMs = Math.max(vocalStartMs + 140, Math.min(effEndMs, startMs + activeEnd * env.hopMs));
 
-  const targetPoints = Math.min(22, Math.max(6, Math.round(activeLen / 10)));
+  const targetPoints = Math.min(28, Math.max(8, Math.round(activeLen / 8)));
   const beats = [{ timeMs: vocalStartMs, progress: 0 }];
   for (let s = 1; s <= targetPoints; s++) {
     const idx = Math.min(activeLen - 1, Math.round((s * (activeLen - 1)) / targetPoints));
@@ -269,17 +302,77 @@ export function buildCueCadenceFromEnvelope(env, cue, nextCueStartMs = null, son
 }
 
 /**
- * Builds a `Map<cueId, cadence>` for all eligible cues in `song`.
+ * Builds an acoustic note-onset curve (`beats`) for a musical `NoteCue` so noteheads on the
+ * Musical Staff & Contour Bars advance on real musical attacks even when tempo shifts!
+ */
+export function buildNoteCadenceFromEnvelope(env, noteCue) {
+  if (!env || !noteCue || !Array.isArray(noteCue.notes) || noteCue.notes.length < 2) return null;
+  const startMs = Math.max(0, Math.round(Number(noteCue.startMs) || 0));
+  const endMs = Math.max(startMs + 300, Math.round(Number(noteCue.endMs) || startMs + 2500));
+  const f0 = Math.max(0, Math.floor(startMs / env.hopMs));
+  const f1 = Math.min(env.nFrames - 1, Math.ceil(endMs / env.hopMs));
+  const len = f1 - f0 + 1;
+  if (len < 8) return null;
+
+  const cum = new Float32Array(len);
+  let acc = 0;
+  let maxFlux = 1e-4;
+  for (let i = 0; i < len; i++) {
+    if (env.flux[f0 + i] > maxFlux) maxFlux = env.flux[f0 + i];
+  }
+  const vSpan = Math.max(1e-4, (env.globalP85 || 0.05) - (env.globalP15 || 0));
+  for (let i = 0; i < len; i++) {
+    const nv = Math.max(0, Math.min(1, (env.vocal[f0 + i] - env.globalP15) / vSpan));
+    const nf = Math.max(0, Math.min(1, env.flux[f0 + i] / maxFlux));
+    const rate = Math.max(0.28, Math.min(2.1, 0.48 + 0.42 * nv + 1.15 * nf));
+    acc += rate;
+    cum[i] = acc;
+  }
+  const total = acc || 1;
+  const steps = Math.min(16, Math.max(noteCue.notes.length + 1, 6));
+  const beats = [{ timeMs: startMs, progress: 0 }];
+  for (let s = 1; s <= steps; s++) {
+    const idx = Math.min(len - 1, Math.round((s * (len - 1)) / steps));
+    const t = Math.min(endMs, startMs + idx * env.hopMs);
+    const p = s === steps ? 1 : Number((cum[idx] / total).toFixed(4));
+    if (t > beats[beats.length - 1].timeMs && p > beats[beats.length - 1].progress + 0.002) {
+      beats.push({ timeMs: t, progress: p });
+    }
+  }
+  if (beats.length < 2) return null;
+  beats[beats.length - 1].progress = 1;
+  beats[beats.length - 1].timeMs = endMs;
+  return { beats };
+}
+
+/**
+ * Builds a `Map<cueId, cadence>` for all eligible cues in `song`, using a local sliding-window
+ * tempo estimate around each cue so variable-tempo songs track every section cleanly.
  */
 export function buildSongCadenceMap(env, cues, bpm = null) {
   const out = new Map();
   if (!env || !Array.isArray(cues) || cues.length === 0) return out;
-  const songPace = computeSongPace(cues, bpm);
+  const globalPace = computeSongPace(cues, bpm);
   for (let i = 0; i < cues.length; i++) {
     const c = cues[i];
     const nextStart = i + 1 < cues.length ? cues[i + 1]?.startMs : null;
-    const cad = buildCueCadenceFromEnvelope(env, c, nextStart, songPace);
+    const localPace = computeLocalCuePace(cues, i, globalPace);
+    const cad = buildCueCadenceFromEnvelope(env, c, nextStart, localPace);
     if (cad) out.set(c.id, cad);
+  }
+  return out;
+}
+
+/**
+ * Builds a `Map<noteCueId, { beats }>` for live variable-tempo musical staff tracking.
+ */
+export function buildSongNoteCadenceMap(env, noteCues) {
+  const out = new Map();
+  if (!env || !Array.isArray(noteCues) || noteCues.length === 0) return out;
+  for (let i = 0; i < noteCues.length; i++) {
+    const nc = noteCues[i];
+    const cad = buildNoteCadenceFromEnvelope(env, nc);
+    if (cad) out.set(nc.id ?? i, cad);
   }
   return out;
 }

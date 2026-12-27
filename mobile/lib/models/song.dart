@@ -160,6 +160,7 @@ class NoteCue {
   final String section;
   final String intensity;
   final String motif;
+  final List<BeatPoint>? beats;
 
   const NoteCue({
     required this.id,
@@ -171,6 +172,7 @@ class NoteCue {
     this.section = '',
     this.intensity = 'normal',
     this.motif = '',
+    this.beats,
   });
 
   factory NoteCue.fromJson(Map<String, dynamic> j, [int fallbackId = 0]) {
@@ -187,6 +189,14 @@ class NoteCue {
       for (final p in rawNotes.split(RegExp(r'[\s,→>-]+'))) {
         if (p.trim().isNotEmpty) notes.add(p.trim());
       }
+    }
+    final rawBeats = j['beats'];
+    List<BeatPoint>? parsedBeats;
+    if (rawBeats is List && rawBeats.isNotEmpty) {
+      parsedBeats = rawBeats
+          .whereType<Map>()
+          .map((b) => BeatPoint.fromJson(Map<String, dynamic>.from(b)))
+          .toList();
     }
     final s = ((j['startMs'] as num?) ??
             (((j['start'] as num?) ?? 0) * 1000))
@@ -208,6 +218,7 @@ class NoteCue {
       section: (j['section'] ?? '').toString().trim(),
       intensity: (j['intensity'] ?? 'normal').toString().trim(),
       motif: (j['motif'] ?? '').toString().trim(),
+      beats: parsedBeats,
     );
   }
 
@@ -221,6 +232,8 @@ class NoteCue {
         'section': section,
         'intensity': intensity,
         'motif': motif,
+        if (beats != null && beats!.isNotEmpty)
+          'beats': beats!.map((b) => b.toJson()).toList(),
       };
 }
 
@@ -673,6 +686,45 @@ String formatDuration(double sec) {
     List<LyricCue> cues, int nowMs) {
   if (cues.isEmpty) return (activeIdx: -1, nextIdx: -1);
 
+  var isSorted = true;
+  for (var i = 1; i < cues.length; i++) {
+    if (cues[i].startMs < cues[i - 1].startMs) {
+      isSorted = false;
+      break;
+    }
+  }
+  if (!isSorted) {
+    var bestActive = -1;
+    var bestActiveStart = -1;
+    var nextIdx = -1;
+    var nextStart = 1 << 30;
+    var prevIdx = -1;
+    var prevEnd = -1;
+    for (var i = 0; i < cues.length; i++) {
+      final c = cues[i];
+      if (c.startMs <= nowMs && nowMs <= c.endMs) {
+        if (c.startMs >= bestActiveStart) {
+          bestActive = i;
+          bestActiveStart = c.startMs;
+        }
+      } else if (c.startMs > nowMs && c.startMs < nextStart) {
+        nextStart = c.startMs;
+        nextIdx = i;
+      } else if (c.endMs < nowMs && c.endMs > prevEnd) {
+        prevEnd = c.endMs;
+        prevIdx = i;
+      }
+    }
+    if (bestActive >= 0) return (activeIdx: bestActive, nextIdx: nextIdx);
+    if (nextIdx >= 0 && nextStart - nowMs <= 65 && nextStart - nowMs >= 0) {
+      return (activeIdx: nextIdx, nextIdx: -1);
+    }
+    if (prevIdx >= 0 && nextIdx >= 0 && nextStart - prevEnd > 0 && nextStart - prevEnd <= 420) {
+      return (activeIdx: prevIdx, nextIdx: nextIdx);
+    }
+    return (activeIdx: -1, nextIdx: nextIdx);
+  }
+
   var lo = 0;
   var hi = cues.length - 1;
   var candidate = -1;
@@ -719,6 +771,37 @@ String formatDuration(double sec) {
 ({int activeIdx, int nextIdx}) findActiveNoteIndex(
     List<NoteCue> noteCues, int nowMs) {
   if (noteCues.isEmpty) return (activeIdx: -1, nextIdx: -1);
+
+  var isSorted = true;
+  for (var i = 1; i < noteCues.length; i++) {
+    if (noteCues[i].startMs < noteCues[i - 1].startMs) {
+      isSorted = false;
+      break;
+    }
+  }
+  if (!isSorted) {
+    var bestActive = -1;
+    var bestStart = -1;
+    var nextIdx = -1;
+    var nextStart = 1 << 30;
+    for (var i = 0; i < noteCues.length; i++) {
+      final nc = noteCues[i];
+      if (nc.startMs <= nowMs && nowMs <= nc.endMs) {
+        if (nc.startMs >= bestStart) {
+          bestActive = i;
+          bestStart = nc.startMs;
+        }
+      } else if (nc.startMs > nowMs && nc.startMs < nextStart) {
+        nextStart = nc.startMs;
+        nextIdx = i;
+      }
+    }
+    if (bestActive >= 0) return (activeIdx: bestActive, nextIdx: nextIdx);
+    if (nextIdx >= 0 && nextStart - nowMs <= 55 && nextStart - nowMs >= 0) {
+      return (activeIdx: nextIdx, nextIdx: -1);
+    }
+    return (activeIdx: -1, nextIdx: nextIdx);
+  }
 
   var lo = 0;
   var hi = noteCues.length - 1;

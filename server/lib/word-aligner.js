@@ -385,28 +385,50 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
     return { cues, confidence: 0, matchedCount: 0, totalCount: M };
   }
 
-  // Average ms per weight unit from matched spans for leading/trailing extrapolation
-  let msPerWeight = 62;
-  if (anchors.length >= 2) {
+  // Helper: estimates LOCAL singing speed (ms per weight unit) from the nearest ±4 matched
+  // anchors around `anchorPos` so tempo changes (fast rap verses vs slow bridges) extrapolate
+  // at each section's real local speed instead of a single song-wide average!
+  const globalMsPerWeight = (() => {
+    if (anchors.length < 2) return 62;
     const first = anchors[0];
     const last = anchors[anchors.length - 1];
     const spanMs = Math.max(500, timedWords[last].endMs - timedWords[first].startMs);
     let spanW = 0;
     for (let k = first; k <= last; k++) spanW += refWords[k].weight;
-    if (spanW > 0) {
-      msPerWeight = Math.max(32, Math.min(130, spanMs / spanW));
-    }
-  }
+    return spanW > 0 ? Math.max(28, Math.min(155, spanMs / spanW)) : 62;
+  })();
 
-  // Leading unmatched words before first anchor
+  const localMsPerWeightAt = (anchorPos) => {
+    const loA = Math.max(0, anchorPos - 4);
+    const hiA = Math.min(anchors.length - 1, anchorPos + 4);
+    const rates = [];
+    for (let a = loA; a < hiA; a++) {
+      const i0 = anchors[a];
+      const i1 = anchors[a + 1];
+      const dt = timedWords[i1].startMs - timedWords[i0].startMs;
+      if (dt < 80 || dt > 5000) continue;
+      let wSum = 0;
+      for (let k = i0; k < i1; k++) wSum += refWords[k].weight;
+      if (wSum > 0) {
+        const r = dt / wSum;
+        if (r >= 22 && r <= 200) rates.push(r);
+      }
+    }
+    if (rates.length === 0) return globalMsPerWeight;
+    rates.sort((a, b) => a - b);
+    return Math.max(26, Math.min(165, rates[Math.floor(rates.length * 0.5)]));
+  };
+
+  // Leading unmatched words before first anchor (using local speed of first section!)
   const firstAnchor = anchors[0];
   if (firstAnchor > 0) {
+    const leadRate = localMsPerWeightAt(0);
     let totalW = 0;
     for (let k = 0; k < firstAnchor; k++) totalW += refWords[k].weight;
-    const needed = Math.min(timedWords[firstAnchor].startMs, Math.round(totalW * msPerWeight));
+    const needed = Math.min(timedWords[firstAnchor].startMs, Math.round(totalW * leadRate));
     let cursor = Math.max(0, timedWords[firstAnchor].startMs - needed);
     for (let k = 0; k < firstAnchor; k++) {
-      const dur = Math.max(80, Math.round((refWords[k].weight / totalW) * needed));
+      const dur = Math.max(65, Math.round((refWords[k].weight / totalW) * needed));
       timedWords[k] = {
         startMs: cursor,
         endMs: Math.min(timedWords[firstAnchor].startMs, cursor + dur),
@@ -416,12 +438,13 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
     }
   }
 
-  // Interior unmatched runs between consecutive anchors
+  // Interior unmatched runs between consecutive anchors (locally tempo-aware + audio-warped!)
   for (let a = 0; a < anchors.length - 1; a++) {
     const leftIdx = anchors[a];
     const rightIdx = anchors[a + 1];
     if (rightIdx - leftIdx <= 1) continue;
 
+    const localRate = localMsPerWeightAt(a);
     const gapStart = timedWords[leftIdx].endMs;
     const gapEnd = Math.max(gapStart + (rightIdx - leftIdx) * 45, timedWords[rightIdx].startMs);
     const gapMs = gapEnd - gapStart;
@@ -429,23 +452,23 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
     let totalW = 0;
     for (let k = leftIdx + 1; k < rightIdx; k++) totalW += refWords[k].weight;
 
-    // If there is a big instrumental gap (> 5s) with unmatched words,
+    // If there is a big instrumental gap (> 4.5s) with unmatched words,
     // use the real-audio vocal envelope (when available) to anchor them to the active vocal window
     // instead of stretching words across a 20-second silent instrumental solo!
-    const naturalMs = totalW * msPerWeight * 1.15;
+    const naturalMs = totalW * localRate * 1.15;
     let cursor = gapStart;
     let allocMs = gapMs;
-    if (gapMs > 5000 && gapMs > naturalMs * 1.8) {
+    if (gapMs > 4500 && gapMs > naturalMs * 1.75) {
       let anchoredByAudio = false;
       if (vocalEnvelope && vocalEnvelope.vocal && vocalEnvelope.hopMs > 0) {
-        const innerStartMs = gapStart + 260;
-        const innerEndMs = gapEnd - 260;
+        const innerStartMs = gapStart + 240;
+        const innerEndMs = gapEnd - 240;
         const f0 = Math.max(0, Math.ceil(innerStartMs / vocalEnvelope.hopMs));
         const f1 = Math.min(vocalEnvelope.nFrames - 1, Math.floor(innerEndMs / vocalEnvelope.hopMs));
         if (f1 - f0 >= 25) {
           const thresh = Math.max(
             0.008,
-            vocalEnvelope.globalP15 + 0.3 * Math.max(1e-4, vocalEnvelope.globalP85 - vocalEnvelope.globalP15)
+            vocalEnvelope.globalP15 + 0.28 * Math.max(1e-4, vocalEnvelope.globalP85 - vocalEnvelope.globalP15)
           );
           let firstVocal = -1;
           let lastVocal = -1;
@@ -458,7 +481,7 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
           if (firstVocal >= 0 && lastVocal > firstVocal + 10) {
             const vStart = Math.max(gapStart, firstVocal * vocalEnvelope.hopMs);
             const vEnd = Math.min(gapEnd, (lastVocal + 1) * vocalEnvelope.hopMs);
-            if (vEnd - vStart >= Math.min(naturalMs * 0.45, 900)) {
+            if (vEnd - vStart >= Math.min(naturalMs * 0.45, 850)) {
               cursor = vStart;
               allocMs = vEnd - vStart;
               anchoredByAudio = true;
@@ -466,32 +489,74 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
           }
         }
       }
-      if (!anchoredByAudio && gapMs > 6000 && gapMs > naturalMs * 2.4) {
+      if (!anchoredByAudio && gapMs > 5500 && gapMs > naturalMs * 2.3) {
         const sameCueAsLeft = refWords[leftIdx + 1].cueIdx === refWords[leftIdx].cueIdx;
         allocMs = Math.round(naturalMs);
         cursor = sameCueAsLeft ? gapStart : Math.max(gapStart, gapEnd - allocMs);
       }
     }
 
-    for (let k = leftIdx + 1; k < rightIdx; k++) {
-      const share = (refWords[k].weight / totalW) * allocMs;
-      const wStart = Math.round(cursor);
-      const wEnd = Math.min(gapEnd, Math.max(wStart + 45, Math.round(cursor + share)));
-      timedWords[k] = { startMs: wStart, endMs: wEnd, matched: false };
-      cursor += share;
+    // When vocalEnvelope is present and the interior span is >= 900ms, warp unmatched words
+    // along the real audio vocal/onset activity curve so mid-gap speed changes track cleanly!
+    let usedAudioWarp = false;
+    if (vocalEnvelope?.vocal && vocalEnvelope?.flux && vocalEnvelope.hopMs > 0 && allocMs >= 900 && rightIdx - leftIdx >= 3) {
+      const f0 = Math.max(0, Math.floor(cursor / vocalEnvelope.hopMs));
+      const f1 = Math.min(vocalEnvelope.nFrames - 1, Math.ceil((cursor + allocMs) / vocalEnvelope.hopMs));
+      const len = f1 - f0 + 1;
+      if (len >= 12) {
+        const vRange = Math.max(1e-4, (vocalEnvelope.globalP85 || 0.05) - (vocalEnvelope.globalP15 || 0));
+        let maxFl = 1e-4;
+        for (let j = 0; j < len; j++) if (vocalEnvelope.flux[f0 + j] > maxFl) maxFl = vocalEnvelope.flux[f0 + j];
+        const cum = new Float32Array(len);
+        let acc = 0;
+        for (let j = 0; j < len; j++) {
+          const nv = Math.max(0, Math.min(1, (vocalEnvelope.vocal[f0 + j] - vocalEnvelope.globalP15) / vRange));
+          const nf = Math.max(0, Math.min(1, vocalEnvelope.flux[f0 + j] / maxFl));
+          const rate = nv < 0.16 ? 0.15 : 0.45 + 0.55 * nv + 1.15 * nf;
+          acc += rate;
+          cum[j] = acc;
+        }
+        const tot = acc || 1;
+        const timeAt = (p) => {
+          const target = p * tot;
+          for (let j = 0; j < len; j++) if (cum[j] >= target) return cursor + j * vocalEnvelope.hopMs;
+          return cursor + allocMs;
+        };
+        let cw = 0;
+        for (let k = leftIdx + 1; k < rightIdx; k++) {
+          const p0 = cw / totalW;
+          cw += refWords[k].weight;
+          const p1 = cw / totalW;
+          const wStart = Math.round(timeAt(p0));
+          const wEnd = Math.min(gapEnd, Math.max(wStart + 45, Math.round(timeAt(p1))));
+          timedWords[k] = { startMs: wStart, endMs: wEnd, matched: false };
+        }
+        usedAudioWarp = true;
+      }
+    }
+
+    if (!usedAudioWarp) {
+      for (let k = leftIdx + 1; k < rightIdx; k++) {
+        const share = (refWords[k].weight / totalW) * allocMs;
+        const wStart = Math.round(cursor);
+        const wEnd = Math.min(gapEnd, Math.max(wStart + 45, Math.round(cursor + share)));
+        timedWords[k] = { startMs: wStart, endMs: wEnd, matched: false };
+        cursor += share;
+      }
     }
   }
 
-  // Trailing unmatched words after last anchor
+  // Trailing unmatched words after last anchor (using local speed of final section!)
   const lastAnchor = anchors[anchors.length - 1];
   if (lastAnchor < M - 1) {
+    const trailRate = localMsPerWeightAt(anchors.length - 1);
     let totalW = 0;
     for (let k = lastAnchor + 1; k < M; k++) totalW += refWords[k].weight;
     const avail = Math.max(400, maxAudioMs - timedWords[lastAnchor].endMs);
-    const needed = Math.min(avail, Math.round(totalW * msPerWeight));
+    const needed = Math.min(avail, Math.round(totalW * trailRate));
     let cursor = timedWords[lastAnchor].endMs;
     for (let k = lastAnchor + 1; k < M; k++) {
-      const dur = Math.max(80, Math.round((refWords[k].weight / totalW) * needed));
+      const dur = Math.max(65, Math.round((refWords[k].weight / totalW) * needed));
       timedWords[k] = {
         startMs: cursor,
         endMs: Math.min(maxAudioMs, cursor + dur),

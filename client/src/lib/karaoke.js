@@ -185,6 +185,114 @@ export function computeSongPace(cues, bpm = null) {
 }
 
 /**
+ * Computes the LOCAL singing tempo (ms per syllable) around `cueIndex` using a
+ * sliding window of neighboring vocal cues (±4 cues) plus the cue's own natural
+ * singing rate when valid. This lets songs that switch dramatically between
+ * blazing fast rap (120ms/syl) and slow dramatic choruses/ballads (480ms/syl)
+ * track EVERY section at its own true speed without chopping held slow lines!
+ */
+export function computeLocalCuePace(cues, cueIndex, globalPace = null) {
+  const fallback = globalPace || { msPerSyllable: 215, p75MsPerSyllable: 270, sampleCount: 0 };
+  if (!Array.isArray(cues) || cues.length === 0 || cueIndex < 0 || cueIndex >= cues.length) {
+    return fallback;
+  }
+
+  const samples = [];
+  const winStart = Math.max(0, cueIndex - 4);
+  const winEnd = Math.min(cues.length - 1, cueIndex + 4);
+  let ownMps = null;
+
+  for (let i = winStart; i <= winEnd; i++) {
+    const c = cues[i];
+    if (!c || isNonVocalCueText(c.text)) continue;
+    const nextStart = i + 1 < cues.length ? cues[i + 1]?.startMs : null;
+    const startMs = Number(c.startMs) || 0;
+    const rawEnd = Math.max(startMs + 200, Number(c.endMs) || startMs + 2000);
+    const effEnd =
+      typeof nextStart === 'number' && nextStart > startMs + 160
+        ? Math.min(rawEnd, nextStart)
+        : rawEnd;
+    const durMs = effEnd - startMs;
+    if (durMs < 280 || durMs > 14000) continue;
+
+    const words = tokenizeLines(c.text || '').flat();
+    if (words.length === 0) continue;
+    const sylls = words.reduce((acc, w) => acc + countSyllables(w), 0);
+    if (sylls < 1) continue;
+
+    const mps = durMs / sylls;
+    if (mps >= 65 && mps <= 950) {
+      samples.push(mps);
+      if (i === cueIndex) ownMps = mps;
+    }
+  }
+
+  if (samples.length < 2) {
+    if (ownMps !== null) {
+      const p50 = Math.round(Math.max(85, Math.min(620, ownMps * 0.6 + fallback.msPerSyllable * 0.4)));
+      return {
+        msPerSyllable: p50,
+        p75MsPerSyllable: Math.round(Math.max(p50, Math.min(760, p50 * 1.28))),
+        sampleCount: samples.length,
+      };
+    }
+    return fallback;
+  }
+
+  samples.sort((a, b) => a - b);
+  const localP50 = samples[Math.floor(samples.length * 0.5)];
+  const localP75 = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.75))];
+  // If this exact cue shifts speed abruptly (e.g. first bar of a slow bridge after fast rap),
+  // blend 45% toward the cue's own rate so the transition tracks immediately!
+  const blendedP50 =
+    ownMps !== null && ownMps >= 80 && ownMps <= 820
+      ? localP50 * 0.55 + ownMps * 0.45
+      : localP50;
+  const clampedP50 = Math.round(Math.max(85, Math.min(620, blendedP50)));
+  const clampedP75 = Math.round(Math.max(clampedP50, Math.min(780, Math.max(localP75, blendedP50 * 1.2))));
+
+  return {
+    msPerSyllable: clampedP50,
+    p75MsPerSyllable: clampedP75,
+    sampleCount: samples.length,
+  };
+}
+
+/**
+ * Blends a coarse anchor curve (e.g. 3-point AI `mid` anchor `[start, mid, end]`) with a
+ * dense 20ms real-audio cadence curve so mid-line tempo anchors AND real vocal energy work together.
+ */
+export function blendBeatCurves(anchorCurve, audioCurve) {
+  if (!Array.isArray(audioCurve) || audioCurve.length < 2) return anchorCurve || null;
+  if (!Array.isArray(anchorCurve) || anchorCurve.length < 2) return audioCurve;
+  if (anchorCurve.length >= 6) return anchorCurve;
+
+  const startMs = Math.max(anchorCurve[0].timeMs, audioCurve[0].timeMs);
+  const endMs = Math.min(
+    anchorCurve[anchorCurve.length - 1].timeMs,
+    audioCurve[audioCurve.length - 1].timeMs
+  );
+  if (endMs <= startMs + 200) return audioCurve;
+
+  const samples = 14;
+  const out = [];
+  for (let i = 0; i <= samples; i++) {
+    const p = i / samples;
+    const tAnchor = interpolateBeatTime(anchorCurve, p);
+    const tAudio = interpolateBeatTime(audioCurve, p);
+    const t = Math.round(tAudio * 0.65 + tAnchor * 0.35);
+    const prev = out[out.length - 1];
+    if (!prev || t > prev.timeMs) {
+      out.push({ timeMs: t, progress: i === samples ? 1 : Number(p.toFixed(4)) });
+    }
+  }
+  if (out.length < 2) return audioCurve;
+  out[0].progress = 0;
+  out[out.length - 1].progress = 1;
+  return out;
+}
+
+/**
  * Validates and repairs per-word timestamps (`cue.words`):
  * - Rejects severely burst-collapsed 100ms STT output (e.g. >22 chars/sec where >50% of words are <=125ms,
  *   or absurd >4.2s intra-line jumps) so the cue falls back cleanly to smooth adaptive pacing.
@@ -223,10 +331,11 @@ export function sanitizeWordTimings(rawWords, startMs, effectiveEndMs, songPace 
   const shortFrac = shortCount / words.length;
 
   // Detect burst-collapsed 100ms STT quantization (e.g. 9 words shoved into 900ms at 35+ chars/sec)
-  // or a corrupted huge multi-second jump inside a single short lyric line.
+  // or a corrupted huge multi-second jump inside a single short lyric line,
+  // while preserving genuine blazing-fast double-time rap (which has varied word durations!).
   const isBurstCollapsed =
     words.length >= 3 &&
-    ((cps > 22 && shortFrac >= 0.5) ||
+    ((cps > 25 && shortFrac >= 0.55) ||
       (spanMs < availMs * 0.45 && cps > 17 && shortFrac >= 0.5) ||
       (maxGap > 4200 && words.length >= 4 && spanMs > 5500));
 
@@ -379,6 +488,11 @@ export function buildWordSchedule(
       : rawEndMs;
 
   const songPace = options?.songPace || null;
+  const localPace =
+    options?.localPace ||
+    (Array.isArray(options?.cues) && typeof options?.cueIndex === 'number'
+      ? computeLocalCuePace(options.cues, options.cueIndex, songPace)
+      : songPace);
   const audioCadence = options?.audioCadence || null;
 
   // 1) True word-level timestamps from Gemini / Enhanced LRC (only valid for original track, after quality sanitization!)
@@ -389,7 +503,7 @@ export function buildWordSchedule(
     cue.words.length > 0 &&
     !String(displayText || '').includes('\n')
   ) {
-    const sanitized = sanitizeWordTimings(cue.words, startMs, effectiveEndMs, songPace);
+    const sanitized = sanitizeWordTimings(cue.words, startMs, effectiveEndMs, localPace);
     if (sanitized && sanitized.length > 0) {
       return {
         lines: [sanitized],
@@ -414,30 +528,46 @@ export function buildWordSchedule(
 
   // Determine beat curve source:
   // A) Verified cue.beats (YouTube karaoke/ASR inline offsets or aligned beats), unless derived from collapsed words
-  // B) Real-audio vocal cadence curve (trims dead silent tails & tracks vocal surges/pauses!)
-  // C) Song-adaptive syllable-paced smooth curve
+  // B) Real-audio vocal cadence curve (trims dead silent tails & tracks real variable-tempo bursts/holds/pauses!)
+  //    Also blends into coarse 3-point AI `mid` curves when real-audio cadence has strong vocal contrast.
+  // C) Locally-adapted syllable-paced smooth curve
   let curve = null;
   let useCharIndexedBeats = false;
+
+  const sanitizedAudioCurve =
+    audioCadence && Array.isArray(audioCadence.beats) && audioCadence.beats.length >= 2
+      ? sanitizeBeatCurve(audioCadence.beats, startMs, effectiveEndMs)
+      : null;
 
   if (!wordsWereCollapsed && Array.isArray(cue.beats) && cue.beats.length >= 2) {
     const sanitizedBeats = sanitizeBeatCurve(cue.beats, startMs, effectiveEndMs);
     if (sanitizedBeats) {
-      curve = sanitizedBeats;
-      // YouTube subtitle-parser builds `beats` in pure non-space character progress (`charPos / totalChars`).
-      // Aligning original-track words in the same character coordinate system eliminates 200-500ms short-word skew!
-      const isYouTubeCharBeats =
-        isOriginalTrack &&
-        (!Array.isArray(cue.words) || cue.words.length === 0) &&
-        cue.beatsOrigin !== 'audio-cadence' &&
-        cue.beatsOrigin !== 'syllable';
-      if (isYouTubeCharBeats) {
-        useCharIndexedBeats = true;
+      // Coarse 3-point AI mid-anchor curves get upgraded by blending with dense 20ms real-audio cadence!
+      if (
+        sanitizedBeats.length <= 3 &&
+        cue.beatsOrigin === 'syllable' &&
+        sanitizedAudioCurve &&
+        (audioCadence?.contrast ?? 0.25) >= 0.18
+      ) {
+        curve = blendBeatCurves(sanitizedBeats, sanitizedAudioCurve);
+      } else {
+        curve = sanitizedBeats;
+        // YouTube subtitle-parser builds `beats` in pure non-space character progress (`charPos / totalChars`).
+        // Aligning original-track words in the same character coordinate system eliminates 200-500ms short-word skew!
+        const isYouTubeCharBeats =
+          isOriginalTrack &&
+          (!Array.isArray(cue.words) || cue.words.length === 0) &&
+          cue.beatsOrigin !== 'audio-cadence' &&
+          cue.beatsOrigin !== 'syllable';
+        if (isYouTubeCharBeats) {
+          useCharIndexedBeats = true;
+        }
       }
     }
   }
 
-  if (!curve && audioCadence && Array.isArray(audioCadence.beats) && audioCadence.beats.length >= 2) {
-    curve = sanitizeBeatCurve(audioCadence.beats, startMs, effectiveEndMs);
+  if (!curve && sanitizedAudioCurve) {
+    curve = sanitizedAudioCurve;
   }
 
   if (!curve) {
@@ -446,11 +576,13 @@ export function buildWordSchedule(
     const vocalDur = Math.max(180, vocalEndMs - vocalStartMs);
     const totalSylls = flatWords.reduce((s, w) => s + countSyllables(w), 0);
 
-    // Song-adaptive ceiling: fast rap lines won't crawl across 4s instrumental tails,
-    // and slow ballad / punctuated lines preserve full natural breath pauses!
-    const msPerSyll = songPace?.p75MsPerSyllable || songPace?.msPerSyllable || 260;
+    // Locally-adapted ceiling: respects slow held phrases inside fast rap songs
+    // (never chops short 1-4 syllable dramatic exclamations using a fast-rap global pace!),
+    // while still preventing 10s silent instrumental tails from dragging line sweeps.
+    const baseMsPerSyll = localPace?.p75MsPerSyllable || localPace?.msPerSyllable || 260;
+    const effMsPerSyll = totalSylls <= 4 ? Math.max(baseMsPerSyll, 420) : baseMsPerSyll;
     const pauseCount = (String(displayText || '').match(/[,.;:!?\u060C\u061B\n]/g) || []).length;
-    const maxNatural = Math.max(1500, Math.round(totalSylls * msPerSyll * 1.55 + pauseCount * 220 + 400));
+    const maxNatural = Math.max(1800, Math.round(totalSylls * effMsPerSyll * 1.75 + pauseCount * 240 + 500));
     const effDur = isNonVocalCueText(displayText)
       ? vocalDur * 0.94
       : Math.min(vocalDur * 0.95, maxNatural);
@@ -540,6 +672,53 @@ export function getWordState(word, nowMs) {
 
 export function findActiveCueIndex(cues, nowMs) {
   if (!Array.isArray(cues) || cues.length === 0) return { activeIdx: -1, nextIdx: -1 };
+
+  // Detect out-of-order legacy cues (e.g. merged chunked YouTube/AI transcripts) so binary
+  // search NEVER loses tracking mid-song! Fast O(N) check only falls back when unsorted.
+  let isSorted = true;
+  for (let i = 1; i < cues.length; i++) {
+    if ((cues[i].startMs || 0) < (cues[i - 1].startMs || 0)) {
+      isSorted = false;
+      break;
+    }
+  }
+
+  if (!isSorted) {
+    let bestActive = -1;
+    let bestActiveStart = -1;
+    let nextIdx = -1;
+    let nextStart = Infinity;
+    let prevIdx = -1;
+    let prevEnd = -1;
+
+    for (let i = 0; i < cues.length; i++) {
+      const c = cues[i];
+      const s = Number(c.startMs) || 0;
+      const e = Math.max(s + 200, Number(c.endMs) || s + 2000);
+      if (s <= nowMs && nowMs <= e) {
+        if (s >= bestActiveStart) {
+          bestActive = i;
+          bestActiveStart = s;
+        }
+      } else if (s > nowMs && s < nextStart) {
+        nextStart = s;
+        nextIdx = i;
+      } else if (e < nowMs && e > prevEnd) {
+        prevEnd = e;
+        prevIdx = i;
+      }
+    }
+    if (bestActive >= 0) {
+      return { activeIdx: bestActive, nextIdx };
+    }
+    if (nextIdx >= 0 && nextStart - nowMs <= 65 && nextStart - nowMs >= 0) {
+      return { activeIdx: nextIdx, nextIdx: -1 };
+    }
+    if (prevIdx >= 0 && nextIdx >= 0 && nextStart - prevEnd > 0 && nextStart - prevEnd <= 420) {
+      return { activeIdx: prevIdx, nextIdx };
+    }
+    return { activeIdx: -1, nextIdx, prevIdx };
+  }
 
   let lo = 0;
   let hi = cues.length - 1;

@@ -260,6 +260,88 @@ SongPace computeSongPace(List<LyricCue> cues, {int? bpm}) {
   );
 }
 
+/// Computes the LOCAL singing tempo (ms per syllable) around [cueIndex] using
+/// a ±4 sliding window of neighboring vocal cues plus the cue's own natural
+/// rate when valid, so variable-tempo songs (fast rap + slow ballad chorus)
+/// track every section at its true speed without chopping held slow lines.
+SongPace computeLocalCuePace(
+  List<LyricCue> cues,
+  int cueIndex, {
+  SongPace? globalPace,
+}) {
+  final fallback = globalPace ??
+      const SongPace(
+        msPerSyllable: 215,
+        p75MsPerSyllable: 270,
+        sampleCount: 0,
+      );
+  if (cues.isEmpty || cueIndex < 0 || cueIndex >= cues.length) return fallback;
+
+  final winStart = max(0, cueIndex - 4);
+  final winEnd = min(cues.length - 1, cueIndex + 4);
+  final samples = <double>[];
+  double? ownMps;
+
+  for (var i = winStart; i <= winEnd; i++) {
+    final c = cues[i];
+    if (isNonVocalCueText(c.text)) continue;
+    final nextStart = i + 1 < cues.length ? cues[i + 1].startMs : null;
+    final startMs = c.startMs;
+    final rawEnd = max(startMs + 200, c.endMs);
+    final effEnd = (nextStart != null && nextStart > startMs + 160)
+        ? min(rawEnd, nextStart)
+        : rawEnd;
+    final durMs = effEnd - startMs;
+    if (durMs < 280 || durMs > 14000) continue;
+
+    final words = [for (final line in tokenizeLines(c.text)) ...line];
+    if (words.isEmpty) continue;
+    var sylls = 0;
+    for (final w in words) {
+      sylls += countSyllables(w);
+    }
+    if (sylls < 1) continue;
+
+    final mps = durMs / sylls;
+    if (mps >= 65 && mps <= 950) {
+      samples.add(mps);
+      if (i == cueIndex) ownMps = mps;
+    }
+  }
+
+  if (samples.length < 2) {
+    if (ownMps != null) {
+      final p50 = (ownMps * 0.6 + fallback.msPerSyllable * 0.4)
+          .round()
+          .clamp(85, 620)
+          .toInt();
+      return SongPace(
+        msPerSyllable: p50,
+        p75MsPerSyllable: (p50 * 1.28).round().clamp(p50, 760).toInt(),
+        sampleCount: samples.length,
+      );
+    }
+    return fallback;
+  }
+
+  samples.sort();
+  final localP50 = samples[(samples.length * 0.5).floor()];
+  final localP75 =
+      samples[min(samples.length - 1, (samples.length * 0.75).floor())];
+  final blendedP50 = (ownMps != null && ownMps >= 80 && ownMps <= 820)
+      ? (localP50 * 0.55 + ownMps * 0.45)
+      : localP50;
+  final clampedP50 = blendedP50.round().clamp(85, 620).toInt();
+  final clampedP75 =
+      max(localP75, blendedP50 * 1.2).round().clamp(clampedP50, 780).toInt();
+
+  return SongPace(
+    msPerSyllable: clampedP50,
+    p75MsPerSyllable: clampedP75,
+    sampleCount: samples.length,
+  );
+}
+
 List<KaraokeWord>? sanitizeWordTimings(
   List<WordSpan> rawWords,
   int startMs,
@@ -302,7 +384,7 @@ List<KaraokeWord>? sanitizeWordTimings(
   final shortFrac = shortCount / texts.length;
 
   final isBurstCollapsed = texts.length >= 3 &&
-      ((cps > 22 && shortFrac >= 0.5) ||
+      ((cps > 25 && shortFrac >= 0.55) ||
           (spanMs < availMs * 0.45 && cps > 17 && shortFrac >= 0.5) ||
           (maxGap > 4200 && texts.length >= 4 && spanMs > 5500));
 
@@ -441,8 +523,15 @@ KaraokeSchedule buildWordSchedule({
   bool isOriginalTrack = true,
   int? nextCueStartMs,
   SongPace? songPace,
+  SongPace? localPace,
+  List<LyricCue>? cues,
+  int? cueIndex,
 }) {
   final text = displayText.trim().isEmpty ? cue.text : displayText;
+  final effPace = localPace ??
+      (cues != null && cueIndex != null
+          ? computeLocalCuePace(cues, cueIndex, globalPace: songPace)
+          : songPace);
 
   final startMs = max(0, cue.startMs);
   final rawEndMs = max(startMs + 250, cue.endMs);
@@ -462,7 +551,7 @@ KaraokeSchedule buildWordSchedule({
       words,
       startMs,
       effectiveEndMs,
-      songPace: songPace,
+      songPace: effPace,
     );
     if (sanitized != null && sanitized.isNotEmpty) {
       return KaraokeSchedule(
@@ -512,11 +601,12 @@ KaraokeSchedule buildWordSchedule({
     for (final w in flatWords) {
       totalSylls += countSyllables(w);
     }
-    final msPerSyll =
-        songPace?.p75MsPerSyllable ?? songPace?.msPerSyllable ?? 260;
+    final baseMsPerSyll =
+        effPace?.p75MsPerSyllable ?? effPace?.msPerSyllable ?? 260;
+    final msPerSyll = totalSylls <= 4 ? max(baseMsPerSyll, 420) : baseMsPerSyll;
     final pauseCount = RegExp(r'[,.;:!?\u060C\u061B\n]').allMatches(text).length;
-    final maxNatural =
-        max(1500, (totalSylls * msPerSyll * 1.55 + pauseCount * 220 + 400).round());
+    final maxNatural = max(
+        1800, (totalSylls * msPerSyll * 1.75 + pauseCount * 240 + 500).round());
     final effDur = isNonVocalCueText(text)
         ? vocalDur * 0.94
         : min(vocalDur * 0.95, maxNatural.toDouble());
