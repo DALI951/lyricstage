@@ -363,6 +363,7 @@ kbd {
 }
 
 .btn-accent,
+.btn-primary,
 .btn-ghost,
 .btn-good {
   display: inline-flex;
@@ -380,19 +381,22 @@ kbd {
   white-space: nowrap;
 }
 
-.btn-accent {
+.btn-accent,
+.btn-primary {
   background: linear-gradient(135deg, var(--accent), var(--lit));
   color: #100712;
   font-weight: 700;
   box-shadow: 0 6px 22px var(--accent-soft);
 }
 
-.btn-accent:hover:not(:disabled) {
+.btn-accent:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
   filter: brightness(1.07);
   transform: translateY(-1px);
 }
 
-.btn-accent:disabled {
+.btn-accent:disabled,
+.btn-primary:disabled {
   opacity: 0.55;
   cursor: not-allowed;
   transform: none;
@@ -4750,10 +4754,399 @@ kbd {
 }
 
 /* Listening Stats & Library Health Dashboard */
-.stats-dashboard {
+.stats-dashboard,
+.stats-body {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
+}
+.stats-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 40px 16px;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.stats-empty {
+  margin: 6px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+.stats-sec-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+.stats-sec-head h3 {
+  margin: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 14.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+.stats-sec-meta {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 1-Click Rescan All Hero Bar */
+.rescan-hero-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--accent, #ff8cc6) 13%, rgba(255, 255, 255, 0.03)),
+    rgba(255, 255, 255, 0.025)
+  );
+  border: 1px solid color-mix(in srgb, var(--accent, #ff8cc6) 32%, rgba(255, 255, 255, 0.1));
+}
+.rescan-hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 200px;
+  flex: 1;
+}
+.rescan-hero-copy strong {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+.rescan-hero-copy span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.rescan-hero-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rescan-stop-btn {
+  color: #fca5a5 !important;
+  border-color: rgba(248, 113, 113, 0.45) !important;
+  background: rgba(248, 113, 113, 0.12) !important;
+}
+.rescan-progress-box {
+  margin-top: 12px;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: rgba(0, 0, 0, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.rescan-progress-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  margin-bottom: 7px;
+}
+.rescan-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+  margin-bottom: 8px;
+}
+.rescan-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 200ms ease;
+}
+.rescan-progress-stats {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-bottom: 8px;
+}
+.rescan-progress-stats strong {
+  color: var(--text-primary);
+}
+.rescan-log-list {
+  max-height: 165px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rescan-log-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-size: 11.5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.035);
+}
+.rescan-log-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 46%;
+}
+.rescan-log-detail {
+  opacity: 0.85;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.rescan-advanced-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.rescan-adv-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rescan-adv-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+.rescan-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.rescan-adv-hint {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+.rescan-adv-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+/* Health & Engine Provenance Pills */
+.health-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.health-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: rgba(255, 244, 250, 0.88);
+  background: rgba(255, 255, 255, 0.065);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.health-pill.ok {
+  color: #a7f3d0;
+  background: rgba(52, 211, 153, 0.14);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+.health-pill.warn {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.14);
+  border-color: rgba(251, 191, 36, 0.36);
+}
+.health-pill.mini {
+  padding: 3px 8px;
+  font-size: 11px;
+  color: rgba(255, 244, 250, 0.78);
+  background: rgba(255, 255, 255, 0.045);
+}
+
+/* Mood Breakdown Bars */
+.mood-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.mood-bar-row {
+  display: grid;
+  grid-template-columns: 132px 1fr 86px;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+.mood-bar-label {
+  color: var(--text-primary);
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mood-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+.mood-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.3s ease;
+}
+.mood-bar-val {
+  text-align: right;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Top Played Tracks & Top Artists Lists */
+.top-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.top-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+.top-row:not(.static):hover {
+  background: color-mix(in srgb, var(--accent, #ff8cc6) 15%, rgba(255, 255, 255, 0.05));
+  border-color: color-mix(in srgb, var(--accent, #ff8cc6) 55%, transparent);
+}
+.top-row.static {
+  cursor: default;
+}
+.top-rank {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 800;
+  color: var(--accent, #ff8cc6);
+  min-width: 24px;
+  flex-shrink: 0;
+}
+.top-name {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.top-name strong {
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-name small {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.top-plays {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+/* Potential Duplicates List */
+.dup-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dup-group {
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid rgba(251, 191, 36, 0.28);
+  background: rgba(251, 191, 36, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.dup-reason {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #fde68a;
+}
+.dup-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.22);
+}
+.dup-meta {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.dup-meta strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dup-meta span {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.dup-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.dup-del {
+  color: #fca5a5;
 }
 .stats-kpi-grid {
   display: grid;

@@ -185,3 +185,25 @@ test('hot-delta updater builds tiny patch and applies ONLY changed files with SH
     fs.rmSync(tmpBase, { recursive: true, force: true });
   }
 });
+
+test('computeDepsHash stays identical when electron-builder strips devDependencies in app.asar', () => {
+  const repoPkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
+  const packagedAsarPkg = {
+    name: repoPkg.name,
+    version: repoPkg.version,
+    main: repoPkg.main,
+    type: repoPkg.type,
+    dependencies: repoPkg.dependencies,
+  };
+  assert.equal(
+    computeDepsHash(repoPkg),
+    computeDepsHash(packagedAsarPkg),
+    'Hot-delta depsHash must match packaged app.asar where devDependencies are stripped'
+  );
+  // Matches the exact hash already installed in v2.8.4 app.asar so v2.8.4 self-updates with zero UAC
+  assert.equal(computeDepsHash(repoPkg), '8997c8838a21a510bbe6e0b9');
+
+  const statsSrc = fs.readFileSync(path.join(ROOT, 'client/src/components/StatsModal.jsx'), 'utf8');
+  assert.doesNotMatch(statsSrc, /btn-primary/, 'StatsModal must use btn-accent (never undefined white-on-white btn-primary)');
+  assert.match(statsSrc, /handleRescanAllOneClick/, 'StatsModal must expose 1-click Rescan All Songs button');
+});

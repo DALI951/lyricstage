@@ -1073,6 +1073,36 @@ app.post('/api/update/install', requireLocalOnly, async (req, res) => {
       return;
     }
 
+    // 1. Always check for zero-UAC hot-delta patch FIRST before falling back to any cached Setup.exe
+    const { status: hotCheckStatus, release: hotRel } = await fetchLatestGitHubRelease().catch(() => ({ status: 0, release: null }));
+    if (hotCheckStatus === 200 && hotRel) {
+      const latestTag = String(hotRel.tag_name || `v${APP_VERSION}`);
+      if (force || compareSemver(latestTag, APP_VERSION) > 0) {
+        const hotAssets = Array.isArray(hotRel.assets) ? hotRel.assets : [];
+        const hotSum = hotAssets.find((a) => /^SHA256SUMS\.txt$/i.test(a?.name || ''));
+        try {
+          const hotRes = await tryRunHotDeltaUpdate({
+            tag: latestTag,
+            assets: hotAssets,
+            checksumUrl: hotSum?.browser_download_url || '',
+            releaseUrl: hotRel.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+          });
+          if (hotRes.handled) {
+            return res.json({
+              ok: true,
+              restarting: true,
+              hotDelta: true,
+              latestTag,
+              verifiedSha256: true,
+              message: hotRes.meta?.label || `Updated to ${latestTag} automatically!`,
+            });
+          }
+        } catch (hotErr) {
+          console.warn('[LyricStage] Hot-delta install fallback:', hotErr?.message || hotErr);
+        }
+      }
+    }
+
     const cachedReady = !force ? readReadyUpdate(UPDATES_DIR, APP_VERSION) : null;
 
     let tag = cachedReady?.tag || '';

@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Disc3,
@@ -13,6 +15,7 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -35,8 +38,8 @@ function formatHoursMin(sec) {
 }
 
 const SCOPE_OPTIONS = [
-  { id: 'outdated', label: 'Outdated / Legacy', hint: 'Songs below v2.8.0 AI engine' },
   { id: 'all', label: 'All Songs (even with lyrics)', hint: 'Re-analyze every song directly from audio with AI' },
+  { id: 'outdated', label: 'Outdated / Legacy', hint: 'Songs below current AI engine version' },
   { id: 'ai_and_asr', label: 'Old AI / YT Captions', hint: 'Replace old captions & timing with fresh Gemini AI' },
   { id: 'missing', label: 'Missing / Unsynced', hint: 'Songs without synced lyrics or notes yet' },
 ];
@@ -71,8 +74,9 @@ export default function StatsModal({
   const [startingRescan, setStartingRescan] = useState(false);
   const [cancellingRescan, setCancellingRescan] = useState(false);
   const [savingPolicy, setSavingPolicy] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
 
-  const [scope, setScope] = useState('outdated');
+  const [scope, setScope] = useState('all');
   const [mode, setMode] = useState('ai_full');
   const [protectManual, setProtectManual] = useState(settings?.protectManualLyrics !== false);
   const [policy, setPolicy] = useState(settings?.lyricsEnginePolicy || 'new_only');
@@ -148,21 +152,21 @@ export default function StatsModal({
     }
   };
 
-  const handleStartRescan = async () => {
+  const runRescanJob = async ({ targetScope, targetMode, targetProtect }) => {
     if (isRunning || startingRescan) return;
     setStartingRescan(true);
     try {
       const res = await api.startLibraryLyricsRescan({
-        scope,
-        mode,
-        protectManual,
+        scope: targetScope,
+        mode: targetMode,
+        protectManual: targetProtect,
       });
       setRescanStatus(res);
       if (!res.started) {
         onNotify?.(res.message || 'No songs matched the selected scope.', 'info', 3600);
       } else {
         onNotify?.(
-          `Started v${currentEngineVer} rescan for ${res.total} song${res.total === 1 ? '' : 's'}…`,
+          `Started v${currentEngineVer} AI rescan for ${res.total} song${res.total === 1 ? '' : 's'}…`,
           'info',
           3500
         );
@@ -173,6 +177,12 @@ export default function StatsModal({
       setStartingRescan(false);
     }
   };
+
+  const handleRescanAllOneClick = () =>
+    runRescanJob({ targetScope: 'all', targetMode: 'ai_full', targetProtect: protectManual });
+
+  const handleStartCustomRescan = () =>
+    runRescanJob({ targetScope: scope, targetMode: mode, targetProtect: protectManual });
 
   const handleCancelRescan = async () => {
     if (!isRunning || cancellingRescan) return;
@@ -199,10 +209,16 @@ export default function StatsModal({
       ? Math.min(100, Math.round((rescanStatus.processed / rescanStatus.total) * 100))
       : 0;
 
+  const allRescanCount = eng
+    ? protectManual
+      ? Math.max(0, eng.total - eng.manualCount)
+      : eng.total
+    : health?.totalSongs || 0;
+
   const selectedScopeCount = (() => {
     if (!eng) return null;
     if (scope === 'outdated') return eng.outdatedCount;
-    if (scope === 'all') return protectManual ? Math.max(0, eng.total - eng.manualCount) : eng.total;
+    if (scope === 'all') return allRescanCount;
     if (scope === 'ai_and_asr') return eng.aiAsrCount;
     if (scope === 'missing') return eng.missingCount;
     return eng.total;
@@ -262,20 +278,125 @@ export default function StatsModal({
                 </div>
               </div>
 
-              {/* Lyric Engine Version & Library Rescan Studio */}
+              {/* Lyric Engine Version & 1-Click Library Rescan Studio */}
               <div className="stats-section">
                 <div className="stats-sec-head">
                   <h3>
                     <Sparkles size={15} /> Lyric Engine v{currentEngineVer} &amp; Library Rescan
                   </h3>
-                  <span style={{ fontSize: 12, opacity: 0.78 }}>
+                  <span className="stats-sec-meta">
                     {eng ? `${eng.currentCount}/${eng.total} on v${currentEngineVer}` : ''}
                   </span>
                 </div>
 
+                {/* 1-Click Rescan All Hero Bar */}
+                <div className="rescan-hero-bar">
+                  <div className="rescan-hero-copy">
+                    <strong>One-Click AI Rescan All</strong>
+                    <span>
+                      Re-syncs lyrics, word timing &amp; musical notes directly from audio across your entire library.
+                    </span>
+                  </div>
+                  <div className="rescan-hero-actions">
+                    {isRunning ? (
+                      <button
+                        type="button"
+                        className="btn-ghost btn-sm rescan-stop-btn"
+                        disabled={cancellingRescan || rescanStatus?.cancelRequested}
+                        onClick={handleCancelRescan}
+                      >
+                        <Square size={13} fill="currentColor" />
+                        {rescanStatus?.cancelRequested ? 'Stopping…' : 'Stop / Cancel'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn-accent btn-sm"
+                        disabled={startingRescan || allRescanCount === 0}
+                        onClick={handleRescanAllOneClick}
+                      >
+                        {startingRescan ? <Loader2 size={14} className="spin" /> : <Sparkles size={14} />}
+                        {`Rescan All ${allRescanCount} Song${allRescanCount === 1 ? '' : 's'}`}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn-ghost btn-xs"
+                      onClick={() => setShowAdvanced((v) => !v)}
+                    >
+                      <SlidersHorizontal size={12} />
+                      <span>Options</span>
+                      {showAdvanced ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                    </button>
+                  </div>
+                </div>
+
+                {/* Live Rescan Progress & Per-Song Audit Log */}
+                {rescanStatus && rescanStatus.total > 0 && (
+                  <div className="rescan-progress-box">
+                    <div className="rescan-progress-head">
+                      <strong>
+                        {isRunning
+                          ? `Scanning ${rescanStatus.processed + 1}/${rescanStatus.total}: ${rescanStatus.currentTitle || '…'}`
+                          : rescanStatus.cancelled
+                            ? `Stopped at ${rescanStatus.processed}/${rescanStatus.total} (completed upgrades kept)`
+                            : `Finished ${rescanStatus.processed}/${rescanStatus.total} songs`}
+                      </strong>
+                      <span className="mono-val">{progressPct}%</span>
+                    </div>
+
+                    <div className="rescan-progress-track">
+                      <div
+                        className="rescan-progress-fill"
+                        style={{
+                          width: `${progressPct}%`,
+                          background: rescanStatus.cancelled ? '#fbbf24' : 'var(--accent, #ff8cc6)',
+                        }}
+                      />
+                    </div>
+
+                    <div className="rescan-progress-stats">
+                      <span>Upgraded: <strong>{rescanStatus.upgraded || 0}</strong></span>
+                      <span>Re-aligned: <strong>{rescanStatus.realigned || 0}</strong></span>
+                      <span>Kept/Audited: <strong>{rescanStatus.unchanged || 0}</strong></span>
+                      {(rescanStatus.skipped || 0) > 0 && <span>Skipped: <strong>{rescanStatus.skipped}</strong></span>}
+                      {(rescanStatus.failed || 0) > 0 && (
+                        <span style={{ color: '#fca5a5' }}>Failed: <strong>{rescanStatus.failed}</strong></span>
+                      )}
+                    </div>
+
+                    {Array.isArray(rescanStatus.results) && rescanStatus.results.length > 0 && (
+                      <div className="rescan-log-list">
+                        {rescanStatus.results.slice(0, 25).map((r, idx) => (
+                          <div key={`${r.songId}-${idx}`} className="rescan-log-row">
+                            <span className="rescan-log-title">
+                              <strong>{r.title}</strong>
+                            </span>
+                            <span
+                              className="rescan-log-detail"
+                              style={{
+                                color:
+                                  r.status === 'upgraded' || r.status === 'realigned'
+                                    ? '#6ee7b7'
+                                    : r.status === 'failed'
+                                      ? '#fca5a5'
+                                      : undefined,
+                              }}
+                              title={r.detail}
+                            >
+                              {formatOriginLabel(r.beforeOrigin)} ({formatVersionBadge(r.beforeVersion)}) →{' '}
+                              {formatOriginLabel(r.afterOrigin)} ({formatVersionBadge(r.afterVersion)})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 {/* Version & provenance pills */}
                 {eng && (
-                  <div className="health-pills" style={{ marginBottom: 10 }}>
+                  <div className="health-pills" style={{ marginTop: 10 }}>
                     <span className="health-pill ok">
                       <CheckCircle2 size={13} /> v{currentEngineVer} Current: {eng.currentCount}
                     </span>
@@ -298,252 +419,109 @@ export default function StatsModal({
                 )}
 
                 {topOrigins.length > 0 && (
-                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 12 }}>
+                  <div className="health-pills subtle" style={{ marginTop: 8 }}>
                     {topOrigins.map(([originKey, count]) => (
-                      <span
-                        key={originKey}
-                        style={{
-                          fontSize: 11,
-                          padding: '3px 8px',
-                          borderRadius: 999,
-                          background: 'rgba(255,255,255,0.06)',
-                          border: '1px solid rgba(255,255,255,0.1)',
-                          color: 'rgba(255,255,255,0.82)',
-                        }}
-                      >
+                      <span key={originKey} className="health-pill mini">
                         {formatOriginLabel(originKey)}: <strong>{count}</strong>
                       </span>
                     ))}
                   </div>
                 )}
 
-                {/* Engine Upgrade Policy toggle */}
-                <div
-                  style={{
-                    padding: '10px 12px',
-                    borderRadius: 12,
-                    background: 'rgba(255,255,255,0.04)',
-                    border: '1px solid rgba(255,255,255,0.1)',
-                    marginBottom: 12,
-                  }}
-                >
-                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
-                    Engine Rollout Policy (how new versions apply to your library)
-                  </div>
-                  <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button
-                      type="button"
-                      disabled={savingPolicy}
-                      className={`btn-xs ${policy === 'new_only' ? 'btn-primary' : 'btn-ghost'}`}
-                      onClick={() => handlePolicyChange('new_only')}
-                    >
-                      New Songs Only
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingPolicy}
-                      className={`btn-xs ${policy === 'auto_upgrade_outdated' ? 'btn-primary' : 'btn-ghost'}`}
-                      onClick={() => handlePolicyChange('auto_upgrade_outdated')}
-                    >
-                      Auto-Upgrade Outdated Songs on Play
-                    </button>
-                  </div>
-                  <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 6 }}>
-                    {policy === 'auto_upgrade_outdated'
-                      ? `Legacy songs automatically run Free Smart Upgrade (DBs + Auto-Align) to v${currentEngineVer} when played. Manually edited songs stay protected.`
-                      : `Existing songs keep their current lyrics & engine version until you trigger a manual rescan below. Newly added songs always use v${currentEngineVer}.`}
-                  </div>
-                </div>
-
-                {/* Rescan Scope */}
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>1. Which songs to rescan</div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {SCOPE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={isRunning}
-                        className={`btn-xs ${scope === opt.id ? 'btn-primary' : 'btn-ghost'}`}
-                        onClick={() => setScope(opt.id)}
-                        title={opt.hint}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Rescan Mode */}
-                <div style={{ marginBottom: 10 }}>
-                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>2. Upgrade method</div>
-                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                    {MODE_OPTIONS.map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        disabled={isRunning}
-                        className={`btn-xs ${mode === opt.id ? 'btn-primary' : 'btn-ghost'}`}
-                        onClick={() => setMode(opt.id)}
-                        title={opt.hint}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                  <div style={{ fontSize: 11.5, opacity: 0.72, marginTop: 5 }}>
-                    {MODE_OPTIONS.find((m) => m.id === mode)?.hint}
-                  </div>
-                </div>
-
-                {/* Protect Manual + Start / Stop buttons */}
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 10,
-                    flexWrap: 'wrap',
-                    marginTop: 10,
-                  }}
-                >
-                  <label className="checkbox-label" style={{ fontSize: 12.5 }}>
-                    <input
-                      type="checkbox"
-                      disabled={isRunning}
-                      checked={protectManual}
-                      onChange={(e) => handleProtectManualToggle(e.target.checked)}
-                    />
-                    <span>Protect manually edited &amp; Tap-Synced lyrics</span>
-                  </label>
-
-                  <div style={{ display: 'flex', gap: 8 }}>
-                    {isRunning ? (
-                      <button
-                        type="button"
-                        className="btn-ghost btn-sm"
-                        style={{ color: '#fca5a5', borderColor: 'rgba(248,113,113,0.45)' }}
-                        disabled={cancellingRescan || rescanStatus?.cancelRequested}
-                        onClick={handleCancelRescan}
-                      >
-                        <Square size={13} fill="currentColor" />
-                        {rescanStatus?.cancelRequested ? 'Stopping…' : 'Stop / Cancel'}
-                      </button>
-                    ) : (
-                      <button
-                        type="button"
-                        className="btn-primary btn-sm"
-                        disabled={startingRescan || selectedScopeCount === 0}
-                        onClick={handleStartRescan}
-                      >
-                        {startingRescan ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />}
-                        {selectedScopeCount != null
-                          ? `Rescan ${selectedScopeCount} Song${selectedScopeCount === 1 ? '' : 's'}`
-                          : 'Start Rescan'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-
-                {/* Live Rescan Progress & Per-Song Audit Log */}
-                {rescanStatus && rescanStatus.total > 0 && (
-                  <div
-                    style={{
-                      marginTop: 12,
-                      padding: '10px 12px',
-                      borderRadius: 12,
-                      background: 'rgba(0,0,0,0.28)',
-                      border: '1px solid rgba(255,255,255,0.1)',
-                    }}
-                  >
-                    <div
-                      style={{
-                        display: 'flex',
-                        justifyContent: 'space-between',
-                        alignItems: 'center',
-                        fontSize: 12,
-                        marginBottom: 6,
-                      }}
-                    >
-                      <strong>
-                        {isRunning
-                          ? `Scanning ${rescanStatus.processed + 1}/${rescanStatus.total}: ${rescanStatus.currentTitle || '…'}`
-                          : rescanStatus.cancelled
-                            ? `Stopped at ${rescanStatus.processed}/${rescanStatus.total} (completed upgrades kept)`
-                            : `Finished ${rescanStatus.processed}/${rescanStatus.total} songs`}
-                      </strong>
-                      <span className="mono-val">{progressPct}%</span>
+                {/* Collapsible Advanced Scope / Method / Rollout Policy Controls */}
+                {showAdvanced && (
+                  <div className="rescan-advanced-box">
+                    <div className="rescan-adv-group">
+                      <div className="rescan-adv-label">Engine Rollout Policy</div>
+                      <div className="rescan-chip-row">
+                        <button
+                          type="button"
+                          disabled={savingPolicy}
+                          className={`btn-xs ${policy === 'new_only' ? 'btn-accent' : 'btn-ghost'}`}
+                          onClick={() => handlePolicyChange('new_only')}
+                        >
+                          New Songs Only
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingPolicy}
+                          className={`btn-xs ${policy === 'auto_upgrade_outdated' ? 'btn-accent' : 'btn-ghost'}`}
+                          onClick={() => handlePolicyChange('auto_upgrade_outdated')}
+                        >
+                          Auto-Upgrade Outdated Songs on Play
+                        </button>
+                      </div>
+                      <div className="rescan-adv-hint">
+                        {policy === 'auto_upgrade_outdated'
+                          ? `Legacy songs automatically upgrade to v${currentEngineVer} when played. Manually edited songs stay protected.`
+                          : `Existing songs keep their current version until you run a rescan. Newly added songs always use v${currentEngineVer}.`}
+                      </div>
                     </div>
 
-                    <div
-                      style={{
-                        height: 6,
-                        borderRadius: 999,
-                        background: 'rgba(255,255,255,0.1)',
-                        overflow: 'hidden',
-                        marginBottom: 8,
-                      }}
-                    >
-                      <div
-                        style={{
-                          height: '100%',
-                          width: `${progressPct}%`,
-                          background: rescanStatus.cancelled ? '#fbbf24' : 'var(--accent, #ff8cc6)',
-                          transition: 'width 200ms ease',
-                        }}
-                      />
-                    </div>
-
-                    <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 11.5, opacity: 0.85, marginBottom: 8 }}>
-                      <span>Upgraded: <strong>{rescanStatus.upgraded || 0}</strong></span>
-                      <span>Re-aligned: <strong>{rescanStatus.realigned || 0}</strong></span>
-                      <span>Kept/Audited: <strong>{rescanStatus.unchanged || 0}</strong></span>
-                      {(rescanStatus.skipped || 0) > 0 && <span>Skipped: <strong>{rescanStatus.skipped}</strong></span>}
-                      {(rescanStatus.failed || 0) > 0 && (
-                        <span style={{ color: '#fca5a5' }}>Failed: <strong>{rescanStatus.failed}</strong></span>
-                      )}
-                    </div>
-
-                    {Array.isArray(rescanStatus.results) && rescanStatus.results.length > 0 && (
-                      <div style={{ maxHeight: 165, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
-                        {rescanStatus.results.slice(0, 25).map((r, idx) => (
-                          <div
-                            key={`${r.songId}-${idx}`}
-                            style={{
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              gap: 8,
-                              fontSize: 11.5,
-                              padding: '4px 6px',
-                              borderRadius: 6,
-                              background: 'rgba(255,255,255,0.03)',
-                            }}
+                    <div className="rescan-adv-group">
+                      <div className="rescan-adv-label">Custom Scope</div>
+                      <div className="rescan-chip-row">
+                        {SCOPE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={isRunning}
+                            className={`btn-xs ${scope === opt.id ? 'btn-accent' : 'btn-ghost'}`}
+                            onClick={() => setScope(opt.id)}
+                            title={opt.hint}
                           >
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '45%' }}>
-                              <strong>{r.title}</strong>
-                            </span>
-                            <span
-                              style={{
-                                opacity: 0.82,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
-                                color:
-                                  r.status === 'upgraded' || r.status === 'realigned'
-                                    ? '#6ee7b7'
-                                    : r.status === 'failed'
-                                      ? '#fca5a5'
-                                      : 'inherit',
-                              }}
-                              title={r.detail}
-                            >
-                              {formatOriginLabel(r.beforeOrigin)} ({formatVersionBadge(r.beforeVersion)}) →{' '}
-                              {formatOriginLabel(r.afterOrigin)} ({formatVersionBadge(r.afterVersion)})
-                            </span>
-                          </div>
+                            {opt.label}
+                          </button>
                         ))}
                       </div>
-                    )}
+                    </div>
+
+                    <div className="rescan-adv-group">
+                      <div className="rescan-adv-label">Upgrade Method</div>
+                      <div className="rescan-chip-row">
+                        {MODE_OPTIONS.map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            disabled={isRunning}
+                            className={`btn-xs ${mode === opt.id ? 'btn-accent' : 'btn-ghost'}`}
+                            onClick={() => setMode(opt.id)}
+                            title={opt.hint}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="rescan-adv-hint">
+                        {MODE_OPTIONS.find((m) => m.id === mode)?.hint}
+                      </div>
+                    </div>
+
+                    <div className="rescan-adv-footer">
+                      <label className="checkbox-label" style={{ fontSize: 12.5 }}>
+                        <input
+                          type="checkbox"
+                          disabled={isRunning}
+                          checked={protectManual}
+                          onChange={(e) => handleProtectManualToggle(e.target.checked)}
+                        />
+                        <span>Protect manually edited &amp; Tap-Synced lyrics</span>
+                      </label>
+
+                      {!isRunning && (
+                        <button
+                          type="button"
+                          className="btn-accent btn-xs"
+                          disabled={startingRescan || selectedScopeCount === 0}
+                          onClick={handleStartCustomRescan}
+                        >
+                          {startingRescan ? <Loader2 size={13} className="spin" /> : <RefreshCw size={13} />}
+                          {selectedScopeCount != null
+                            ? `Run Custom Rescan (${selectedScopeCount})`
+                            : 'Run Custom Rescan'}
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -638,7 +616,7 @@ export default function StatsModal({
                           <div className="mood-bar-track">
                             <div
                               className="mood-bar-fill"
-                              style={{ width: `${pct}%`, background: m.accent || '#ff8cc6' }}
+                              style={{ width: `${pct}%`, background: m.accent || 'var(--accent, #ff8cc6)' }}
                             />
                           </div>
                           <span className="mood-bar-val">

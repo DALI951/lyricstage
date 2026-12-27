@@ -296,6 +296,58 @@ class _LyricsRescanSheetState extends State<LyricsRescanSheet> {
                     pill('Missing / BPM: ${breakdown.missingCount}'),
                   ],
                 ),
+                const SizedBox(height: 12),
+
+                // 1-Tap Rescan All Hero Button
+                Builder(builder: (_) {
+                  final allTargets = LyricsEngine.selectSongsForRescan(
+                    widget.repo.songs,
+                    scope: LyricsEngine.scopeAll,
+                    protectManual: protectManual,
+                  );
+                  return SizedBox(
+                    width: double.infinity,
+                    child: ctrl.running
+                        ? FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFDC2626),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                            ),
+                            onPressed: ctrl.cancelRequested
+                                ? null
+                                : () => ctrl.requestCancel(),
+                            icon: const Icon(Icons.stop_rounded, size: 18),
+                            label: Text(
+                              ctrl.cancelRequested
+                                  ? 'Stopping…'
+                                  : 'Stop / Cancel Rescan',
+                              style: const TextStyle(fontWeight: FontWeight.w800),
+                            ),
+                          )
+                        : FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: const Color(0xFFFF8CC6),
+                              foregroundColor: const Color(0xFF140B1D),
+                              padding: const EdgeInsets.symmetric(vertical: 13),
+                            ),
+                            onPressed: allTargets.isEmpty
+                                ? null
+                                : () => ctrl.startBatch(
+                                      repo: widget.repo,
+                                      sync: widget.sync,
+                                      scope: LyricsEngine.scopeAll,
+                                      mode: LyricsEngine.modeAiFull,
+                                      protectManual: protectManual,
+                                    ),
+                            icon: const Icon(Icons.auto_awesome_rounded, size: 18),
+                            label: Text(
+                              'Rescan All ${allTargets.length} Songs (1-Tap AI)',
+                              style: const TextStyle(fontWeight: FontWeight.w900),
+                            ),
+                          ),
+                  );
+                }),
                 const SizedBox(height: 14),
 
                 // Engine Rollout Policy Card
