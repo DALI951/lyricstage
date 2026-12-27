@@ -2391,7 +2391,7 @@ export default function App() {
         if (res.status === 'upgraded') {
           refreshLibrary();
           showToast(
-            `AI-upgraded “${res.song.title}” to v2.8.0 (${formatOriginLabel(res.song.lyricsOrigin, res.song.timingSource)})`,
+            `AI-upgraded “${res.song.title}” to v2.8.1 (${formatOriginLabel(res.song.lyricsOrigin, res.song.timingSource)})`,
             'good',
             3600
           );

@@ -1,10 +1,21 @@
 # HANDOFF - LyricStage
 
-_Updated 2026-12-26_
+_Updated 2026-12-27_
 
 ## State
 
-- Version bumped to `2.8.0` (`2.8.0+280` on Android) across all surfaces and tagged `v2.8.0` for GitHub Releases.
+- Version bumped to `2.8.1` (`2.8.1+281` on Android) across all surfaces and tagged `v2.8.1` for GitHub Releases.
+- **v2.8.1 Variable-Tempo Tracking Overhaul & Sheet Music 5-Line Staff Notation View (PC + Android):**
+  - **Variable-Tempo Tracking Engine (`client/src/lib/karaoke.js`, `mobile/lib/services/karaoke_schedule.dart`, `client/src/lib/audio-cadence.js`, `server/lib/vocal-cadence.js`, `server/lib/word-aligner.js`, `mobile/lib/models/song.dart`):**
+    - Added local sliding-window tempo estimation (`computeLocalCuePace` ±4 neighboring vocal cues + own-cue transition blend) on both PC and Android so songs switching between blazing-fast rap (`~125ms/syl`) and slow dramatic choruses/ballads (`~450ms/syl`) never chop held slow phrases early.
+    - Rebuilt real-audio 20ms vocal cadence DSP with a **Variable-Tempo Syllable-Activity model** distinguishing true breath silence (`~0.14x` wait), sustained held vowels (`~0.56x` steady glide — fixing the previous bug where held notes raced at `1.44x`), normal singing, and rapid double-time articulated bursts (`up to 2.35x`).
+    - Added **Viterbi-smoothed Piecewise Local Drift Locking** (`estimatePiecewiseVocalOffsets` + `applyPiecewiseOffsetsToCues`) and anti-aliasing silence-interval scoring (`estimateGlobalVocalOffsetMs`) so songs whose speed/clock drifts across sections lock cleanly to real vocal rises without +1-bar harmonic aliasing.
+    - Upgraded `word-aligner.js` to use section-isolated local anchor tempo + real-audio vocal-envelope warping for unmatched spans, and added `refineWordsWithAudioEnvelope` to trim stretched ASR breath tails and warp synthetic char-proportional ASR runs onto real 20ms acoustic onsets.
+    - Made `findActiveCueIndex` and `findActiveNoteIndex` unsorted-safe across PC & Android so legacy out-of-order chunked transcripts never break binary search.
+  - **AI Sync & Live Clock Precision (`server/lib/gemini-service.js`, `mobile/lib/services/gemini_client.dart`, `client/src/lib/audio-engine.js`, `client/src/App.jsx`, `client/src/components/PlayerDock.jsx`, `server/index.js`):**
+    - Fixed `.m4a` MIME normalization (`audio/m4a` instead of `audio/mp4`, which `gemini-transcribe-1` rejected), added `custom_vocabulary` (up to 900 lyric/title terms), raised `max_output_tokens` to `32768` on `gemini-helium`/`gemini-4-hydrogen`, added Pass 1 `gemini-transcribe-1` word-level timestamping on Android (`GeminiClient.analyzeAudioWithAi`), automatically locked AI-line/word outputs and `noteCues` to real 20ms audio vocal/onset envelopes, added Web Audio hardware output latency compensation (`getOutputLatencyMs()`), and exposed 1-click **Auto-Lock Timing (Variable Tempo)** in the PC Sync popover.
+  - **Classic Sheet Music 5-Line Musical Staff Notation View (`client/src/lib/notes.js`, `client/src/components/NotesStage.jsx`, `client/src/styles.css`, `mobile/lib/widgets/notes_stage.dart`):**
+    - Added a crisp 5-line Sheet Music Staff engraving renderer (SVG on PC, `RepaintBoundary` + `CustomPainter` on Android) with Treble/Bass automatic clef selection, tilted solid oval noteheads accurately positioned on lines/spaces, standard stem direction (UP on right below middle line, DOWN on left on/above middle line), automatic ledger lines, sharp/flat accidentals, dynamic top/bottom headroom, lead-sheet chord symbols, toggleable pitch labels, variable-tempo acoustic onset tracking (`computeNoteCueProgress` + live playhead cursor), tap-any-notehead to seek, and a persisted **`Staff | Bars`** switcher across both Full Notes mode and Both-mode pinned strip.
 - **v2.8.0 Overhaul (Pure AI Audio Engine for Lyrics & Musical Notes, Lyrics/Notes/Both Stage Switcher & Auto-Instrumental Notes Only, and Bulletproof Send-to-PC / LAN Remote Handoff):**
   - **Pure AI-First Audio Engine (`server/lib/gemini-service.js`, `server/lib/config.js`, `server/lib/lyrics-engine.js`, `server/index.js`, `mobile/lib/services/gemini_client.dart`, `mobile/lib/services/media_importer.dart`):**
     - Upgraded default AI models to **`gemini-helium`** + **`gemini-transcribe-1`** (with `Api-Revision: 2026-05-20` and UTF-8 byte-offset `word_info` parsing) so AI listens directly to the real audio file for exact verbatim lyrics, millisecond word-level sound tracking, AND synced musical notes (`noteCues`, `musicalKey`, `bpm`, `isInstrumental`).

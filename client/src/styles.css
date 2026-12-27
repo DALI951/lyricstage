@@ -5282,6 +5282,22 @@ body.low-end-mode .k-line-stage {
   opacity: 0.38;
 }
 
+.note-cue-card.view-staff.depth-1:not(.status-active) {
+  opacity: 0.95;
+}
+
+.note-cue-card.view-staff.depth-2:not(.status-active) {
+  opacity: 0.8;
+}
+
+.note-cue-card.view-staff.depth-3:not(.status-active) {
+  opacity: 0.65;
+}
+
+.note-cue-card.view-staff.status-past {
+  opacity: 0.62;
+}
+
 .note-cue-top {
   display: flex;
   align-items: center;

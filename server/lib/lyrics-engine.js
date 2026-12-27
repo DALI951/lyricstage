@@ -9,7 +9,7 @@
  *   - Rescan outdated songs, AI/ASR tracks, missing tracks, a single song, or ALL songs even if they already have lyrics.
  */
 
-export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.0';
+export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.1';
 
 export const LYRICS_ENGINE_POLICIES = ['new_only', 'auto_upgrade_outdated'];
 export const RESCAN_SCOPES = ['outdated', 'all', 'ai_and_asr', 'missing', 'selected'];

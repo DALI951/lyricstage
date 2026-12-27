@@ -1,4 +1,4 @@
-export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.0';
+export const CURRENT_LYRICS_ENGINE_VERSION = '2.8.1';
 
 export function compareEngineVersions(a, b) {
   const parse = (v) => {

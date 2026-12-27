@@ -650,7 +650,7 @@ export default function NotesStage({
                   ? Math.abs(idx - nextIdx)
                   : idx;
             const depthClass =
-              isActive ? 'depth-0' : dist === 1 ? 'depth-1' : dist === 2 ? 'depth-2' : 'depth-3';
+              isActive ? 'depth-0' : dist <= 1 ? 'depth-1' : dist === 2 ? 'depth-2' : 'depth-3';
             const ncCadence = noteCadenceMap?.get(nc.id ?? idx) || null;
             const cueProg = isActive ? activeProgress : isPast ? 1 : 0;
 

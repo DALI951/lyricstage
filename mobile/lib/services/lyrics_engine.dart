@@ -4,7 +4,7 @@ import '../models/song.dart';
 /// Mirrors `server/lib/lyrics-engine.js` 1:1 so PC, Cloud, and Android agree on
 /// engine versions, provenance labels, outdated detection, and rescan scopes.
 class LyricsEngine {
-  static const String currentVersion = '2.8.0';
+  static const String currentVersion = '2.8.1';
 
   static const String policyNewOnly = 'new_only';
   static const String policyAutoUpgrade = 'auto_upgrade_outdated';
