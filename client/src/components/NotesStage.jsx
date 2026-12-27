@@ -103,8 +103,36 @@ export function MusicalStaffSvg({
 
   const lineGap = compact ? 9.5 : 13.5;
   const halfStep = lineGap / 2;
-  const topPad = compact ? 22 : 34;
-  const bottomPad = compact ? (showLabels ? 24 : 18) : (showLabels ? 36 : 26);
+  const rx = compact ? 5.6 : 7.6;
+  const ry = compact ? 4.0 : 5.4;
+  const stemHeight = lineGap * 3.45;
+  const stemStroke = compact ? 1.65 : 2.15;
+
+  // Dynamic top/bottom engraving padding so low ledger notes (C4/A3), high ledger notes (A5/C6),
+  // and upward/downward stems NEVER crowd the chord symbol or pitch labels!
+  let maxUpExtent = 0; // distance above top staff line (step 8)
+  let maxDownExtent = 0; // distance below bottom staff line (step 0)
+  for (const n of parsedNotes) {
+    const aboveTop = Math.max(0, (n.step - 8) * halfStep + ry + 3);
+    const stemAboveTop = n.stemDirection === 'up'
+      ? Math.max(0, (n.step - 8) * halfStep + stemHeight + 4)
+      : 0;
+    maxUpExtent = Math.max(maxUpExtent, aboveTop, stemAboveTop);
+
+    const belowBot = Math.max(0, (0 - n.step) * halfStep + ry + 4);
+    const stemBelowBot = n.stemDirection === 'down'
+      ? Math.max(0, (0 - n.step) * halfStep + stemHeight + 4)
+      : 0;
+    maxDownExtent = Math.max(maxDownExtent, belowBot, stemBelowBot);
+  }
+
+  const chordHeadroom = chord && !compact ? 18 : 6;
+  const labelFootroom = showLabels ? (compact ? 17 : 22) : 8;
+  const topPad = Math.max(compact ? 22 : 34, Math.ceil(chordHeadroom + maxUpExtent + 8));
+  const bottomPad = Math.max(
+    compact ? (showLabels ? 28 : 18) : (showLabels ? 42 : 26),
+    Math.ceil(maxDownExtent + labelFootroom + 6)
+  );
   const staffHeight = lineGap * 4;
   const svgHeight = topPad + staffHeight + bottomPad;
 
@@ -119,11 +147,6 @@ export function MusicalStaffSvg({
   const contentW = Math.max(minWidth - leftClefPad - rightPad, parsedNotes.length * noteSlotW);
   const svgWidth = leftClefPad + contentW + rightPad;
   const stepX = contentW / parsedNotes.length;
-
-  const rx = compact ? 5.6 : 7.6;
-  const ry = compact ? 4.0 : 5.4;
-  const stemHeight = lineGap * 3.45;
-  const stemStroke = compact ? 1.65 : 2.15;
 
   // Playhead X sweeps smoothly from first note center to last note right edge
   const firstNoteX = leftClefPad + stepX * 0.5;
@@ -572,7 +595,7 @@ export default function NotesStage({
             <span className="meta-pill meta-pill-neutral">Key: {song.musicalKey}</span>
           )}
           {song?.bpm && <span className="meta-pill meta-pill-neutral">{song.bpm} BPM</span>}
-          <span className="muted-label">{noteCues.length} phrases</span>
+          <span className="muted-label">{noteCues.length} {noteCues.length === 1 ? 'phrase' : 'phrases'}</span>
         </div>
         <div className="notes-header-controls">
           {viewToggle}

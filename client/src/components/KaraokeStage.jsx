@@ -619,7 +619,7 @@ export default function KaraokeStage({
                 <span className="muted-label">
                   {effectiveDisplayMode === 'notes'
                     ? noteCues.length > 0
-                      ? `${noteCues.length} note phrases${song?.musicalKey ? ` · ${song.musicalKey}` : ''}`
+                      ? `${noteCues.length} ${noteCues.length === 1 ? 'note phrase' : 'note phrases'}${song?.musicalKey ? ` · ${song.musicalKey}` : ''}`
                       : 'Musical Notes'
                     : cues.length > 0
                       ? `${cues.length} lines`

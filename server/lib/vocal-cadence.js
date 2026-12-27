@@ -172,16 +172,40 @@ export function estimateGlobalVocalOffsetMs(
   }
 
   // Mark cues that begin after a noticeable pause (strongest onset anchors!)
+  // AND collect genuine silent/instrumental gaps (intro, breaks >= 1.8s, outro)
+  // so periodic beat-aliasing (+1 full bar = +3.7s) is heavily penalized when it
+  // leaves real loud singing stranded inside supposed silent intros/breaks!
   const anchors = realCues.map((c, idx) => {
     const prevEnd = idx > 0 ? realCues[idx - 1].endMs : 0;
     const gapBefore = c.startMs - prevEnd;
+    const nextStart = idx + 1 < realCues.length ? realCues[idx + 1].startMs : env.durationMs;
+    const gapAfter = nextStart - c.endMs;
     return {
       startMs: c.startMs,
+      endMs: c.endMs,
       midMs: Math.round(c.startMs + Math.min(1800, (c.endMs - c.startMs) * 0.45)),
       weight: idx === 0 || gapBefore >= 700 ? 1.85 : 1.0,
       hasPauseBefore: idx === 0 || gapBefore >= 500,
+      hasPauseAfter: gapAfter >= 700,
     };
   });
+
+  // Sample non-vocal silence check-points inside intro & long instrumental breaks (>= 2.0s)
+  const silencePointsMs = [];
+  if (realCues[0].startMs >= 2500) {
+    const introStart = Math.max(400, realCues[0].startMs - 5500);
+    for (let t = introStart; t <= realCues[0].startMs - 320; t += 400) {
+      silencePointsMs.push(t);
+    }
+  }
+  for (let i = 0; i < realCues.length - 1; i++) {
+    const gStart = realCues[i].endMs + 350;
+    const gEnd = realCues[i + 1].startMs - 350;
+    if (gEnd - gStart >= 1500) {
+      const step = Math.max(400, Math.floor((gEnd - gStart) / 6));
+      for (let t = gStart; t <= gEnd; t += step) silencePointsMs.push(t);
+    }
+  }
 
   const scoreShift = (shiftMs) => {
     let total = 0;
@@ -189,21 +213,49 @@ export function estimateGlobalVocalOffsetMs(
     for (const a of anchors) {
       const sMs = a.startMs + shiftMs;
       const mMs = a.midMs + shiftMs;
+      const eMs = a.endMs + shiftMs;
       const fStart = Math.round(sMs / hopMs);
       const fMid = Math.round(mMs / hopMs);
+      const fEnd = Math.round(eMs / hopMs);
       if (fStart < 6 || fMid >= n - 6) continue;
-      // Right at vocal entry: vocal rises from before (fStart - 5) to after (fStart + 5)
+      // Right at vocal entry: vocal rises from before (fStart - 5) to after (fStart + 3)
       const before = vNorm[fStart - 5];
       const atStart = vNorm[fStart + 2];
       const inside = vNorm[fMid];
       const rise = Math.max(-0.4, atStart - before);
-      const lineScore = a.hasPauseBefore
-        ? rise * 1.35 + inside * 0.65 - before * 0.45
-        : rise * 0.75 + inside * 0.85;
+      let lineScore = a.hasPauseBefore
+        ? rise * 1.35 + inside * 0.72 - before * 0.5
+        : rise * 0.72 + inside * 0.9;
+      if (a.hasPauseAfter && fEnd < n - 6 && fEnd > 4) {
+        const after = vNorm[fEnd + 4];
+        const fall = Math.max(-0.35, vNorm[fEnd - 2] - after);
+        lineScore += fall * 0.45 - after * 0.28;
+      }
       total += lineScore * a.weight;
       totalW += a.weight;
     }
-    return totalW > 0 ? total / totalW : -999;
+    if (totalW <= 0) return -999;
+    let score = total / totalW;
+
+    // Anti-aliasing silence check: if shifting puts loud singing inside supposed silent intro/breaks, penalize!
+    if (silencePointsMs.length > 0) {
+      let silEnergy = 0;
+      let silCnt = 0;
+      for (const sp of silencePointsMs) {
+        const f = Math.round((sp + shiftMs) / hopMs);
+        if (f >= 0 && f < n) {
+          silEnergy += vNorm[f];
+          silCnt++;
+        }
+      }
+      if (silCnt > 0) {
+        score -= (silEnergy / silCnt) * 0.78;
+      }
+    }
+
+    // Mild proximity prior so exact-beat periodic harmonics (+3.7s) never beat the true close peak (+0.7s)
+    score -= Math.abs(shiftMs) * 0.000028;
+    return score;
   };
 
   const scores = [];
@@ -303,7 +355,7 @@ export function applyGlobalOffsetToCues(cues, offsetMs, maxAudioMs = 0) {
 export function estimatePiecewiseVocalOffsets(
   cues,
   env,
-  { maxLocalShiftMs = 2600, stepMs = 80, blockSize = 7, smoothnessPenalty = 0.00028 } = {}
+  { maxLocalShiftMs = 1800, stepMs = 80, blockSize = 7, smoothnessPenalty = 0.00034 } = {}
 ) {
   if (!Array.isArray(cues) || cues.length < 10 || !env?.vocal || env.nFrames < 150) {
     return { offsets: new Array(cues?.length || 0).fill(0), applied: false, maxDriftMs: 0 };
@@ -385,6 +437,8 @@ export function estimatePiecewiseVocalOffsets(
   const scoreBlock = (block, shiftMs) => {
     let total = 0;
     let totalW = 0;
+    let insideSum = 0;
+    let insideCnt = 0;
     for (const a of block.anchors) {
       const fStart = Math.round((a.startMs + shiftMs) / hopMs);
       const fMid = Math.round((a.midMs + shiftMs) / hopMs);
@@ -394,12 +448,15 @@ export function estimatePiecewiseVocalOffsets(
       const inside = vNorm[fMid];
       const rise = Math.max(-0.4, atStart - before);
       const lineScore = a.hasPauseBefore
-        ? rise * 1.35 + inside * 0.65 - before * 0.45
-        : rise * 0.75 + inside * 0.85;
+        ? rise * 1.25 + inside * 0.8 - before * 0.45
+        : rise * 0.65 + inside * 1.0;
       total += lineScore * a.weight;
       totalW += a.weight;
+      insideSum += inside;
+      insideCnt++;
     }
-    return totalW > 0 ? total / totalW : -1.0;
+    if (totalW <= 0) return -1.0;
+    return total / totalW + (insideCnt > 0 ? (insideSum / insideCnt) * 0.12 : 0);
   };
 
   // Viterbi DP across blocks: maximize vocal-alignment score - smoothness penalty * |deltaShift|
@@ -413,8 +470,8 @@ export function estimatePiecewiseVocalOffsets(
     for (let si = 0; si < S; si++) {
       const sc = scoreBlock(blocks[b], shifts[si]);
       rawBlockScores[b][si] = sc;
-      // Gentle zero-prior so ambiguous silence blocks stay anchored near 0ms
-      const prior = -Math.abs(shifts[si]) * 0.000045;
+      // Parsimony prior so already-synced sections stay cleanly locked at 0ms
+      const prior = -Math.abs(shifts[si]) * 0.00009;
       if (b === 0) {
         dp[b][si] = sc + prior;
         back[b][si] = -1;
@@ -424,7 +481,7 @@ export function estimatePiecewiseVocalOffsets(
         for (let pi = 0; pi < S; pi++) {
           const jump = Math.abs(shifts[si] - shifts[pi]);
           // Hard cap inter-block jump so tempo drift stays smooth and physical
-          if (jump > 1400) continue;
+          if (jump > 1100) continue;
           const val = dp[b - 1][pi] + sc + prior - jump * smoothnessPenalty;
           if (val > bestVal) {
             bestVal = val;
@@ -464,7 +521,7 @@ export function estimatePiecewiseVocalOffsets(
   }
 
   const avgGain = (pathRawScore - zeroTotalScore) / B;
-  if (maxDriftMs < 140 || avgGain < 0.035) {
+  if (maxDriftMs < 160 || avgGain < 0.065) {
     return { offsets: new Array(cues.length).fill(0), applied: false, maxDriftMs: 0 };
   }
 
@@ -673,7 +730,11 @@ export async function refineCuesWithAudioCadence(
     return { cues, refinedCount: 0, offsetAppliedMs: 0, offsetConfidence: 0, piecewiseApplied: false };
   }
 
-  let workingCues = cues;
+  // Ensure cues are sorted chronologically before vocal-offset & piecewise analysis
+  // (fixes legacy out-of-order chunked transcripts like Bring Me To Life!)
+  let workingCues = [...cues]
+    .sort((a, b) => (Number(a?.startMs) || 0) - (Number(b?.startMs) || 0))
+    .map((c, idx) => ({ ...c, id: idx }));
   let offsetAppliedMs = 0;
   let offsetConfidence = 0;
   let piecewiseApplied = false;

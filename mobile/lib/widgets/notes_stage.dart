@@ -173,6 +173,8 @@ class _MusicalStaffPainter extends CustomPainter {
   final bool showLabels;
   final Color activeColor;
 
+  final double topPad;
+
   const _MusicalStaffPainter({
     required this.pitches,
     required this.bassClef,
@@ -182,6 +184,7 @@ class _MusicalStaffPainter extends CustomPainter {
     required this.compact,
     required this.showLabels,
     required this.activeColor,
+    required this.topPad,
   });
 
   @override
@@ -190,7 +193,6 @@ class _MusicalStaffPainter extends CustomPainter {
 
     final lineGap = compact ? 8.5 : 12.0;
     final halfStep = lineGap / 2.0;
-    final topPad = compact ? 18.0 : 28.0;
     final staffH = lineGap * 4.0;
     final bottomLineY = topPad + staffH;
     double stepToY(num step) => bottomLineY - step * halfStep;
@@ -368,7 +370,8 @@ class _MusicalStaffPainter extends CustomPainter {
         old.isPast != isPast ||
         old.compact != compact ||
         old.showLabels != showLabels ||
-        old.activeColor != activeColor;
+        old.activeColor != activeColor ||
+        (old.topPad - topPad).abs() > 0.5;
   }
 }
 
@@ -401,7 +404,32 @@ class MusicalStaffView extends StatelessWidget {
     final pitches = [
       for (final n in noteCue.notes) parsePitchForStaff(n, bassClef: bassClef),
     ];
-    final height = compact ? (showLabels ? 78.0 : 66.0) : (showLabels ? 112.0 : 96.0);
+    final lineGap = compact ? 8.5 : 12.0;
+    final halfStep = lineGap / 2.0;
+    final ry = compact ? 3.5 : 4.8;
+    final stemLen = lineGap * 3.45;
+    var maxUp = 0.0;
+    var maxDown = 0.0;
+    for (final n in pitches) {
+      final above = math.max(0.0, (n.step - 8) * halfStep + ry + 3);
+      final stemUpExt = n.stemUp
+          ? math.max(0.0, (n.step - 8) * halfStep + stemLen + 4)
+          : 0.0;
+      maxUp = math.max(maxUp, math.max(above, stemUpExt));
+
+      final below = math.max(0.0, (0 - n.step) * halfStep + ry + 4);
+      final stemDownExt = !n.stemUp
+          ? math.max(0.0, (0 - n.step) * halfStep + stemLen + 4)
+          : 0.0;
+      maxDown = math.max(maxDown, math.max(below, stemDownExt));
+    }
+    final topPad = math.max(compact ? 18.0 : 28.0, maxUp + 12.0);
+    final labelFoot = showLabels ? (compact ? 16.0 : 20.0) : 8.0;
+    final bottomPad = math.max(
+      compact ? (showLabels ? 26.0 : 16.0) : (showLabels ? 38.0 : 24.0),
+      maxDown + labelFoot + 4.0,
+    );
+    final height = topPad + lineGap * 4.0 + bottomPad;
     final minW = math.max(compact ? 220.0 : 280.0, 56.0 + pitches.length * (compact ? 38.0 : 50.0));
 
     return Container(
@@ -441,6 +469,7 @@ class MusicalStaffView extends StatelessWidget {
                 compact: compact,
                 showLabels: showLabels,
                 activeColor: const Color(0xFFDB2777),
+                topPad: topPad,
               ),
             ),
           ),
