@@ -5453,25 +5453,30 @@ body.low-end-mode .k-line-stage {
   width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
-  border-radius: 12px;
-  background: linear-gradient(180deg, #fcfaf6 0%, #f5f1e8 100%);
-  border: 1.5px solid rgba(255, 255, 255, 0.22);
-  padding: 6px 8px 4px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), 0 4px 16px rgba(0, 0, 0, 0.24);
-  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+  border-radius: 14px;
+  background:
+    radial-gradient(120% 100% at 12% 0%, rgba(255, 255, 255, 0.045), transparent 55%),
+    linear-gradient(180deg, rgba(10, 6, 18, 0.54) 0%, rgba(15, 9, 24, 0.72) 100%);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  padding: 6px 10px 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 6px 20px rgba(0, 0, 0, 0.28);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease, background 0.18s ease;
 }
 
 .staff-sheet-wrap.is-compact {
-  padding: 4px 6px 2px;
-  border-radius: 10px;
+  padding: 4px 7px 2px;
+  border-radius: 11px;
 }
 
 .staff-sheet-wrap.is-live {
-  border-color: var(--accent, #ff8cc6);
+  background:
+    radial-gradient(90% 110% at 15% 0%, color-mix(in srgb, var(--accent, #ff8cc6) 16%, transparent), transparent 65%),
+    linear-gradient(180deg, rgba(14, 8, 24, 0.68) 0%, rgba(18, 10, 30, 0.82) 100%);
+  border-color: color-mix(in srgb, var(--accent, #ff8cc6) 72%, rgba(255, 255, 255, 0.22));
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.95),
-    0 0 0 1px var(--accent, #ff8cc6),
-    0 8px 26px rgba(255, 140, 198, 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 0 0 1px color-mix(in srgb, var(--accent, #ff8cc6) 32%, transparent),
+    0 10px 28px rgba(0, 0, 0, 0.36);
 }
 
 .staff-svg {
@@ -5481,97 +5486,833 @@ body.low-end-mode .k-line-stage {
 }
 
 .staff-line {
-  stroke: #26262c;
-  stroke-width: 1.35;
+  stroke: rgba(255, 245, 252, 0.22);
+  stroke-width: 1.25;
   shape-rendering: crispEdges;
 }
 
+.staff-sheet-wrap.is-live .staff-line {
+  stroke: rgba(255, 245, 252, 0.32);
+}
+
 .staff-barline {
-  stroke: #26262c;
-  stroke-width: 1.8;
+  stroke: rgba(255, 245, 252, 0.32);
+  stroke-width: 1.65;
 }
 
 .staff-ledger-line {
-  stroke: #26262c;
-  stroke-width: 1.5;
+  stroke: rgba(255, 245, 252, 0.42);
+  stroke-width: 1.45;
 }
 
 .staff-clef {
-  fill: #18181f;
+  fill: rgba(255, 245, 252, 0.72);
   font-family: 'Bravura', 'Noto Music', 'Segoe UI Symbol', 'Apple Symbols', serif;
   user-select: none;
 }
 
 .staff-chord-text {
-  fill: #4f1d45;
+  fill: var(--lit, #ffd1ea);
   font-family: ui-monospace, 'Cascadia Code', monospace;
-  font-size: 13px;
-  font-weight: 800;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.02em;
+}
+
+.staff-chord-tones-inline {
+  fill: rgba(255, 240, 248, 0.56);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.staff-chord-divider {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.staff-chord-notehead {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 28%, transparent);
+  stroke: color-mix(in srgb, var(--orb-2, #8b5cf6) 78%, white);
+  stroke-width: 1.6;
+}
+
+.staff-chord-stack.is-live .staff-chord-notehead {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 44%, transparent);
+  stroke: color-mix(in srgb, var(--orb-2, #8b5cf6) 92%, white);
+}
+
+.staff-chord-ledger {
+  stroke: color-mix(in srgb, var(--orb-2, #8b5cf6) 65%, white);
+  stroke-width: 1.3;
+}
+
+.staff-chord-foot {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 72%, white);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
 }
 
 .staff-accidental {
-  fill: #111116;
+  fill: #f6eff9;
   font-weight: 700;
   font-family: 'Segoe UI Symbol', 'Noto Music', serif;
 }
 
 .staff-notehead {
-  fill: #0c0c10;
+  fill: #f6eff9;
   transition: fill 0.12s ease;
 }
 
 .staff-stem {
-  stroke: #0c0c10;
+  stroke: rgba(246, 239, 249, 0.92);
   transition: stroke 0.12s ease;
 }
 
 .staff-note-label {
-  fill: #52525b;
+  fill: rgba(255, 240, 248, 0.64);
   font-family: ui-monospace, 'Cascadia Code', monospace;
   font-size: 10.5px;
   font-weight: 700;
 }
 
+.staff-interval-hint {
+  fill: color-mix(in srgb, var(--accent, #ff8cc6) 72%, white);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  opacity: 0.85;
+}
+
 .staff-note-group.state-lit .staff-notehead {
-  fill: #6d2859;
+  fill: var(--lit, #ffb3db);
 }
 
 .staff-note-group.state-lit .staff-stem {
-  stroke: #6d2859;
+  stroke: var(--lit, #ffb3db);
 }
 
 .staff-note-group.state-lit .staff-note-label {
-  fill: #7c2d64;
+  fill: var(--lit, #ffb3db);
 }
 
 .staff-note-group.state-current .staff-notehead {
-  fill: #db2777;
+  fill: var(--accent, #ff8cc6);
 }
 
 .staff-note-group.state-current .staff-stem {
-  stroke: #db2777;
+  stroke: var(--accent, #ff8cc6);
 }
 
 .staff-note-group.state-current .staff-accidental {
-  fill: #db2777;
+  fill: var(--accent, #ff8cc6);
 }
 
 .staff-note-group.state-current .staff-note-label {
-  fill: #be185d;
+  fill: var(--accent, #ff8cc6);
   font-weight: 900;
 }
 
 .staff-note-halo {
-  fill: rgba(219, 39, 119, 0.22);
-  stroke: rgba(219, 39, 119, 0.55);
-  stroke-width: 1.2;
+  fill: color-mix(in srgb, var(--accent, #ff8cc6) 26%, transparent);
+  stroke: color-mix(in srgb, var(--accent, #ff8cc6) 72%, white);
+  stroke-width: 1.25;
 }
 
 .staff-playhead {
-  stroke: #db2777;
+  stroke: var(--accent, #ff8cc6);
   stroke-width: 2.2;
   stroke-dasharray: 3 2;
-  opacity: 0.85;
+  opacity: 0.9;
+}
+
+/* --- Music Learning Header, Scale Bar, Chord Progression & Multi-Instrument Studio --- */
+.notes-spacer-compact {
+  height: 12px !important;
+}
+
+.notes-degree-mini {
+  margin-left: 5px;
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.14);
+  font-size: 10.5px;
+  font-weight: 800;
+  opacity: 0.9;
+}
+
+.notes-chord-tones-pill {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 240, 248, 0.72);
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.notes-strip-tones {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: rgba(255, 240, 248, 0.74);
+}
+
+.note-cue-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.note-mini-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 244, 250, 0.8);
+  font-size: 10.5px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.note-mini-action:hover {
+  background: color-mix(in srgb, var(--accent, #ff8cc6) 22%, transparent);
+  border-color: var(--accent, #ff8cc6);
+  color: #fff;
+}
+
+.notes-scale-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 11px;
+  color: rgba(255, 244, 250, 0.9);
+}
+
+.notes-scale-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.scale-note-pill {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 5px;
+  color: rgba(255, 240, 248, 0.65);
+  background: rgba(255, 255, 255, 0.05);
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.scale-note-pill.is-sounding {
+  background: var(--accent, #ff8cc6);
+  color: #120814;
+  font-weight: 900;
+}
+
+.notes-bpm-pulse-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  font-size: 11px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: rgba(255, 244, 250, 0.85);
+}
+
+.beat-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.beat-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.22);
+  transition: transform 0.1s ease, background 0.1s ease;
+}
+
+.beat-dot.is-downbeat {
+  width: 6.5px;
+  height: 6.5px;
+}
+
+.beat-dot.is-lit {
+  background: var(--accent, #ff8cc6);
+  transform: scale(1.35);
+  box-shadow: 0 0 8px var(--accent, #ff8cc6);
+}
+
+.notes-instrument-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px 8px;
+  flex-wrap: wrap;
+}
+
+.notes-inst-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 12px;
+  background: rgba(10, 6, 18, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  flex-wrap: wrap;
+}
+
+.notes-inst-pill {
+  border: none;
+  background: transparent;
+  color: rgba(255, 240, 248, 0.72);
+  font-size: 11.5px;
+  font-weight: 700;
+  padding: 5px 11px;
+  border-radius: 9px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease, transform 0.12s ease;
+}
+
+.notes-inst-pill:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.notes-inst-pill.is-active {
+  background: linear-gradient(135deg, var(--accent, #ff8cc6), color-mix(in srgb, var(--orb-2, #8b5cf6) 65%, var(--accent, #ff8cc6)));
+  color: #120814;
+  font-weight: 800;
+  box-shadow: 0 3px 12px color-mix(in srgb, var(--accent, #ff8cc6) 35%, transparent);
+}
+
+.notes-inst-covers {
+  font-size: 11px;
+  color: rgba(255, 240, 248, 0.56);
+}
+
+.notes-progression-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 2px 8px;
+  min-width: 0;
+}
+
+.notes-prog-label {
+  font-size: 10px;
+  font-weight: 800;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  color: rgba(255, 240, 248, 0.52);
+  flex-shrink: 0;
+}
+
+.notes-prog-chips {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  padding: 2px 0;
+}
+
+.notes-prog-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.notes-prog-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  background: rgba(255, 255, 255, 0.045);
+  color: rgba(255, 240, 248, 0.8);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 11.5px;
+  font-weight: 800;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.notes-prog-chip small {
+  font-size: 9.5px;
+  opacity: 0.68;
+}
+
+.notes-prog-chip:hover {
+  background: rgba(255, 255, 255, 0.11);
+}
+
+.notes-prog-chip.is-current {
+  background: color-mix(in srgb, var(--accent, #ff8cc6) 24%, rgba(16, 10, 26, 0.7));
+  border-color: var(--accent, #ff8cc6);
+  color: var(--lit, #ffd1ea);
+  box-shadow: 0 0 14px color-mix(in srgb, var(--accent, #ff8cc6) 25%, transparent);
+}
+
+/* --- Pinned Live Instrument & Chord Studio Deck --- */
+.inst-deck {
+  margin-bottom: 8px;
+  padding: 11px 14px;
+  border-radius: 16px;
+  background:
+    radial-gradient(100% 120% at 0% 0%, color-mix(in srgb, var(--orb-1, #ff6eb4) 12%, transparent), transparent 60%),
+    radial-gradient(100% 120% at 100% 100%, color-mix(in srgb, var(--orb-2, #8b5cf6) 14%, transparent), transparent 60%),
+    rgba(10, 6, 18, 0.54);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(14px);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.inst-deck-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.inst-chord-summary {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+
+.inst-chord-hero {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--accent, #ff8cc6) 20%, rgba(16, 10, 26, 0.6));
+  border: 1px solid color-mix(in srgb, var(--accent, #ff8cc6) 55%, transparent);
+}
+
+.inst-chord-sym {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 18px;
+  font-weight: 900;
+  color: #fff;
+  letter-spacing: -0.01em;
+}
+
+.inst-degree-pill {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 11px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.16);
+  color: var(--lit, #ffd1ea);
+}
+
+.inst-chord-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inst-chord-tones {
+  font-size: 12px;
+  color: rgba(255, 240, 248, 0.82);
+}
+
+.inst-chord-tones strong {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  color: #fff;
+}
+
+.inst-chord-feel {
+  font-size: 11px;
+  color: rgba(255, 240, 248, 0.56);
+}
+
+.inst-deck-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.inst-now-note-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(255, 244, 250, 0.85);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.inst-now-note-pill strong {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  color: var(--accent, #ff8cc6);
+  font-weight: 900;
+}
+
+.inst-solfege-tag {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fff;
+}
+
+.inst-hear-btn {
+  border-color: color-mix(in srgb, var(--accent, #ff8cc6) 45%, rgba(255, 255, 255, 0.18));
+}
+
+.inst-visual-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.inst-legend-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: rgba(255, 240, 248, 0.66);
+}
+
+.inst-legend-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  margin-right: -4px;
+}
+
+.inst-legend-dot.is-active {
+  background: var(--accent, #ff8cc6);
+  box-shadow: 0 0 8px var(--accent, #ff8cc6);
+}
+
+.inst-legend-dot.is-chord {
+  background: var(--orb-2, #8b5cf6);
+}
+
+.inst-tip-chip {
+  margin-left: auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 10.5px;
+  color: rgba(255, 244, 250, 0.85);
+}
+
+/* Piano SVG */
+.inst-piano-svg {
+  display: block;
+  width: 100%;
+  max-height: 92px;
+  cursor: pointer;
+}
+
+.piano-key.white .piano-key-rect {
+  fill: rgba(246, 240, 252, 0.9);
+  stroke: rgba(14, 8, 22, 0.75);
+  stroke-width: 1.2;
+  transition: fill 0.1s ease;
+}
+
+.piano-key.white:hover .piano-key-rect {
+  fill: #fff;
+}
+
+.piano-key.white.is-chord .piano-key-rect,
+.piano-key.white.is-root .piano-key-rect {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 46%, #f6f0fc);
+}
+
+.piano-key.white.is-active .piano-key-rect {
+  fill: var(--accent, #ff8cc6);
+}
+
+.piano-key-lbl {
+  fill: #1b1024;
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 9px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.piano-root-dot {
+  fill: #1b1024;
+  opacity: 0.7;
+  pointer-events: none;
+}
+
+.piano-key.black .piano-key-rect {
+  fill: #140b1d;
+  stroke: rgba(255, 255, 255, 0.16);
+  stroke-width: 1;
+  transition: fill 0.1s ease;
+}
+
+.piano-key.black.is-chord .piano-key-rect,
+.piano-key.black.is-root .piano-key-rect {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 72%, #140b1d);
+}
+
+.piano-key.black.is-active .piano-key-rect {
+  fill: var(--accent, #ff8cc6);
+}
+
+.piano-black-dot {
+  fill: #fff;
+  pointer-events: none;
+}
+
+/* Guitar & Ukulele Chord Diagram + Live TAB */
+.inst-fretted-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.inst-chord-box {
+  flex-shrink: 0;
+  padding: 6px 8px 4px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  cursor: pointer;
+}
+
+.inst-chord-box:hover {
+  border-color: var(--accent, #ff8cc6);
+}
+
+.cb-nut {
+  stroke: rgba(255, 245, 252, 0.85);
+  stroke-width: 3.2;
+}
+
+.cb-fret {
+  stroke: rgba(255, 245, 252, 0.24);
+  stroke-width: 1.1;
+}
+
+.cb-string {
+  stroke: rgba(255, 245, 252, 0.34);
+  stroke-width: 1.15;
+}
+
+.cb-mute {
+  fill: rgba(255, 245, 252, 0.52);
+  font-size: 11px;
+  font-weight: 800;
+}
+
+.cb-open {
+  fill: none;
+  stroke: var(--lit, #ffd1ea);
+  stroke-width: 1.5;
+}
+
+.cb-barre {
+  fill: color-mix(in srgb, var(--accent, #ff8cc6) 82%, white);
+}
+
+.cb-dot {
+  fill: var(--accent, #ff8cc6);
+  stroke: #120814;
+  stroke-width: 1;
+}
+
+.cb-finger-num {
+  fill: #120814;
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 8.5px;
+  font-weight: 900;
+}
+
+.cb-fret-num,
+.cb-string-name {
+  fill: rgba(255, 240, 248, 0.68);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+}
+
+.inst-tab-col,
+.inst-bass-wrap {
+  flex: 1;
+  min-width: 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.inst-tab-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: rgba(255, 240, 248, 0.64);
+}
+
+.inst-bass-groove-pills {
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  color: rgba(255, 240, 248, 0.8);
+}
+
+.inst-bass-groove-pills strong {
+  color: var(--accent, #ff8cc6);
+}
+
+.inst-tab-wrap {
+  width: 100%;
+  overflow-x: auto;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  padding: 2px 4px;
+}
+
+.inst-tab-svg {
+  display: block;
+}
+
+.tab-string-lbl {
+  fill: rgba(255, 240, 248, 0.72);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.tab-string-line {
+  stroke: rgba(255, 245, 252, 0.2);
+  stroke-width: 1.1;
+}
+
+.tab-note {
+  cursor: pointer;
+}
+
+.tab-pill {
+  fill: rgba(20, 12, 32, 0.92);
+  stroke: rgba(255, 255, 255, 0.25);
+  stroke-width: 1;
+}
+
+.tab-fret-txt {
+  fill: #f6eff9;
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 10px;
+  font-weight: 800;
+}
+
+.tab-note.state-lit .tab-pill {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 36%, #140b1d);
+  stroke: var(--lit, #ffd1ea);
+}
+
+.tab-note.state-current .tab-pill {
+  fill: var(--accent, #ff8cc6);
+  stroke: #fff;
+}
+
+.tab-note.state-current .tab-fret-txt {
+  fill: #120814;
+  font-weight: 900;
+}
+
+/* Violin Fingerboard */
+.inst-violin-svg {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.violin-tape-line {
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 1;
+  stroke-dasharray: 2 3;
+}
+
+.violin-pos-hdr {
+  fill: rgba(255, 240, 248, 0.45);
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 9px;
+  font-weight: 700;
+}
+
+.violin-pos-hdr.is-tape {
+  fill: rgba(255, 240, 248, 0.8);
+}
+
+.violin-dot-group {
+  cursor: pointer;
+}
+
+.violin-dot-group.is-chord .violin-dot {
+  fill: color-mix(in srgb, var(--orb-2, #8b5cf6) 45%, #160d24);
+  stroke: color-mix(in srgb, var(--orb-2, #8b5cf6) 85%, white);
+  stroke-width: 1.2;
+}
+
+.violin-dot-group.is-active .violin-dot {
+  fill: var(--accent, #ff8cc6);
+  stroke: #fff;
+  stroke-width: 1.5;
+}
+
+.violin-dot-txt {
+  fill: #fff;
+  font-family: ui-monospace, 'Cascadia Code', monospace;
+  font-size: 8.5px;
+  font-weight: 900;
+  pointer-events: none;
+}
+
+.violin-dot-group.is-active .violin-dot-txt {
+  fill: #120814;
 }
 
 .lyric-inline-notes {

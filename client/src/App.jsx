@@ -3741,6 +3741,8 @@ export default function App() {
                 setSettings((prev) => (prev ? { ...prev, fontScale: sc } : prev));
                 api.saveSettings({ fontScale: sc }).catch(() => {});
               }}
+              playbackRate={playbackRate}
+              onPlaybackRateChange={setPlaybackRate}
               onLoopSection={(startSec, endSec, label) => {
                 if (!activeSong) return;
                 const offsetSec = (activeSong.syncOffsetMs || 0) / 1000;

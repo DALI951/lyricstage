@@ -2952,7 +2952,8 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
       }
     }
 
-    if (!fromPlaylist) {
+    // Keep browser focused when sending from the Chrome/Edge extension (don't steal focus away from YouTube/Suno).
+    if (String(req.body?.focusApp || '') === 'true') {
       globalThis.__lyricstageOnRemoteHandoff?.();
     }
 

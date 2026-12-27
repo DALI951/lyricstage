@@ -5,7 +5,9 @@ import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-export const ROOT_DIR = path.resolve(__dirname, '..', '..');
+export const ROOT_DIR = process.env.LYRICSTAGE_APP_ROOT
+  ? path.resolve(process.env.LYRICSTAGE_APP_ROOT)
+  : path.resolve(__dirname, '..', '..');
 export const DATA_DIR = process.env.LYRICSTAGE_DATA_DIR
   ? path.resolve(process.env.LYRICSTAGE_DATA_DIR)
   : path.join(ROOT_DIR, 'data');

@@ -6,7 +6,6 @@ const sendBtn = document.getElementById('send-btn');
 const feedback = document.getElementById('feedback');
 const optDedupe = document.getElementById('opt-dedupe');
 const optAutoSync = document.getElementById('opt-autosync');
-const optOpen = document.getElementById('opt-open');
 const optSkipCc = document.getElementById('opt-skipcc');
 const serverInput = document.getElementById('server-url');
 const openBtn = document.getElementById('open-btn');
@@ -94,7 +93,13 @@ function renderPlaylistUI() {
     } else {
       plBtn.textContent = 'Extract Playing Playlist (Auto-Next)';
     }
-    plBtn.disabled = !serverOnline || !currentTrack || !(playlistCtx?.hasPlaylist || playlistCtx?.canGoNext);
+    plBtn.disabled =
+      !serverOnline ||
+      !(
+        playlistCtx?.hasPlaylist ||
+        playlistCtx?.canGoNext ||
+        (playlistCtx?.pageTracksCount || 0) > 0
+      );
   }
 
   if (running) {
@@ -158,7 +163,6 @@ async function init() {
   const prefs = await chrome.storage.local.get({
     serverUrl: 'http://127.0.0.1:4785',
     autoSync: true,
-    autoOpenTab: true,
     skipYtCaptions: false,
     skipDuplicates: true,
     playlistMaxSongs: 50,
@@ -167,7 +171,6 @@ async function init() {
   serverInput.value = prefs.serverUrl;
   optDedupe.checked = prefs.skipDuplicates !== false;
   optAutoSync.checked = Boolean(prefs.autoSync);
-  optOpen.checked = Boolean(prefs.autoOpenTab);
   optSkipCc.checked = Boolean(prefs.skipYtCaptions);
   plMax.value = String(prefs.playlistMaxSongs ?? 50);
   currentJob = prefs.playlistJob || null;
@@ -215,7 +218,6 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 optDedupe.addEventListener('change', () => chrome.storage.local.set({ skipDuplicates: optDedupe.checked }));
 optAutoSync.addEventListener('change', () => chrome.storage.local.set({ autoSync: optAutoSync.checked }));
-optOpen.addEventListener('change', () => chrome.storage.local.set({ autoOpenTab: optOpen.checked }));
 optSkipCc.addEventListener('change', () => chrome.storage.local.set({ skipYtCaptions: optSkipCc.checked }));
 plMax.addEventListener('change', () =>
   chrome.storage.local.set({ playlistMaxSongs: Number(plMax.value || 0) })
@@ -260,7 +262,6 @@ sendBtn.addEventListener('click', async () => {
     payload: {
       ...currentTrack,
       autoSync: optAutoSync.checked,
-      openTab: optOpen.checked,
       skipCaptions: optSkipCc.checked,
       skipDuplicate: optDedupe.checked,
     },

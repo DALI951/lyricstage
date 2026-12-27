@@ -1,11 +1,13 @@
 const { app, BrowserWindow, Menu, Tray, nativeImage, shell, ipcMain, dialog, Notification } = require('electron');
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
 const APP_PORT = Number(process.env.PORT) || 4785;
 const APP_URL = `http://127.0.0.1:${APP_PORT}`;
-const ROOT_DIR = path.resolve(__dirname, '..');
+const BUNDLED_ROOT = path.resolve(__dirname, '..');
+let ACTIVE_APP_ROOT = BUNDLED_ROOT;
 
 // Allow remote-triggered playback (Phone "Send to PC", LAN Remote, Browser Extension)
 // without Chromium blocking audio due to missing local mouse gesture.
@@ -17,7 +19,135 @@ let serverHandle = null;
 let isQuitting = false;
 let allowWindowCloseQuit = false;
 let readyUpdateMeta = null;
+let pendingHotUpdateMeta = null;
+let hotReloadTimer = null;
 let lowEndModeActive = false;
+
+function compareSemverStr(a, b) {
+  const pa = String(a || '0').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || '0').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d !== 0) return d;
+  }
+  return 0;
+}
+
+function computeBundledDepsHash() {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(BUNDLED_ROOT, 'package.json'), 'utf8'));
+    const deps = pkg?.dependencies || {};
+    const sorted = Object.keys(deps).sort().reduce((acc, k) => {
+      acc[k] = String(deps[k]);
+      return acc;
+    }, {});
+    return crypto
+      .createHash('sha256')
+      .update(JSON.stringify({ dependencies: sorted, electron: String(pkg?.devDependencies?.electron || '') }))
+      .digest('hex')
+      .slice(0, 24);
+  } catch {
+    return '';
+  }
+}
+
+function resolveBundledNodeModulesDir() {
+  const unpacked = BUNDLED_ROOT.replace(/app\.asar$/i, 'app.asar.unpacked');
+  const cand1 = path.join(unpacked, 'node_modules');
+  if (fs.existsSync(cand1)) return cand1;
+  const cand2 = path.join(BUNDLED_ROOT, 'node_modules');
+  if (fs.existsSync(cand2)) return cand2;
+  return '';
+}
+
+function resolveHotLiveDir() {
+  if (process.env.LYRICSTAGE_HOT_DIR) return path.resolve(process.env.LYRICSTAGE_HOT_DIR);
+  const base = process.env.LOCALAPPDATA || app.getPath('userData');
+  return path.join(base, 'LyricStage', 'app-live');
+}
+
+function resolveBootAppRoot() {
+  // Never override a local Git dev checkout with a hot overlay
+  if (!app.isPackaged && fs.existsSync(path.join(BUNDLED_ROOT, '.git'))) {
+    return BUNDLED_ROOT;
+  }
+  try {
+    const liveDir = resolveHotLiveDir();
+    const markerPath = path.join(liveDir, '.hot-ready.json');
+    if (!fs.existsSync(markerPath)) return BUNDLED_ROOT;
+    const marker = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+    if (!marker || marker.disabled || !marker.version) return BUNDLED_ROOT;
+
+    const bundledPkg = JSON.parse(fs.readFileSync(path.join(BUNDLED_ROOT, 'package.json'), 'utf8'));
+    const bundledVer = String(bundledPkg.version || '0.0.0');
+    const bundledDeps = computeBundledDepsHash();
+    if (compareSemverStr(marker.version, bundledVer) <= 0) return BUNDLED_ROOT;
+    if (bundledDeps && marker.depsHash && marker.depsHash !== bundledDeps) return BUNDLED_ROOT;
+    if (!fs.existsSync(path.join(liveDir, 'server', 'index.js'))) return BUNDLED_ROOT;
+
+    // Ensure zero-UAC NTFS Directory Junction to bundled unpacked node_modules
+    const nmSrc = resolveBundledNodeModulesDir();
+    const nmDst = path.join(liveDir, 'node_modules');
+    if (nmSrc) {
+      try {
+        if (fs.existsSync(nmDst)) {
+          const st = fs.lstatSync(nmDst);
+          if (st.isSymbolicLink() && path.resolve(fs.readlinkSync(nmDst)).toLowerCase() !== path.resolve(nmSrc).toLowerCase()) {
+            fs.unlinkSync(nmDst);
+            fs.symlinkSync(nmSrc, nmDst, 'junction');
+          }
+        } else {
+          fs.symlinkSync(nmSrc, nmDst, 'junction');
+        }
+      } catch {
+        return BUNDLED_ROOT;
+      }
+    }
+    return liveDir;
+  } catch {
+    return BUNDLED_ROOT;
+  }
+}
+
+async function relaunchForHotUpdate() {
+  if (isQuitting) return;
+  allowWindowCloseQuit = true;
+  isQuitting = true;
+  try {
+    if (mainWindow && !mainWindow.isDestroyed()) saveWindowState(mainWindow);
+  } catch {}
+  try {
+    if (serverHandle && typeof serverHandle.gracefulShutdown === 'function') {
+      await Promise.race([
+        serverHandle.gracefulShutdown(),
+        new Promise((r) => setTimeout(r, 2500)),
+      ]);
+    }
+  } catch {}
+  app.relaunch();
+  app.exit(0);
+}
+
+async function maybeAutoRelaunchWhenIdle() {
+  if (!pendingHotUpdateMeta || isQuitting) return;
+  try {
+    const res = await fetch(`${APP_URL}/api/remote/state`, { signal: AbortSignal.timeout(1500) });
+    if (res.ok) {
+      const data = await res.json();
+      if (data?.state?.isPlaying) {
+        // Never interrupt a song while playing — wait politely and retry once paused/finished
+        return;
+      }
+    }
+  } catch {
+    // If state endpoint isn't busy, proceed cleanly
+  }
+  if (hotReloadTimer) {
+    clearInterval(hotReloadTimer);
+    hotReloadTimer = null;
+  }
+  await relaunchForHotUpdate();
+}
 
 // Ensure single desktop instance
 const gotLock = app.requestSingleInstanceLock();
@@ -43,7 +173,7 @@ function resolveDataDir() {
   if (app.isPackaged) {
     return path.join(app.getPath('userData'), 'data');
   }
-  return path.join(ROOT_DIR, 'data');
+  return path.join(BUNDLED_ROOT, 'data');
 }
 
 function resolveBundledFfmpeg() {
@@ -175,12 +305,58 @@ async function ensureEmbeddedServer() {
     }
   };
 
+  // Automatic zero-UAC, zero-click hot-delta update handler!
+  // Activates seamlessly right away if idle/paused, or waits silently until playback pauses.
+  globalThis.__lyricstageOnHotUpdateApplied = (meta) => {
+    if (!meta?.version) return;
+    pendingHotUpdateMeta = meta;
+    readyUpdateMeta = { ...meta, tag: meta.tag || `v${meta.version}`, hotDelta: true };
+    refreshTrayMenu();
+    // Try activating immediately after a tiny 1.8s grace period (instant if paused/just opened)
+    setTimeout(() => {
+      maybeAutoRelaunchWhenIdle().catch(() => {});
+    }, 1800);
+    if (!hotReloadTimer) {
+      hotReloadTimer = setInterval(() => {
+        maybeAutoRelaunchWhenIdle().catch(() => {});
+      }, 10000);
+      if (hotReloadTimer.unref) hotReloadTimer.unref();
+    }
+  };
+
+  // Expose bundled node_modules dir to server/lib/hot-updater.js
+  process.env.LYRICSTAGE_BUNDLED_NODE_MODULES = resolveBundledNodeModulesDir();
+  process.env.LYRICSTAGE_BUNDLED_ROOT = BUNDLED_ROOT;
+
   if (await isServerHealthy()) {
     return;
   }
 
-  const serverEntry = path.join(ROOT_DIR, 'server', 'index.js');
-  const mod = await import(pathToFileURL(serverEntry).href);
+  ACTIVE_APP_ROOT = resolveBootAppRoot();
+  process.env.LYRICSTAGE_APP_ROOT = ACTIVE_APP_ROOT;
+
+  let mod;
+  try {
+    const serverEntry = path.join(ACTIVE_APP_ROOT, 'server', 'index.js');
+    mod = await import(pathToFileURL(serverEntry).href);
+  } catch (hotErr) {
+    if (ACTIVE_APP_ROOT !== BUNDLED_ROOT) {
+      // Safe crash rollback: disable broken hot overlay and boot bundled app.asar cleanly
+      try {
+        const markerPath = path.join(ACTIVE_APP_ROOT, '.hot-ready.json');
+        if (fs.existsSync(markerPath)) {
+          const cur = JSON.parse(fs.readFileSync(markerPath, 'utf8'));
+          fs.writeFileSync(markerPath, JSON.stringify({ ...cur, disabled: true, error: String(hotErr?.message || hotErr) }, null, 2), 'utf8');
+        }
+      } catch {}
+      ACTIVE_APP_ROOT = BUNDLED_ROOT;
+      process.env.LYRICSTAGE_APP_ROOT = BUNDLED_ROOT;
+      const fallbackEntry = path.join(BUNDLED_ROOT, 'server', 'index.js');
+      mod = await import(pathToFileURL(fallbackEntry).href);
+    } else {
+      throw hotErr;
+    }
+  }
   serverHandle = mod.startServer(APP_PORT, { embedded: true });
 
   for (let i = 0; i < 40; i++) {
@@ -288,6 +464,11 @@ ipcMain.handle('desktop:set-low-end-mode', (_ev, enabled) => {
   return { ok: true, lowEndMode: lowEndModeActive };
 });
 
+ipcMain.handle('desktop:apply-hot-reload', async () => {
+  await relaunchForHotUpdate();
+  return { ok: true };
+});
+
 function sendDeckCommand(command) {
   fetch(`${APP_URL}/api/remote/command`, {
     method: 'POST',
@@ -297,6 +478,10 @@ function sendDeckCommand(command) {
 }
 
 function triggerInstallFromDesktop() {
+  if (pendingHotUpdateMeta?.version) {
+    relaunchForHotUpdate().catch(() => {});
+    return;
+  }
   allowWindowCloseQuit = true;
   fetch(`${APP_URL}/api/update/install`, {
     method: 'POST',

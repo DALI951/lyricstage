@@ -38,7 +38,7 @@
     ],
     "asar": true,
     "asarUnpack": [
-      "node_modules/ffmpeg-static/**/*"
+      "node_modules/**/*"
     ],
     "extraResources": [
       {
@@ -81,7 +81,7 @@
       "include": "desktop/installer.nsh",
       "deleteAppDataOnUninstall": false,
       "perMachine": false,
-      "allowElevation": true,
+      "allowElevation": false,
       "runAfterFinish": true
     },
     "portable": {

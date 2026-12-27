@@ -5,7 +5,6 @@ async function getPrefs() {
   const data = await chrome.storage.local.get({
     serverUrl: DEFAULT_SERVER,
     autoSync: true,
-    autoOpenTab: true,
     skipYtCaptions: false,
     skipDuplicates: true,
     playlistMaxSongs: 50,
@@ -241,10 +240,6 @@ async function sendTrackToLyricStage(payload) {
         });
       } catch {
         // ignore notification error
-      }
-
-      if (payload.openTab ?? prefs.autoOpenTab) {
-        await focusOrOpenLyricStage(base);
       }
     }
 

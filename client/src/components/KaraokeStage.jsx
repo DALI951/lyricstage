@@ -118,6 +118,8 @@ export default function KaraokeStage({
   onBackdropChange,
   onFontScaleChange,
   onLoopSection = null,
+  playbackRate = 1,
+  onPlaybackRateChange = null,
   onTogglePinCue = null,
   onCopyLyric = null,
   onOpenPosterWithPinned = null,
@@ -833,6 +835,9 @@ export default function KaraokeStage({
               noteCadenceMap={noteCadenceMap}
               busyAction={busyAction}
               lowEndMode={lowEndMode}
+              playbackRate={playbackRate}
+              onPlaybackRateChange={onPlaybackRateChange}
+              onLoopSection={onLoopSection}
               variant="full"
               onSeekMs={onSeekMs}
               onGenerateNotes={onGenerateNotes}

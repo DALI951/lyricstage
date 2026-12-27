@@ -330,15 +330,98 @@
     return { kind: '', hasPlaylist: false, canGoNext: false, index: 0, total: 0 };
   }
 
+  function collectDirectPagePlaylistTracks() {
+    const host = window.location.hostname.toLowerCase();
+    const pathName = window.location.pathname;
+    const tracks = [];
+    const seen = new Set();
+
+    // 1. Dedicated YouTube playlist page (/playlist?list=...)
+    if (host.includes('youtube.com') && pathName === '/playlist') {
+      const rows = document.querySelectorAll('ytd-playlist-video-renderer');
+      for (const row of rows) {
+        const a = row.querySelector('a#video-title[href*="v="]');
+        const href = a?.getAttribute('href') || '';
+        const m = href.match(YT_ID_RE);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const title = String(a?.textContent || a?.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        const channel = String(row.querySelector('#channel-name a, ytd-channel-name a')?.textContent || '').replace(/\s+/g, ' ').trim();
+        tracks.push({
+          kind: 'youtube',
+          externalId: m[1],
+          url: `https://www.youtube.com/watch?v=${m[1]}`,
+          titleHint: title,
+          artistHint: channel,
+          audioUrlHint: '',
+          rawLyricsHint: '',
+        });
+      }
+      return tracks;
+    }
+
+    // 2. YouTube Music playlist page (/playlist?list=... or /browse/...)
+    if (host.startsWith('music.youtube.com') && (pathName === '/playlist' || pathName.startsWith('/browse/'))) {
+      const rows = document.querySelectorAll('ytmusic-responsive-list-item-renderer');
+      for (const row of rows) {
+        const a = row.querySelector('a[href*="watch?v="]');
+        const href = a?.getAttribute('href') || '';
+        const m = href.match(YT_ID_RE);
+        if (!m || seen.has(m[1])) continue;
+        seen.add(m[1]);
+        const title = String(a?.textContent || '').replace(/\s+/g, ' ').trim();
+        const artistEl = row.querySelector('.secondary-flex-columns a, .secondary-flex-columns yt-formatted-string');
+        const artist = String(artistEl?.textContent || '').split(/[•·]/)[0].trim();
+        tracks.push({
+          kind: 'youtube',
+          externalId: m[1],
+          url: `https://www.youtube.com/watch?v=${m[1]}`,
+          titleHint: title,
+          artistHint: artist,
+          audioUrlHint: '',
+          rawLyricsHint: '',
+        });
+      }
+      return tracks;
+    }
+
+    // 3. Suno playlist page (/playlist/...) when not actively walking a playing song
+    if ((host.includes('suno.com') || host.includes('suno.ai')) && pathName.startsWith('/playlist/')) {
+      const links = document.querySelectorAll('main a[href*="/song/"]');
+      for (const a of links) {
+        const href = a.href || a.getAttribute('href') || '';
+        const id = href.match(UUID_RE)?.[0]?.toLowerCase();
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        const title = String(a.textContent || '').replace(/\s+/g, ' ').trim();
+        tracks.push({
+          kind: 'suno',
+          externalId: id,
+          url: `https://suno.com/song/${id}`,
+          titleHint: title || 'Suno Track',
+          artistHint: '',
+          audioUrlHint: '',
+          rawLyricsHint: '',
+        });
+      }
+      return tracks;
+    }
+
+    return tracks;
+  }
+
   function detectPlaylistContext() {
     const info = findNextControls();
+    const directTracks = collectDirectPagePlaylistTracks();
+    const total = info.total || directTracks.length || 0;
     return {
-      kind: info.kind,
-      hasPlaylist: Boolean(info.hasPlaylist),
-      canGoNext: Boolean(info.canGoNext),
+      kind: info.kind || (directTracks[0]?.kind || ''),
+      hasPlaylist: Boolean(info.hasPlaylist || directTracks.length > 0),
+      canGoNext: Boolean(info.canGoNext || directTracks.length > 0),
       atFiniteEnd: Boolean(info.atFiniteEnd),
       index: info.index || 0,
-      total: info.total || 0,
+      total,
+      pageTracksCount: directTracks.length,
     };
   }
 
@@ -699,14 +782,185 @@
       .catch(() => {});
   }
 
+  async function processSinglePlaylistTrack(job, track, trackKey, visited, processedNum, totalHint = 0) {
+    const displayTitle = track.titleHint || track.url;
+    let nextJob = {
+      ...job,
+      currentTitle: displayTitle,
+      playlistIndex: processedNum,
+      playlistTotal: totalHint || job.playlistTotal || 0,
+      statusText: `Checking “${displayTitle}”…`,
+    };
+    await saveJob(nextJob);
+    chrome.runtime
+      .sendMessage({ type: 'SET_PLAYLIST_BADGE', text: String(processedNum), color: '#8b5cf6' })
+      .catch(() => {});
+
+    // 1. Instant pre-check for exact OR fuzzy-similar song already in LyricStage library
+    if (nextJob.skipDuplicates !== false) {
+      const dupRes = await chrome.runtime.sendMessage({
+        type: 'CHECK_DUPLICATE',
+        payload: track,
+      });
+      if (dupRes?.offline) {
+        return { job: nextJob, offline: true };
+      }
+      if (dupRes?.ok && dupRes.duplicate) {
+        const matchTitle = dupRes.match?.title || 'existing song';
+        const matchReason = dupRes.match?.reason || 'similar song';
+        nextJob = {
+          ...nextJob,
+          processed: processedNum,
+          skipped: (nextJob.skipped || 0) + 1,
+          visitedKeys: [...visited, trackKey],
+          statusText: `Skipped duplicate (matches “${matchTitle}”)`,
+          recentLog: appendLog(nextJob, {
+            status: 'skipped',
+            title: displayTitle,
+            detail: `Already in library as “${matchTitle}” (${matchReason})`,
+          }),
+        };
+        await saveJob(nextJob);
+        return { job: nextJob, skipped: true };
+      }
+    }
+
+    // Check stop before sending
+    const latestBeforeSend = await readJob();
+    if (!latestBeforeSend?.running || latestBeforeSend.stopRequested) {
+      return { job: latestBeforeSend, stopped: true };
+    }
+
+    // 2. Import song into LyricStage silently (NEVER opens another browser tab!)
+    nextJob = {
+      ...nextJob,
+      statusText: `Adding “${displayTitle}” to LyricStage…`,
+    };
+    await saveJob(nextJob);
+
+    const sendRes = await chrome.runtime.sendMessage({
+      type: 'SEND_TO_LYRICSTAGE',
+      payload: {
+        ...track,
+        autoSync: nextJob.autoSync !== false,
+        skipCaptions: Boolean(nextJob.skipCaptions),
+        skipDuplicate: nextJob.skipDuplicates !== false,
+        fromPlaylist: true,
+        openTab: false,
+      },
+    });
+
+    if (sendRes?.offline) {
+      return { job: nextJob, offline: true };
+    }
+
+    if (sendRes?.ok && sendRes.skippedDuplicate) {
+      const matchTitle = sendRes.duplicateOf?.title || 'existing song';
+      nextJob = {
+        ...nextJob,
+        processed: processedNum,
+        skipped: (nextJob.skipped || 0) + 1,
+        visitedKeys: [...visited, trackKey],
+        statusText: `Skipped duplicate (matches “${matchTitle}”)`,
+        recentLog: appendLog(nextJob, {
+          status: 'skipped',
+          title: displayTitle,
+          detail: sendRes.message || `Already in library as “${matchTitle}”`,
+        }),
+      };
+      await saveJob(nextJob);
+      return { job: nextJob, skipped: true };
+    }
+
+    if (sendRes?.ok) {
+      const savedTitle = sendRes.song?.title || displayTitle;
+      nextJob = {
+        ...nextJob,
+        processed: processedNum,
+        added: (nextJob.added || 0) + 1,
+        visitedKeys: [...visited, trackKey],
+        statusText: `Added “${savedTitle}”`,
+        recentLog: appendLog(nextJob, {
+          status: 'added',
+          title: savedTitle,
+          detail: 'Imported to LyricStage',
+        }),
+      };
+      await saveJob(nextJob);
+      return { job: nextJob, added: true };
+    }
+
+    nextJob = {
+      ...nextJob,
+      processed: processedNum,
+      failed: (nextJob.failed || 0) + 1,
+      visitedKeys: [...visited, trackKey],
+      statusText: `Failed: ${sendRes?.error || 'Could not import'}`,
+      recentLog: appendLog(nextJob, {
+        status: 'error',
+        title: displayTitle,
+        detail: sendRes?.error || 'Import failed',
+      }),
+    };
+    await saveJob(nextJob);
+    return { job: nextJob, failed: true };
+  }
+
+  async function runDirectPagePlaylistLoop(directTracks) {
+    if (localWalkActive) return;
+    localWalkActive = true;
+    try {
+      let job = await readJob();
+      for (const track of directTracks) {
+        job = await readJob();
+        if (!job || !job.running || job.stopRequested) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+        const trackKey = makeTrackKey(track);
+        const visited = Array.isArray(job.visitedKeys) ? job.visitedKeys : [];
+        if (visited.includes(trackKey)) continue;
+
+        const processedNum = (job.processed || 0) + 1;
+        const stepRes = await processSinglePlaylistTrack(
+          job,
+          track,
+          trackKey,
+          visited,
+          processedNum,
+          directTracks.length
+        );
+        job = stepRes.job;
+        if (stepRes.offline) {
+          await finishPlaylistJob(job, 'Paused — LyricStage PC app went offline');
+          return;
+        }
+        if (stepRes.stopped) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+        if (job.maxSongs > 0 && (job.processed || 0) >= job.maxSongs) {
+          await finishPlaylistJob(job, `Reached limit (${job.maxSongs} songs)`);
+          return;
+        }
+        await sleep(stepRes.skipped ? 180 : 450);
+      }
+      const doneJob = await readJob();
+      await finishPlaylistJob(doneJob, `Finished playlist (${directTracks.length} tracks checked)`);
+    } finally {
+      localWalkActive = false;
+    }
+  }
+
   async function startPlaylistExtraction(options = {}) {
     const existing = await readJob();
     if (existing?.running) {
       return { ok: false, error: 'Playlist extraction is already running.' };
     }
     const track = detectTrack();
-    if (!track) {
-      return { ok: false, error: 'Play a song in a YouTube, YouTube Music, or Suno playlist first.' };
+    const directTracks = !track ? collectDirectPagePlaylistTracks() : [];
+    if (!track && directTracks.length === 0) {
+      return { ok: false, error: 'Open or play a YouTube, YouTube Music, or Suno playlist first.' };
     }
     const tabId = await ensureMyTabId();
     const prefs = await chrome.storage.local.get({
@@ -730,15 +984,19 @@
       skipDuplicates: options.skipDuplicates ?? prefs.skipDuplicates ?? true,
       autoSync: options.autoSync ?? prefs.autoSync ?? true,
       skipCaptions: options.skipCaptions ?? prefs.skipYtCaptions ?? false,
-      currentTitle: track.titleHint || track.url,
+      currentTitle: track ? track.titleHint || track.url : directTracks[0].titleHint,
       playlistIndex: 0,
-      playlistTotal: 0,
+      playlistTotal: directTracks.length || 0,
       statusText: 'Starting playlist extraction…',
       visitedKeys: [],
       recentLog: [],
     };
     await saveJob(newJob);
-    runPlaylistWalkLoop();
+    if (!track && directTracks.length > 0) {
+      runDirectPagePlaylistLoop(directTracks);
+    } else {
+      runPlaylistWalkLoop();
+    }
     return { ok: true, job: newJob };
   }
 
@@ -767,8 +1025,10 @@
     const isExtractingThisTab = Boolean(
       cachedJob?.running && (!cachedJob.tabId || !myTabId || cachedJob.tabId === myTabId)
     );
+    const plCtx = detectPlaylistContext();
+    const hasDirectPlaylistPage = !track && (plCtx.pageTracksCount || 0) > 0;
 
-    if ((!track && !isExtractingThisTab) || (dismissedForUrl === window.location.href && !isExtractingThisTab)) {
+    if ((!track && !hasDirectPlaylistPage && !isExtractingThisTab) || (dismissedForUrl === window.location.href && !isExtractingThisTab)) {
       removePill();
       return;
     }
@@ -792,7 +1052,11 @@
       mainBtn.addEventListener('click', (e) => {
         e.stopPropagation();
         if (cachedJob?.running && (!cachedJob.tabId || !myTabId || cachedJob.tabId === myTabId)) {
-          chrome.runtime.sendMessage({ type: 'OPEN_LYRICSTAGE' });
+          return;
+        }
+        const curT = detectTrack();
+        if (!curT && collectDirectPagePlaylistTracks().length > 0) {
+          startPlaylistExtraction();
           return;
         }
         handleSendClick();
@@ -855,13 +1119,16 @@
 
     closeBtn.hidden = false;
     plBtn.classList.remove('ls-pl-stop');
-    const plCtx = detectPlaylistContext();
-    plBtn.hidden = !(plCtx.hasPlaylist || plCtx.canGoNext);
+    plBtn.hidden = hasDirectPlaylistPage || !(plCtx.hasPlaylist || plCtx.canGoNext);
     plBtn.textContent = plCtx.total > 1 ? `Playlist (${plCtx.total})` : 'Playlist';
 
-    if (pillState === 'idle' && track) {
-      labelEl.textContent =
-        track.kind === 'suno' ? 'Send & Sync to LyricStage' : 'Send to LyricStage';
+    if (pillState === 'idle') {
+      if (hasDirectPlaylistPage) {
+        labelEl.textContent = `Extract Playlist (${plCtx.pageTracksCount})`;
+      } else if (track) {
+        labelEl.textContent =
+          track.kind === 'suno' ? 'Send & Sync to LyricStage' : 'Send to LyricStage';
+      }
     }
   }
 
@@ -871,7 +1138,8 @@
     if (pillState === 'busy') return;
 
     if (pillState === 'ok' || pillState === 'dup') {
-      chrome.runtime.sendMessage({ type: 'OPEN_LYRICSTAGE' });
+      pillState = 'idle';
+      renderPill(detectTrack());
       return;
     }
 
@@ -904,13 +1172,13 @@
       } else if (res?.ok) {
         pillState = 'ok';
         renderPill(track);
-        if (labelEl) labelEl.textContent = '✓ Sent · Open LyricStage';
+        if (labelEl) labelEl.textContent = '✓ Added to LyricStage';
         setTimeout(() => {
           if (pillState === 'ok') {
             pillState = 'idle';
             renderPill(detectTrack());
           }
-        }, 9000);
+        }, 6500);
       } else {
         pillState = 'err';
         renderPill(track);
