@@ -1034,7 +1034,7 @@ class _ViolinBoardPainter extends CustomPainter {
   void paint(Canvas canvas, Size size) {
     const leftPad = 24.0;
     const rightPad = 10.0;
-    const topPad = 16.0;
+    const topPad = 22.0;
     const bottomPad = 10.0;
     const headers = ['0', '1L', '1', '2L', '2H', '3', '3H', '4'];
     final colW = (size.width - leftPad - rightPad) / headers.length;

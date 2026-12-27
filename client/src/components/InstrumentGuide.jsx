@@ -354,8 +354,8 @@ function ViolinFingerboardSvg({ activeMidi, chordInfo }) {
 
   const leftPad = 30;
   const rightPad = 16;
-  const topPad = 18;
-  const rowGap = 18;
+  const topPad = 25;
+  const rowGap = 19;
   const numPos = 8; // 0 (nut/open) .. 7 (4th finger)
   const colW = 36;
   const svgW = leftPad + numPos * colW + rightPad;
