@@ -165,11 +165,15 @@ function removeEmptyDirs(dir, rootDir) {
 
 function replaceOrThrow(filePath, search, replacement, label) {
   const original = fs.readFileSync(filePath, 'utf8');
-  if (!original.includes(search)) {
-    throw new Error(`Ayoub edition transform failed (${label}): marker not found in ${filePath}`);
+  if (original.includes(search)) {
+    const updated = original.replace(search, replacement);
+    fs.writeFileSync(filePath, updated, 'utf8');
+    return;
   }
-  const updated = original.replace(search, replacement);
-  fs.writeFileSync(filePath, updated, 'utf8');
+  if (original.includes(replacement)) {
+    return;
+  }
+  throw new Error(`Ayoub edition transform failed (${label}): marker not found in ${filePath}`);
 }
 
 export function syncToAyoub({

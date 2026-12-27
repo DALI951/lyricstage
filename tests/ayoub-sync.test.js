@@ -5,10 +5,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncToAyoub } from '../scripts/sync-to-ayoub.mjs';
+import { SOLO_EDITION } from '../server/lib/config.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-test('syncToAyoub transforms upstream LyricStage into clean offline Ayoub edition', () => {
+test('syncToAyoub transforms upstream LyricStage into clean offline Ayoub edition', { skip: SOLO_EDITION ? 'upstream sync test skipped inside Ayoub edition' : false }, () => {
   const tmpTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'lyricstage-ayoub-sync-test-'));
   try {
     // Seed preserved Ayoub files + stale/forbidden files to verify both preservation and cleanup

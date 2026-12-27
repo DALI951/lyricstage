@@ -7,6 +7,8 @@ async function getPrefs() {
     autoSync: true,
     autoOpenTab: true,
     skipYtCaptions: false,
+    skipDuplicates: true,
+    playlistMaxSongs: 50,
   });
   data.serverUrl = String(data.serverUrl || DEFAULT_SERVER).trim().replace(/\/+$/, '');
   return data;
@@ -29,13 +31,12 @@ function isValidAudioMagic(bytes) {
   return false;
 }
 
-function setBadge(text, color, clearAfterMs = 0) {
-  chrome.action.setBadgeText({ text }).catch(() => {});
-  if (color) chrome.action.setBadgeBackgroundColor({ color }).catch(() => {});
-  if (clearAfterMs > 0) {
-    setTimeout(() => {
-      chrome.action.setBadgeText({ text: '' }).catch(() => {});
-    }, clearAfterMs);
+async function setBadge(text, color) {
+  try {
+    await chrome.action.setBadgeText({ text: String(text ?? '') });
+    if (color) await chrome.action.setBadgeBackgroundColor({ color });
+  } catch {
+    // ignore badge errors
   }
 }
 
@@ -98,24 +99,61 @@ async function checkServer(overrideUrl) {
   }
 }
 
+async function checkDuplicateInLyricStage(payload) {
+  const prefs = await getPrefs();
+  const base = (payload?.serverUrl || prefs.serverUrl).replace(/\/+$/, '');
+  try {
+    const res = await fetch(`${base}/api/extension/check-duplicate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: payload?.url || '',
+        kind: payload?.kind || '',
+        externalId: payload?.externalId || '',
+        titleHint: payload?.titleHint || '',
+        artistHint: payload?.artistHint || '',
+      }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) {
+      return { ok: false, duplicate: false, error: `HTTP ${res.status}` };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: Boolean(data?.ok),
+      duplicate: Boolean(data?.duplicate),
+      match: data?.match || null,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      duplicate: false,
+      offline: true,
+      error: err?.message || 'LyricStage server unreachable.',
+    };
+  }
+}
+
 async function sendTrackToLyricStage(payload) {
   const prefs = await getPrefs();
   const base = prefs.serverUrl;
   const url = String(payload?.url || '').trim();
+  const fromPlaylist = Boolean(payload?.fromPlaylist);
   if (!url) return { ok: false, error: 'No YouTube or Suno URL detected on this tab.' };
 
-  setBadge('...', '#ff6eb4');
+  if (!fromPlaylist) await setBadge('...', '#ff6eb4');
 
   try {
     const health = await checkServer(base);
     if (!health.ok) {
-      setBadge('OFF', '#ef4444', 4500);
-      return { ok: false, error: health.error };
+      if (!fromPlaylist) await setBadge('OFF', '#ef4444');
+      return { ok: false, offline: true, error: health.error };
     }
 
     const isSuno = /^https?:\/\/(?:www\.|app\.)?suno\.(?:com|ai)\//i.test(url);
     const autoSync = payload.autoSync ?? prefs.autoSync;
     const skipCaptions = payload.skipCaptions ?? prefs.skipYtCaptions;
+    const skipDuplicate = payload.skipDuplicate ?? prefs.skipDuplicates;
 
     let res;
     const captured = isSuno && payload.audioUrlHint ? await tryFetchSunoAudioBlob(payload.audioUrlHint) : null;
@@ -124,6 +162,8 @@ async function sendTrackToLyricStage(payload) {
       const fd = new FormData();
       fd.append('url', url);
       fd.append('autoSync', String(Boolean(autoSync)));
+      fd.append('skipDuplicate', String(Boolean(skipDuplicate)));
+      fd.append('fromPlaylist', String(Boolean(fromPlaylist)));
       if (payload.titleHint) fd.append('titleHint', payload.titleHint);
       if (payload.artistHint) fd.append('artistHint', payload.artistHint);
       if (payload.rawLyricsHint) fd.append('rawLyricsHint', payload.rawLyricsHint);
@@ -132,7 +172,7 @@ async function sendTrackToLyricStage(payload) {
       res = await fetch(`${base}/api/extension/send`, {
         method: 'POST',
         body: fd,
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(70000),
       });
     } else {
       res = await fetch(`${base}/api/extension/send`, {
@@ -142,22 +182,40 @@ async function sendTrackToLyricStage(payload) {
           url,
           autoSync: Boolean(autoSync),
           skipCaptions: Boolean(skipCaptions),
+          skipDuplicate: Boolean(skipDuplicate),
+          fromPlaylist: Boolean(fromPlaylist),
           titleHint: payload.titleHint || '',
           artistHint: payload.artistHint || '',
           audioUrlHint: payload.audioUrlHint || '',
           rawLyricsHint: payload.rawLyricsHint || '',
         }),
-        signal: AbortSignal.timeout(65000),
+        signal: AbortSignal.timeout(70000),
       });
     }
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok || !data.ok) {
-      setBadge('ERR', '#ef4444', 5000);
+      if (!fromPlaylist) await setBadge('ERR', '#ef4444');
       return { ok: false, error: data.error || `Server returned HTTP ${res.status}` };
     }
 
-    setBadge('OK', '#10b981', 4500);
+    if (data.skippedDuplicate) {
+      if (!fromPlaylist) {
+        await setBadge('DUP', '#f59e0b');
+        try {
+          await chrome.notifications.create({
+            type: 'basic',
+            iconUrl: 'icons/icon128.png',
+            title: 'Already in LyricStage',
+            message: data.message || `Skipped duplicate “${payload.titleHint || 'track'}”.`,
+          });
+        } catch {
+          // ignore notification error
+        }
+      }
+      return { ok: true, skippedDuplicate: true, serverUrl: base, ...data };
+    }
+
     const title = data.song?.title || payload.titleHint || 'Track';
     const summary =
       data.kind === 'suno'
@@ -172,22 +230,27 @@ async function sendTrackToLyricStage(payload) {
             ? `“${title}” imported — scanning vocals with AI…`
             : `“${title}” imported into LyricStage!`;
 
-    chrome.notifications
-      .create({
-        type: 'basic',
-        iconUrl: 'icons/icon128.png',
-        title: 'Sent to LyricStage',
-        message: summary,
-      })
-      .catch(() => {});
+    if (!fromPlaylist) {
+      await setBadge('OK', '#10b981');
+      try {
+        await chrome.notifications.create({
+          type: 'basic',
+          iconUrl: 'icons/icon128.png',
+          title: 'Sent to LyricStage',
+          message: summary,
+        });
+      } catch {
+        // ignore notification error
+      }
 
-    if (payload.openTab ?? prefs.autoOpenTab) {
-      await focusOrOpenLyricStage(base);
+      if (payload.openTab ?? prefs.autoOpenTab) {
+        await focusOrOpenLyricStage(base);
+      }
     }
 
     return { ok: true, message: summary, serverUrl: base, ...data };
   } catch (err) {
-    setBadge('ERR', '#ef4444', 5000);
+    if (!fromPlaylist) await setBadge('ERR', '#ef4444');
     return { ok: false, error: err?.message || 'Could not reach LyricStage server.' };
   }
 }
@@ -231,7 +294,6 @@ chrome.commands?.onCommand?.addListener(async (command) => {
       const resp = await chrome.tabs.sendMessage(tab.id, { type: 'GET_PAGE_TRACK' });
       track = resp?.track || null;
     } catch {
-      // Fallback from tab URL
       if (/^https?:\/\/(?:www\.|music\.)?youtube\.com\/(?:watch\?.*v=|shorts\/)/i.test(tab.url)) {
         track = { kind: 'youtube', url: tab.url, titleHint: tab.title || '' };
       } else if (/^https?:\/\/(?:www\.|app\.)?suno\.(?:com|ai)\/(?:song|s)\//i.test(tab.url)) {
@@ -244,28 +306,88 @@ chrome.commands?.onCommand?.addListener(async (command) => {
   }
 });
 
-chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-  if (msg?.type === 'CHECK_SERVER') {
-    checkServer(msg.serverUrl).then(sendResponse);
-    return true;
+// Clear stale playlist job if its tab closes
+chrome.tabs.onRemoved.addListener(async (closedTabId) => {
+  try {
+    const { playlistJob } = await chrome.storage.local.get('playlistJob');
+    if (playlistJob?.running && playlistJob.tabId === closedTabId) {
+      await chrome.storage.local.set({
+        playlistJob: {
+          ...playlistJob,
+          running: false,
+          stopRequested: true,
+          statusText: 'Stopped (tab closed)',
+          finishedAt: Date.now(),
+        },
+      });
+      await setBadge('', '#10b981');
+    }
+  } catch {
+    // ignore
   }
-  if (msg?.type === 'GET_REMOTE_STATE') {
-    getRemoteState(msg.serverUrl).then(sendResponse);
-    return true;
-  }
-  if (msg?.type === 'SEND_REMOTE_CMD') {
-    sendRemoteCommand(msg.command, msg.serverUrl).then(sendResponse);
-    return true;
-  }
-  if (msg?.type === 'SEND_TO_LYRICSTAGE') {
-    sendTrackToLyricStage(msg.payload || {}).then(sendResponse);
-    return true;
-  }
-  if (msg?.type === 'OPEN_LYRICSTAGE') {
-    getPrefs()
-      .then((p) => focusOrOpenLyricStage(p.serverUrl))
-      .then(() => sendResponse({ ok: true }));
-    return true;
-  }
-  return false;
+});
+
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  (async () => {
+    try {
+      if (msg?.type === 'GET_TAB_ID') {
+        sendResponse({ ok: true, tabId: sender.tab?.id ?? null });
+        return;
+      }
+      if (msg?.type === 'CHECK_SERVER') {
+        sendResponse(await checkServer(msg.serverUrl));
+        return;
+      }
+      if (msg?.type === 'CHECK_DUPLICATE') {
+        sendResponse(await checkDuplicateInLyricStage(msg.payload || {}));
+        return;
+      }
+      if (msg?.type === 'GET_REMOTE_STATE') {
+        sendResponse(await getRemoteState(msg.serverUrl));
+        return;
+      }
+      if (msg?.type === 'SEND_REMOTE_CMD') {
+        sendResponse(await sendRemoteCommand(msg.command, msg.serverUrl));
+        return;
+      }
+      if (msg?.type === 'SEND_TO_LYRICSTAGE') {
+        sendResponse(await sendTrackToLyricStage(msg.payload || {}));
+        return;
+      }
+      if (msg?.type === 'SET_PLAYLIST_BADGE') {
+        await setBadge(msg.text || '', msg.color || '#8b5cf6');
+        sendResponse({ ok: true });
+        return;
+      }
+      if (msg?.type === 'NOTIFY_PLAYLIST_DONE') {
+        const added = Number(msg.added || 0);
+        const skipped = Number(msg.skipped || 0);
+        const failed = Number(msg.failed || 0);
+        const reason = msg.reason || 'Playlist extraction finished';
+        await setBadge(added > 0 ? `+${added}` : '', added > 0 ? '#10b981' : '#8b5cf6');
+        try {
+          await chrome.notifications.create({
+            type: 'basic',
+            iconUrl: 'icons/icon128.png',
+            title: 'LyricStage Playlist Extractor',
+            message: `${reason} — Added ${added}, skipped ${skipped} duplicate${skipped === 1 ? '' : 's'}${failed > 0 ? `, ${failed} failed` : ''}.`,
+          });
+        } catch {
+          // ignore notification error
+        }
+        sendResponse({ ok: true });
+        return;
+      }
+      if (msg?.type === 'OPEN_LYRICSTAGE') {
+        const prefs = await getPrefs();
+        await focusOrOpenLyricStage(prefs.serverUrl);
+        sendResponse({ ok: true });
+        return;
+      }
+      sendResponse({ ok: false, error: 'Unknown message type' });
+    } catch (err) {
+      sendResponse({ ok: false, error: err?.message || 'Extension error' });
+    }
+  })();
+  return true;
 });

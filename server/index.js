@@ -139,6 +139,7 @@ import {
 } from './lib/stem-separator.js';
 import { renderSongLyricVideo, VIDEO_ASPECTS } from './lib/video-exporter.js';
 import { extractDisplayTags, parseLyricBlock } from './lib/lyric-block-parser.js';
+import { findDuplicateSong } from './lib/song-matcher.js';
 import { clonePreset, hexToRgba, inferMood, listMoodPresets, MOOD_PRESETS } from './lib/mood-engine.js';
 import { downloadRemoteAudioUrl, downloadSunoAssets, fetchSunoSong, isSunoUrl, isValidRawAudioBuffer } from './lib/suno-extractor.js';
 import {
@@ -2887,40 +2888,160 @@ app.post('/api/songs/import/suno', upload.single('audio'), async (req, res) => {
   }
 });
 
+// Fast duplicate check for the Browser Extension (exact ID + smart fuzzy title/edit matching)
+app.post('/api/extension/check-duplicate', (req, res) => {
+  try {
+    const db = getRawDb();
+    const match = findDuplicateSong(db.songs || [], {
+      url: req.body?.url || '',
+      kind: req.body?.kind || '',
+      externalId: req.body?.externalId || '',
+      titleHint: req.body?.titleHint || req.body?.title || '',
+      artistHint: req.body?.artistHint || req.body?.artist || '',
+    });
+    return res.json({
+      ok: true,
+      duplicate: Boolean(match),
+      match: match
+        ? {
+            id: match.song.id,
+            title: match.song.title,
+            artist: match.song.artist || '',
+            source: match.song.source || '',
+            reason: match.reason,
+            score: Number(match.score.toFixed(3)),
+          }
+        : null,
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, error: err?.message || 'Duplicate check failed.' });
+  }
+});
+
 // One-click endpoint for the Chrome/Edge/Brave Browser Extension (auto-detects Suno vs YouTube!)
 app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
   try {
     const url = String(req.body?.url || '').trim();
     const autoSync = String(req.body?.autoSync ?? 'true') !== 'false';
     const skipCaptions = String(req.body?.skipCaptions ?? 'false') === 'true';
-    globalThis.__lyricstageOnRemoteHandoff?.();
+    const skipDuplicate = String(req.body?.skipDuplicate ?? 'true') !== 'false';
+    const fromPlaylist = String(req.body?.fromPlaylist ?? 'false') === 'true';
+    const titleHint = typeof req.body?.titleHint === 'string' ? req.body.titleHint.trim() : '';
+    const artistHint = typeof req.body?.artistHint === 'string' ? req.body.artistHint.trim() : '';
+
+    if (skipDuplicate) {
+      const preMatch = findDuplicateSong(getRawDb().songs || [], {
+        url,
+        titleHint,
+        artistHint,
+      });
+      if (preMatch) {
+        return res.json({
+          ok: true,
+          skippedDuplicate: true,
+          duplicateOf: {
+            id: preMatch.song.id,
+            title: preMatch.song.title,
+            artist: preMatch.song.artist || '',
+            reason: preMatch.reason,
+            score: Number(preMatch.score.toFixed(3)),
+          },
+          song: preMatch.song,
+          message: `Skipped — already in library as “${preMatch.song.title}” (${preMatch.reason})`,
+        });
+      }
+    }
+
+    if (!fromPlaylist) {
+      globalThis.__lyricstageOnRemoteHandoff?.();
+    }
 
     if (isSunoUrl(url)) {
+      if (skipDuplicate) {
+        try {
+          const preview = await fetchSunoSong(url);
+          const postMatch = findDuplicateSong(getRawDb().songs || [], {
+            url,
+            kind: 'suno',
+            externalId: preview?.externalId || '',
+            title: titleHint || preview?.title || '',
+            artist: artistHint || preview?.artist || '',
+          });
+          if (postMatch) {
+            return res.json({
+              ok: true,
+              kind: 'suno',
+              skippedDuplicate: true,
+              duplicateOf: {
+                id: postMatch.song.id,
+                title: postMatch.song.title,
+                artist: postMatch.song.artist || '',
+                reason: postMatch.reason,
+                score: Number(postMatch.score.toFixed(3)),
+              },
+              song: postMatch.song,
+              message: `Skipped — already in library as “${postMatch.song.title}” (${postMatch.reason})`,
+            });
+          }
+        } catch {
+          // Let main pipeline report extraction errors cleanly
+        }
+      }
+
       const result = await runSunoImportPipeline({
         url,
         overrideLyrics: typeof req.body?.rawLyricsHint === 'string' ? req.body.rawLyricsHint.trim() : '',
-        titleOverride: typeof req.body?.titleHint === 'string' ? req.body.titleHint.trim() : '',
-        artistOverride: typeof req.body?.artistHint === 'string' ? req.body.artistHint.trim() : '',
+        titleOverride: titleHint,
+        artistOverride: artistHint,
         audioUrlHint: typeof req.body?.audioUrlHint === 'string' ? req.body.audioUrlHint.trim() : '',
         uploadedAudioFile: req.file || null,
         autoSync,
         waitForSync: false, // opens immediately in PC app & streams AI sync progress over SSE!
-        broadcastLive: true,
-        sourceTag: 'extension',
+        broadcastLive: !fromPlaylist,
+        sourceTag: fromPlaylist ? 'extension-playlist' : 'extension',
       });
       return res.json({ ok: true, kind: 'suno', ...result });
     }
 
     if (isYouTubeUrl(url)) {
-      broadcastSse('import_progress', {
-        source: 'extension',
-        kind: 'youtube',
-        stage: 'extracting',
-        message: 'Importing YouTube track for Gemini AI audio analysis…',
-        ts: Date.now(),
-      });
+      if (!fromPlaylist) {
+        broadcastSse('import_progress', {
+          source: 'extension',
+          kind: 'youtube',
+          stage: 'extracting',
+          message: 'Importing YouTube track for Gemini AI audio analysis…',
+          ts: Date.now(),
+        });
+      }
 
       const info = await inspectYouTubeVideo(url, String(req.body?.captionLang || 'auto'));
+
+      if (skipDuplicate) {
+        const postMatch = findDuplicateSong(getRawDb().songs || [], {
+          url: info.sourceUrl || url,
+          kind: 'youtube',
+          externalId: info.youtubeId,
+          title: info.title || titleHint,
+          artist: info.artist || artistHint,
+        });
+        if (postMatch) {
+          return res.json({
+            ok: true,
+            kind: 'youtube',
+            skippedDuplicate: true,
+            duplicateOf: {
+              id: postMatch.song.id,
+              title: postMatch.song.title,
+              artist: postMatch.song.artist || '',
+              reason: postMatch.reason,
+              score: Number(postMatch.score.toFixed(3)),
+            },
+            song: postMatch.song,
+            message: `Skipped — already in library as “${postMatch.song.title}” (${postMatch.reason})`,
+          });
+        }
+      }
+
       const existing = findSongByExternalId('youtube', info.youtubeId);
       const songId = existing ? existing.id : createSongId('yt');
       const mediaDir = ensureSongMediaDir(songId);
@@ -2997,7 +3118,7 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
       const needsAiAnalysis = Boolean(autoSync && !skipCaptions && !keepExistingAi && apiKey);
 
       broadcastSse('import_progress', {
-        source: 'extension',
+        source: fromPlaylist ? 'extension-playlist' : 'extension',
         kind: 'youtube',
         stage: needsAiAnalysis ? 'syncing' : 'ready',
         message: needsAiAnalysis
@@ -3007,8 +3128,8 @@ app.post('/api/extension/send', upload.single('audio'), async (req, res) => {
             : `Imported “${song.title}” (cover saved; audio download pending${audioError ? `: ${audioError}` : ''}).`,
         songId: song.id,
         song,
-        focus: true,
-        preferStageMode: true,
+        focus: !fromPlaylist,
+        preferStageMode: !fromPlaylist,
         ts: Date.now(),
       });
       broadcastSse('library_changed', { reason: 'yt_import', songId: song.id, ts: Date.now() });

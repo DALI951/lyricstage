@@ -36,24 +36,57 @@
         <div class="track-url" id="track-url"></div>
       </section>
 
-      <button id="send-btn" class="btn-primary" disabled>
+      <button id="send-btn" class="btn-primary" type="button" disabled>
         Send &amp; Auto-Treat in LyricStage
       </button>
 
       <div id="feedback" class="feedback" hidden></div>
 
+      <section id="playlist-box" class="playlist-box">
+        <div class="pl-head">
+          <div>
+            <div class="pl-title">Playlist Auto-Extractor</div>
+            <div class="pl-sub" id="pl-sub">Walks Next → Next and skips songs already in library</div>
+          </div>
+          <select id="pl-max" class="pl-select" title="Maximum songs per run">
+            <option value="25">Max 25</option>
+            <option value="50" selected>Max 50</option>
+            <option value="100">Max 100</option>
+            <option value="0">All</option>
+          </select>
+        </div>
+
+        <button id="pl-btn" class="btn-playlist" type="button" disabled>
+          Extract Playing Playlist (Auto-Next)
+        </button>
+
+        <div id="pl-progress" class="pl-progress" hidden>
+          <div class="pl-stats">
+            <span class="pl-stat good" id="pl-added">+0 added</span>
+            <span class="pl-stat warn" id="pl-skipped">↷0 skipped</span>
+            <span class="pl-stat muted" id="pl-failed" hidden>✗0 failed</span>
+          </div>
+          <div class="pl-status" id="pl-status">Ready</div>
+          <ul class="pl-log" id="pl-log"></ul>
+        </div>
+      </section>
+
       <div class="toggles">
         <label class="toggle">
+          <input type="checkbox" id="opt-dedupe" checked />
+          <span>Skip duplicates (exact &amp; similar edits/versions)</span>
+        </label>
+        <label class="toggle">
           <input type="checkbox" id="opt-autosync" checked />
-          <span>Auto-download Suno MP3 &amp; sync lyrics</span>
+          <span>Auto-download MP3 &amp; AI sync lyrics/notes</span>
         </label>
         <label class="toggle">
           <input type="checkbox" id="opt-open" checked />
-          <span>Focus LyricStage tab after sending</span>
+          <span>Focus LyricStage tab after single send</span>
         </label>
         <label class="toggle">
           <input type="checkbox" id="opt-skipcc" />
-          <span>YouTube: skip side captions (video only)</span>
+          <span>YouTube: skip AI analysis (audio only)</span>
         </label>
       </div>
 

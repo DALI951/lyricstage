@@ -1,90 +1,761 @@
 (() => {
   const PILL_ID = 'ls-ext-pill';
   const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+  const YT_ID_RE = /(?:[?&]v=|\/shorts\/)([a-zA-Z0-9_-]{11})/;
+
   let lastUrl = '';
   let dismissedForUrl = '';
-  let pillState = 'idle'; // 'idle' | 'busy' | 'ok' | 'err'
+  let pillState = 'idle'; // 'idle' | 'busy' | 'ok' | 'dup' | 'err'
+  let myTabId = null;
+  let localWalkActive = false;
+  let cachedJob = null;
 
-  function detectTrack() {
+  function sleep(ms) {
+    return new Promise((r) => setTimeout(r, ms));
+  }
+
+  function cleanTitle(raw, suffixRe) {
+    return String(raw || '')
+      .replace(suffixRe, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  function detectYouTubeTrack() {
     const href = window.location.href;
     const host = window.location.hostname.toLowerCase();
+    const isYtMusic = host.startsWith('music.');
 
-    if (host.includes('youtube.com')) {
+    if (isYtMusic) {
+      const titleEl = document.querySelector('ytmusic-player-bar .title');
+      const bylineEl = document.querySelector('ytmusic-player-bar .byline');
+      const title = cleanTitle(titleEl?.textContent || '', /\s*-\s*YouTube\s+Music\s*$/i);
+      const bylineText = String(bylineEl?.textContent || '').trim();
+      const artist = bylineText.split(/[•·\n]/)[0]?.trim() || '';
+
+      let vid = '';
       try {
         const u = new URL(href);
-        const isWatch = u.pathname === '/watch' && u.searchParams.get('v');
-        const isShort = /^\/shorts\/[a-zA-Z0-9_-]{11}/.test(u.pathname);
-        if (!isWatch && !isShort) return null;
-        const vid = isWatch ? u.searchParams.get('v') : u.pathname.split('/')[2];
-        const titleEl =
-          document.querySelector('h1.ytd-watch-metadata yt-formatted-string') ||
-          document.querySelector('ytmusic-player-bar .title') ||
-          document.querySelector('meta[property="og:title"]');
-        const title =
-          (titleEl?.textContent || titleEl?.getAttribute?.('content') || document.title || '')
-            .replace(/\s*-\s*YouTube(?:\s+Music)?\s*$/i, '')
-            .trim();
-        return {
-          kind: 'youtube',
-          url: `https://www.youtube.com/watch?v=${vid}`,
-          titleHint: title,
-          artistHint: '',
-          audioUrlHint: '',
-          rawLyricsHint: '',
-        };
+        vid = u.searchParams.get('v') || '';
       } catch {
-        return null;
+        // ignore
       }
+      if (!vid) {
+        const link =
+          document.querySelector('ytmusic-player-bar a.ytp-title-link[href*="v="]') ||
+          document.querySelector('ytmusic-player-queue-item[selected] a[href*="v="]') ||
+          document.querySelector('a.ytp-title-link[href*="v="]');
+        const m = (link?.getAttribute('href') || link?.href || '').match(YT_ID_RE);
+        if (m) vid = m[1];
+      }
+      if (!vid) {
+        // Fallback: check movie_player video data link inside player
+        const ytLink = document.querySelector('a[href*="watch?v="]');
+        const m = (ytLink?.getAttribute('href') || '').match(YT_ID_RE);
+        if (m && title) vid = m[1];
+      }
+      if (!vid) return null;
+
+      return {
+        kind: 'youtube',
+        externalId: vid,
+        url: `https://www.youtube.com/watch?v=${vid}`,
+        titleHint: title,
+        artistHint: artist,
+        audioUrlHint: '',
+        rawLyricsHint: '',
+      };
     }
 
-    if (host.includes('suno.com') || host.includes('suno.ai')) {
-      try {
-        const u = new URL(href);
-        const isSongPath = /^\/(?:song|s)\/[^/]+/i.test(u.pathname);
-        const uuidMatch = u.pathname.match(UUID_RE);
-        if (!isSongPath && !uuidMatch) return null;
+    try {
+      const u = new URL(href);
+      const isWatch = u.pathname === '/watch' && u.searchParams.get('v');
+      const isShort = /^\/shorts\/[a-zA-Z0-9_-]{11}/.test(u.pathname);
+      if (!isWatch && !isShort) return null;
+      const vid = isWatch ? u.searchParams.get('v') : u.pathname.split('/')[2];
 
-        // Inspect live <audio> tags on user's own authenticated tab to grab direct progressive URL if present
-        let audioUrlHint = '';
-        const audios = Array.from(document.querySelectorAll('audio'));
-        for (const a of audios) {
-          const src = a.currentSrc || a.src || '';
-          if (
-            src.startsWith('https://') &&
-            (src.includes('suno.ai') || src.includes('suno.com') || src.includes('cloudfront.net') || src.includes('suno-cdn.com')) &&
-            !src.includes('.m3u8') &&
-            !src.includes('/api/forbidden')
-          ) {
-            if (!uuidMatch || src.toLowerCase().includes(uuidMatch[0].toLowerCase())) {
-              audioUrlHint = src;
-              break;
-            }
-            if (!audioUrlHint) audioUrlHint = src;
-          }
+      const titleEl =
+        document.querySelector('h1.ytd-watch-metadata yt-formatted-string') ||
+        document.querySelector('ytd-watch-metadata h1') ||
+        document.querySelector('meta[property="og:title"]');
+      const artistEl =
+        document.querySelector('#owner #channel-name a') ||
+        document.querySelector('ytd-video-owner-renderer ytd-channel-name a') ||
+        document.querySelector('#upload-info #channel-name a');
+
+      const title = cleanTitle(
+        titleEl?.textContent || titleEl?.getAttribute?.('content') || document.title || '',
+        /\s*-\s*YouTube(?:\s+Music)?\s*$/i
+      );
+      const artist = String(artistEl?.textContent || '').replace(/\s+/g, ' ').trim();
+
+      return {
+        kind: 'youtube',
+        externalId: vid,
+        url: `https://www.youtube.com/watch?v=${vid}`,
+        titleHint: title,
+        artistHint: artist,
+        audioUrlHint: '',
+        rawLyricsHint: '',
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function findSunoAudioHint(targetUuid) {
+    let audioUrlHint = '';
+    const audios = Array.from(document.querySelectorAll('audio'));
+    for (const a of audios) {
+      const src = a.currentSrc || a.src || '';
+      if (
+        src.startsWith('https://') &&
+        (src.includes('suno.ai') ||
+          src.includes('suno.com') ||
+          src.includes('cloudfront.net') ||
+          src.includes('suno-cdn.com')) &&
+        !src.includes('.m3u8') &&
+        !src.includes('/api/forbidden')
+      ) {
+        if (targetUuid && src.toLowerCase().includes(targetUuid.toLowerCase())) {
+          return src;
         }
+        if (!audioUrlHint) audioUrlHint = src;
+      }
+    }
+    return audioUrlHint;
+  }
 
+  function findSunoPlaybarContainer() {
+    // Suno renders a fixed bottom audio playbar with /song/<uuid> link and playback controls
+    const audioButtons = Array.from(
+      document.querySelectorAll(
+        'button[aria-label*="next" i], button[title*="next" i], button[aria-label*="pause" i], button[aria-label*="play" i]'
+      )
+    );
+    for (const btn of audioButtons) {
+      const rect = btn.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (rect.top > window.innerHeight * 0.72) {
+        let el = btn.parentElement;
+        for (let depth = 0; depth < 7 && el && el !== document.body; depth++) {
+          const r = el.getBoundingClientRect();
+          if (r.width >= window.innerWidth * 0.5 && r.height <= 140) {
+            return el;
+          }
+          el = el.parentElement;
+        }
+      }
+    }
+    return null;
+  }
+
+  function detectSunoTrack() {
+    const href = window.location.href;
+    try {
+      const u = new URL(href);
+      const isSongPath = /^\/(?:song|s)\/[^/]+/i.test(u.pathname);
+      const pathUuid = u.pathname.match(UUID_RE)?.[0]?.toLowerCase() || '';
+
+      // 1. Prefer the live bottom playbar track when listening to a Suno playlist/queue
+      const playbar = findSunoPlaybarContainer();
+      if (playbar) {
+        const songLink = playbar.querySelector('a[href*="/song/"], a[href*="/s/"]');
+        const linkHref = songLink?.href || '';
+        const barUuid = linkHref.match(UUID_RE)?.[0]?.toLowerCase() || '';
+        const audioHint = findSunoAudioHint(barUuid);
+        const audioUuid = audioHint.match(UUID_RE)?.[0]?.toLowerCase() || '';
+        const finalUuid = barUuid || audioUuid;
+
+        if (finalUuid && (!isSongPath || finalUuid !== pathUuid)) {
+          const barTitle = String(songLink?.textContent || '').replace(/\s+/g, ' ').trim();
+          const creatorLink = playbar.querySelector('a[href*="/@"]');
+          const barArtist = String(creatorLink?.textContent || '').replace(/\s+/g, ' ').trim();
+          return {
+            kind: 'suno',
+            externalId: finalUuid,
+            url: linkHref || `https://suno.com/song/${finalUuid}`,
+            titleHint: barTitle || 'Suno Track',
+            artistHint: barArtist,
+            audioUrlHint: audioHint,
+            rawLyricsHint: '',
+          };
+        }
+      }
+
+      // 2. Direct Suno song page (/song/<uuid> or /s/<short>)
+      if (isSongPath || pathUuid) {
+        const audioUrlHint = findSunoAudioHint(pathUuid);
         const titleEl =
           document.querySelector('h1') ||
           document.querySelector('meta[property="og:title"]');
-        const title =
-          (titleEl?.textContent || titleEl?.getAttribute?.('content') || document.title || '')
-            .replace(/\s*\|\s*Suno\s*$/i, '')
-            .trim();
-
+        const creatorEl = document.querySelector('main a[href*="/@"], a[href*="/@"]');
+        const title = cleanTitle(
+          titleEl?.textContent || titleEl?.getAttribute?.('content') || document.title || '',
+          /\s*\|\s*Suno\s*$/i
+        );
+        const artist = String(creatorEl?.textContent || '').replace(/\s+/g, ' ').trim();
         return {
           kind: 'suno',
+          externalId: pathUuid,
           url: href,
           titleHint: title,
-          artistHint: '',
+          artistHint: artist,
           audioUrlHint,
           rawLyricsHint: '',
         };
-      } catch {
-        return null;
       }
+
+      // 3. Fallback: active <audio> tag on a Suno playlist/library page
+      const activeAudio = findSunoAudioHint('');
+      const audioUuid = activeAudio.match(UUID_RE)?.[0]?.toLowerCase() || '';
+      if (audioUuid) {
+        const matchingLink = document.querySelector(`a[href*="${audioUuid}"]`);
+        return {
+          kind: 'suno',
+          externalId: audioUuid,
+          url: `https://suno.com/song/${audioUuid}`,
+          titleHint: String(matchingLink?.textContent || '').replace(/\s+/g, ' ').trim() || 'Suno Track',
+          artistHint: '',
+          audioUrlHint: activeAudio,
+          rawLyricsHint: '',
+        };
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  function detectTrack() {
+    const host = window.location.hostname.toLowerCase();
+    if (host.includes('youtube.com')) return detectYouTubeTrack();
+    if (host.includes('suno.com') || host.includes('suno.ai')) return detectSunoTrack();
+    return null;
+  }
+
+  function findNextControls() {
+    const host = window.location.hostname.toLowerCase();
+
+    if (host.includes('youtube.com')) {
+      const isYtMusic = host.startsWith('music.');
+      if (isYtMusic) {
+        const items = Array.from(document.querySelectorAll('ytmusic-player-queue-item'));
+        const selIdx = items.findIndex((el) => el.hasAttribute('selected'));
+        const nextBtn =
+          document.querySelector('ytmusic-player-bar .next-button') ||
+          document.querySelector('ytmusic-player-bar [aria-label*="Next" i]');
+        const nextItem = selIdx >= 0 && selIdx + 1 < items.length ? items[selIdx + 1] : null;
+        return {
+          kind: 'youtube-music',
+          hasPlaylist: items.length > 1 || Boolean(nextBtn),
+          canGoNext: Boolean(nextItem || (nextBtn && !nextBtn.hasAttribute('disabled'))),
+          index: selIdx >= 0 ? selIdx + 1 : 0,
+          total: items.length || 0,
+          nextItem,
+          nextBtn,
+        };
+      }
+
+      let hasListParam = false;
+      try {
+        hasListParam = Boolean(new URL(window.location.href).searchParams.get('list'));
+      } catch {
+        // ignore
+      }
+
+      const panelItems = Array.from(
+        document.querySelectorAll('ytd-playlist-panel-renderer #playlist-items ytd-playlist-panel-video-renderer')
+      );
+      const selIdx = panelItems.findIndex((el) => el.hasAttribute('selected'));
+      const nextPanelItem = selIdx >= 0 && selIdx + 1 < panelItems.length ? panelItems[selIdx + 1] : null;
+      const indexMsg = document.querySelector('ytd-playlist-panel-renderer .index-message')?.textContent || '';
+      const idxMatch = indexMsg.match(/(\d+)\s*\/\s*(\d+)/);
+      const index = idxMatch ? Number(idxMatch[1]) : selIdx >= 0 ? selIdx + 1 : 0;
+      const total = idxMatch ? Number(idxMatch[2]) : panelItems.length || 0;
+
+      const nextBtn = document.querySelector('.ytp-next-button');
+      const nextBtnHasHref = Boolean(nextBtn && (nextBtn.getAttribute('href') || nextBtn.tagName === 'BUTTON'));
+
+      return {
+        kind: 'youtube',
+        hasPlaylist: hasListParam || panelItems.length > 1,
+        // If inside a finite playlist panel and on the last item, stop instead of jumping into random autoplay!
+        atFiniteEnd: panelItems.length > 1 && selIdx >= 0 && selIdx === panelItems.length - 1,
+        canGoNext: Boolean(nextPanelItem || (!panelItems.length && nextBtnHasHref)),
+        index,
+        total,
+        nextItem: nextPanelItem,
+        nextBtn,
+      };
     }
 
-    return null;
+    if (host.includes('suno.com') || host.includes('suno.ai')) {
+      const playbar = findSunoPlaybarContainer();
+      const nextBtn =
+        playbar?.querySelector('button[aria-label*="next" i], button[title*="next" i], [data-testid*="next" i]') ||
+        document.querySelector('button[aria-label*="next track" i], button[aria-label*="next song" i]');
+
+      // Also inspect visible playlist song rows on /playlist/ or library pages
+      const curTrack = detectSunoTrack();
+      const songLinks = Array.from(document.querySelectorAll('main a[href*="/song/"]')).filter((a) => {
+        const href = a.getAttribute('href') || '';
+        return UUID_RE.test(href);
+      });
+      const uniqueRows = [];
+      const seenUuids = new Set();
+      for (const a of songLinks) {
+        const id = (a.getAttribute('href') || '').match(UUID_RE)?.[0]?.toLowerCase();
+        if (!id || seenUuids.has(id)) continue;
+        seenUuids.add(id);
+        uniqueRows.push({ id, link: a });
+      }
+      const curIdx = curTrack?.externalId
+        ? uniqueRows.findIndex((r) => r.id === curTrack.externalId.toLowerCase())
+        : -1;
+      const nextRow = curIdx >= 0 && curIdx + 1 < uniqueRows.length ? uniqueRows[curIdx + 1] : null;
+
+      return {
+        kind: 'suno',
+        hasPlaylist: Boolean(nextBtn || uniqueRows.length > 1),
+        atFiniteEnd: !nextBtn && uniqueRows.length > 1 && curIdx === uniqueRows.length - 1,
+        canGoNext: Boolean((nextBtn && !nextBtn.disabled) || nextRow),
+        index: curIdx >= 0 ? curIdx + 1 : 0,
+        total: uniqueRows.length || 0,
+        nextRow,
+        nextBtn,
+      };
+    }
+
+    return { kind: '', hasPlaylist: false, canGoNext: false, index: 0, total: 0 };
+  }
+
+  function detectPlaylistContext() {
+    const info = findNextControls();
+    return {
+      kind: info.kind,
+      hasPlaylist: Boolean(info.hasPlaylist),
+      canGoNext: Boolean(info.canGoNext),
+      atFiniteEnd: Boolean(info.atFiniteEnd),
+      index: info.index || 0,
+      total: info.total || 0,
+    };
+  }
+
+  function advanceToNextTrack() {
+    const info = findNextControls();
+    if (info.atFiniteEnd) return { moved: false, reason: 'Reached end of playlist' };
+
+    // 1. YouTube playlist panel next item (stays strictly inside the playlist!)
+    if (info.kind === 'youtube' && info.nextItem) {
+      const anchor =
+        info.nextItem.querySelector('a#wc-endpoint') ||
+        info.nextItem.querySelector('a[href*="watch?v="]') ||
+        info.nextItem;
+      anchor.click();
+      return { moved: true };
+    }
+
+    // 2. YouTube Music next queue item or Next button
+    if (info.kind === 'youtube-music') {
+      if (info.nextBtn && !info.nextBtn.hasAttribute('disabled')) {
+        info.nextBtn.click();
+        return { moved: true };
+      }
+      if (info.nextItem) {
+        const playBtn = info.nextItem.querySelector('ytmusic-play-button-renderer') || info.nextItem;
+        playBtn.click();
+        return { moved: true };
+      }
+      return { moved: false, reason: 'No next track in YouTube Music queue' };
+    }
+
+    // 3. YouTube player Next button (Mix / queue / autoplay)
+    if (info.kind === 'youtube' && info.nextBtn) {
+      info.nextBtn.click();
+      return { moved: true };
+    }
+
+    // 4. Suno player bar Next button or next playlist row
+    if (info.kind === 'suno') {
+      if (info.nextBtn && !info.nextBtn.disabled) {
+        info.nextBtn.click();
+        return { moved: true };
+      }
+      if (info.nextRow) {
+        const container = info.nextRow.link.closest('[role="row"], li, article, div');
+        const playBtn = container?.querySelector('button[aria-label*="play" i], button');
+        if (playBtn) playBtn.click();
+        else info.nextRow.link.click();
+        return { moved: true };
+      }
+      return { moved: false, reason: 'Reached end of Suno playlist' };
+    }
+
+    return { moved: false, reason: 'No Next button found on this page' };
+  }
+
+  function makeTrackKey(track) {
+    if (!track) return '';
+    if (track.externalId) return `${track.kind}:${track.externalId.toLowerCase()}`;
+    return `${track.kind}:${track.url.toLowerCase()}`;
+  }
+
+  async function ensureMyTabId() {
+    if (myTabId !== null) return myTabId;
+    try {
+      const res = await chrome.runtime.sendMessage({ type: 'GET_TAB_ID' });
+      if (res?.tabId) myTabId = res.tabId;
+    } catch {
+      // ignore
+    }
+    return myTabId;
+  }
+
+  async function saveJob(job) {
+    cachedJob = job;
+    try {
+      await chrome.storage.local.set({ playlistJob: job });
+    } catch {
+      // ignore
+    }
+    renderPill(detectTrack());
+  }
+
+  async function readJob() {
+    try {
+      const { playlistJob } = await chrome.storage.local.get('playlistJob');
+      cachedJob = playlistJob || null;
+      return cachedJob;
+    } catch {
+      return cachedJob;
+    }
+  }
+
+  function appendLog(job, entry) {
+    const next = [{ ...entry, at: Date.now() }, ...(job.recentLog || [])].slice(0, 12);
+    return next;
+  }
+
+  async function waitForTrackChange(prevKey, prevTitle) {
+    const deadline = Date.now() + 11000;
+    while (Date.now() < deadline) {
+      const curJob = await readJob();
+      if (!curJob?.running || curJob.stopRequested) {
+        return { stopped: true, track: null };
+      }
+      const next = detectTrack();
+      const nextKey = makeTrackKey(next);
+      if (next && nextKey && nextKey !== prevKey) {
+        // Wait for SPA title/channel DOM to settle so titleHint is the NEW song's title (not previous song's)
+        const titleDeadline = Date.now() + 3200;
+        while (Date.now() < titleDeadline) {
+          const checkJob = await readJob();
+          if (!checkJob?.running || checkJob.stopRequested) {
+            return { stopped: true, track: null };
+          }
+          const settled = detectTrack();
+          if (settled && settled.titleHint && settled.titleHint !== prevTitle) {
+            await sleep(550);
+            return { stopped: false, track: detectTrack() || settled };
+          }
+          await sleep(260);
+        }
+        await sleep(550);
+        return { stopped: false, track: detectTrack() || next };
+      }
+      await sleep(320);
+    }
+    return { stopped: false, track: null };
+  }
+
+  async function runPlaylistWalkLoop() {
+    if (localWalkActive) return;
+    localWalkActive = true;
+
+    try {
+      let job = await readJob();
+      const tabId = await ensureMyTabId();
+      if (!job || !job.running || (job.tabId && tabId && job.tabId !== tabId)) {
+        return;
+      }
+
+      while (true) {
+        job = await readJob();
+        if (!job || !job.running || job.stopRequested) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+
+        const track = detectTrack();
+        if (!track) {
+          await finishPlaylistJob(job, 'No playable song detected on page');
+          return;
+        }
+
+        const trackKey = makeTrackKey(track);
+        const visited = Array.isArray(job.visitedKeys) ? job.visitedKeys : [];
+
+        // Loop detection: if playlist wrapped back to a song we already processed
+        if (visited.includes(trackKey)) {
+          await finishPlaylistJob(job, 'Finished playlist (looped back to start)');
+          return;
+        }
+
+        const ctx = detectPlaylistContext();
+        const processedNum = (job.processed || 0) + 1;
+        const displayTitle = track.titleHint || track.url;
+
+        job = {
+          ...job,
+          currentTitle: displayTitle,
+          playlistIndex: ctx.index || processedNum,
+          playlistTotal: ctx.total || 0,
+          statusText: `Checking “${displayTitle}”…`,
+        };
+        await saveJob(job);
+        chrome.runtime
+          .sendMessage({ type: 'SET_PLAYLIST_BADGE', text: String(processedNum), color: '#8b5cf6' })
+          .catch(() => {});
+
+        let skippedThis = false;
+        let failedThis = false;
+
+        // 1. Instant pre-check for exact OR fuzzy-similar song already in LyricStage library
+        if (job.skipDuplicates !== false) {
+          const dupRes = await chrome.runtime.sendMessage({
+            type: 'CHECK_DUPLICATE',
+            payload: track,
+          });
+          if (dupRes?.offline) {
+            await finishPlaylistJob(job, 'Paused — LyricStage PC app went offline');
+            return;
+          }
+          if (dupRes?.ok && dupRes.duplicate) {
+            skippedThis = true;
+            const matchTitle = dupRes.match?.title || 'existing song';
+            const matchReason = dupRes.match?.reason || 'similar song';
+            job = {
+              ...job,
+              processed: processedNum,
+              skipped: (job.skipped || 0) + 1,
+              visitedKeys: [...visited, trackKey],
+              statusText: `Skipped duplicate (matches “${matchTitle}”)`,
+              recentLog: appendLog(job, {
+                status: 'skipped',
+                title: displayTitle,
+                detail: `Already in library as “${matchTitle}” (${matchReason})`,
+              }),
+            };
+            await saveJob(job);
+          }
+        }
+
+        // Check stop before sending
+        job = await readJob();
+        if (!job?.running || job.stopRequested) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+
+        // 2. Import song into LyricStage (without stealing browser tab focus)
+        if (!skippedThis) {
+          job = {
+            ...job,
+            statusText: `Adding “${displayTitle}” to LyricStage…`,
+          };
+          await saveJob(job);
+
+          const sendRes = await chrome.runtime.sendMessage({
+            type: 'SEND_TO_LYRICSTAGE',
+            payload: {
+              ...track,
+              autoSync: job.autoSync !== false,
+              skipCaptions: Boolean(job.skipCaptions),
+              skipDuplicate: job.skipDuplicates !== false,
+              fromPlaylist: true,
+              openTab: false,
+            },
+          });
+
+          if (sendRes?.offline) {
+            await finishPlaylistJob(job, 'Paused — LyricStage PC app is offline');
+            return;
+          }
+
+          if (sendRes?.ok && sendRes.skippedDuplicate) {
+            const matchTitle = sendRes.duplicateOf?.title || 'existing song';
+            job = {
+              ...job,
+              processed: processedNum,
+              skipped: (job.skipped || 0) + 1,
+              visitedKeys: [...visited, trackKey],
+              statusText: `Skipped duplicate (matches “${matchTitle}”)`,
+              recentLog: appendLog(job, {
+                status: 'skipped',
+                title: displayTitle,
+                detail: sendRes.message || `Already in library as “${matchTitle}”`,
+              }),
+            };
+            await saveJob(job);
+          } else if (sendRes?.ok) {
+            const savedTitle = sendRes.song?.title || displayTitle;
+            job = {
+              ...job,
+              processed: processedNum,
+              added: (job.added || 0) + 1,
+              visitedKeys: [...visited, trackKey],
+              statusText: `Added “${savedTitle}”`,
+              recentLog: appendLog(job, {
+                status: 'added',
+                title: savedTitle,
+                detail: 'Imported to LyricStage',
+              }),
+            };
+            await saveJob(job);
+          } else {
+            failedThis = true;
+            job = {
+              ...job,
+              processed: processedNum,
+              failed: (job.failed || 0) + 1,
+              visitedKeys: [...visited, trackKey],
+              statusText: `Failed: ${sendRes?.error || 'Could not import'}`,
+              recentLog: appendLog(job, {
+                status: 'error',
+                title: displayTitle,
+                detail: sendRes?.error || 'Import failed',
+              }),
+            };
+            await saveJob(job);
+          }
+        }
+
+        // Check stop & maxSongs limit
+        job = await readJob();
+        if (!job?.running || job.stopRequested) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+        if (job.maxSongs > 0 && (job.processed || 0) >= job.maxSongs) {
+          await finishPlaylistJob(job, `Reached limit (${job.maxSongs} songs)`);
+          return;
+        }
+
+        // 3. Advance to Next song in the playlist!
+        job = {
+          ...job,
+          statusText: failedThis ? 'Skipping to next track…' : 'Moving to next song…',
+        };
+        await saveJob(job);
+        await sleep(skippedThis ? 500 : 850);
+
+        job = await readJob();
+        if (!job?.running || job.stopRequested) {
+          await finishPlaylistJob(job, 'Stopped by user');
+          return;
+        }
+
+        const step = advanceToNextTrack();
+        if (!step.moved) {
+          await finishPlaylistJob(job, step.reason || 'Reached end of playlist');
+          return;
+        }
+
+        const waited = await waitForTrackChange(trackKey, track.titleHint);
+        if (waited.stopped) {
+          const latest = await readJob();
+          await finishPlaylistJob(latest, 'Stopped by user');
+          return;
+        }
+        if (!waited.track) {
+          await finishPlaylistJob(job, 'Reached end of playlist (no next track loaded)');
+          return;
+        }
+      }
+    } finally {
+      localWalkActive = false;
+    }
+  }
+
+  async function finishPlaylistJob(job, reason) {
+    const safeJob = job || cachedJob || {};
+    const finalJob = {
+      ...safeJob,
+      running: false,
+      stopRequested: false,
+      statusText: reason,
+      finishedAt: Date.now(),
+    };
+    await saveJob(finalJob);
+    chrome.runtime
+      .sendMessage({
+        type: 'NOTIFY_PLAYLIST_DONE',
+        added: finalJob.added || 0,
+        skipped: finalJob.skipped || 0,
+        failed: finalJob.failed || 0,
+        reason,
+      })
+      .catch(() => {});
+  }
+
+  async function startPlaylistExtraction(options = {}) {
+    const existing = await readJob();
+    if (existing?.running) {
+      return { ok: false, error: 'Playlist extraction is already running.' };
+    }
+    const track = detectTrack();
+    if (!track) {
+      return { ok: false, error: 'Play a song in a YouTube, YouTube Music, or Suno playlist first.' };
+    }
+    const tabId = await ensureMyTabId();
+    const prefs = await chrome.storage.local.get({
+      autoSync: true,
+      skipYtCaptions: false,
+      skipDuplicates: true,
+      playlistMaxSongs: 50,
+    });
+
+    const newJob = {
+      running: true,
+      stopRequested: false,
+      tabId,
+      startedAt: Date.now(),
+      finishedAt: 0,
+      added: 0,
+      skipped: 0,
+      failed: 0,
+      processed: 0,
+      maxSongs: Number(options.maxSongs ?? prefs.playlistMaxSongs ?? 50),
+      skipDuplicates: options.skipDuplicates ?? prefs.skipDuplicates ?? true,
+      autoSync: options.autoSync ?? prefs.autoSync ?? true,
+      skipCaptions: options.skipCaptions ?? prefs.skipYtCaptions ?? false,
+      currentTitle: track.titleHint || track.url,
+      playlistIndex: 0,
+      playlistTotal: 0,
+      statusText: 'Starting playlist extraction…',
+      visitedKeys: [],
+      recentLog: [],
+    };
+    await saveJob(newJob);
+    runPlaylistWalkLoop();
+    return { ok: true, job: newJob };
+  }
+
+  async function stopPlaylistExtraction() {
+    const existing = await readJob();
+    if (!existing) return { ok: true };
+    const updated = {
+      ...existing,
+      stopRequested: true,
+      running: localWalkActive ? existing.running : false,
+      statusText: 'Stopping…',
+    };
+    await saveJob(updated);
+    if (!localWalkActive) {
+      await finishPlaylistJob(updated, 'Stopped by user');
+    }
+    return { ok: true };
   }
 
   function removePill() {
@@ -93,7 +764,11 @@
   }
 
   function renderPill(track) {
-    if (!track || dismissedForUrl === window.location.href) {
+    const isExtractingThisTab = Boolean(
+      cachedJob?.running && (!cachedJob.tabId || !myTabId || cachedJob.tabId === myTabId)
+    );
+
+    if ((!track && !isExtractingThisTab) || (dismissedForUrl === window.location.href && !isExtractingThisTab)) {
       removePill();
       return;
     }
@@ -102,14 +777,39 @@
     if (!pill) {
       pill = document.createElement('div');
       pill.id = PILL_ID;
-      pill.setAttribute('role', 'button');
-      pill.setAttribute('tabindex', '0');
+
+      const mainBtn = document.createElement('button');
+      mainBtn.type = 'button';
+      mainBtn.className = 'ls-main-btn';
 
       const dot = document.createElement('span');
       dot.className = 'ls-dot';
 
       const label = document.createElement('span');
       label.className = 'ls-label';
+
+      mainBtn.append(dot, label);
+      mainBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (cachedJob?.running && (!cachedJob.tabId || !myTabId || cachedJob.tabId === myTabId)) {
+          chrome.runtime.sendMessage({ type: 'OPEN_LYRICSTAGE' });
+          return;
+        }
+        handleSendClick();
+      });
+
+      const plBtn = document.createElement('button');
+      plBtn.type = 'button';
+      plBtn.className = 'ls-pl-btn';
+      plBtn.title = 'Auto-walk playlist & import new songs (skips duplicates)';
+      plBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (cachedJob?.running) {
+          stopPlaylistExtraction();
+        } else {
+          startPlaylistExtraction();
+        }
+      });
 
       const close = document.createElement('button');
       close.type = 'button';
@@ -122,24 +822,44 @@
         removePill();
       });
 
-      pill.append(dot, label, close);
-      pill.addEventListener('click', () => handleSendClick());
-      pill.addEventListener('keydown', (e) => {
-        if (e.key === 'Enter' || e.key === ' ') {
-          e.preventDefault();
-          handleSendClick();
-        }
-      });
+      pill.append(mainBtn, plBtn, close);
       document.body.appendChild(pill);
     }
 
-    pill.classList.toggle('ls-on-suno', track.kind === 'suno');
-    pill.classList.toggle('ls-busy', pillState === 'busy');
-    pill.classList.toggle('ls-ok', pillState === 'ok');
-    pill.classList.toggle('ls-err', pillState === 'err');
+    const host = window.location.hostname.toLowerCase();
+    const onSuno = track?.kind === 'suno' || host.includes('suno.com') || host.includes('suno.ai');
+    const onYtMusic = host.startsWith('music.');
+    pill.classList.toggle('ls-on-suno', onSuno || onYtMusic);
+    pill.classList.toggle('ls-busy', pillState === 'busy' || isExtractingThisTab);
+    pill.classList.toggle('ls-ok', !isExtractingThisTab && pillState === 'ok');
+    pill.classList.toggle('ls-dup', !isExtractingThisTab && pillState === 'dup');
+    pill.classList.toggle('ls-err', !isExtractingThisTab && pillState === 'err');
+    pill.classList.toggle('ls-extracting', isExtractingThisTab);
 
     const labelEl = pill.querySelector('.ls-label');
-    if (pillState === 'idle') {
+    const plBtn = pill.querySelector('.ls-pl-btn');
+    const closeBtn = pill.querySelector('.ls-close');
+
+    if (isExtractingThisTab) {
+      const added = cachedJob.added || 0;
+      const skipped = cachedJob.skipped || 0;
+      const processed = cachedJob.processed || 0;
+      const shortStatus = String(cachedJob.statusText || 'Extracting playlist…').slice(0, 38);
+      labelEl.textContent = `Playlist #${processed + 1} (+${added} · ↷${skipped}) · ${shortStatus}`;
+      plBtn.hidden = false;
+      plBtn.textContent = 'Stop';
+      plBtn.classList.add('ls-pl-stop');
+      closeBtn.hidden = true;
+      return;
+    }
+
+    closeBtn.hidden = false;
+    plBtn.classList.remove('ls-pl-stop');
+    const plCtx = detectPlaylistContext();
+    plBtn.hidden = !(plCtx.hasPlaylist || plCtx.canGoNext);
+    plBtn.textContent = plCtx.total > 1 ? `Playlist (${plCtx.total})` : 'Playlist';
+
+    if (pillState === 'idle' && track) {
       labelEl.textContent =
         track.kind === 'suno' ? 'Send & Sync to LyricStage' : 'Send to LyricStage';
     }
@@ -150,7 +870,7 @@
     const labelEl = pill?.querySelector('.ls-label');
     if (pillState === 'busy') return;
 
-    if (pillState === 'ok') {
+    if (pillState === 'ok' || pillState === 'dup') {
       chrome.runtime.sendMessage({ type: 'OPEN_LYRICSTAGE' });
       return;
     }
@@ -162,7 +882,7 @@
     renderPill(track);
     if (labelEl) {
       labelEl.textContent =
-        track.kind === 'suno' ? 'Downloading MP3 & Syncing…' : 'Importing Video & Captions…';
+        track.kind === 'suno' ? 'Checking & Syncing…' : 'Checking & Importing…';
     }
 
     try {
@@ -170,7 +890,18 @@
         type: 'SEND_TO_LYRICSTAGE',
         payload: track,
       });
-      if (res?.ok) {
+      if (res?.ok && res.skippedDuplicate) {
+        pillState = 'dup';
+        renderPill(track);
+        const matchName = res.duplicateOf?.title ? ` (“${res.duplicateOf.title.slice(0, 24)}”)` : '';
+        if (labelEl) labelEl.textContent = `↷ Already in library${matchName}`;
+        setTimeout(() => {
+          if (pillState === 'dup') {
+            pillState = 'idle';
+            renderPill(detectTrack());
+          }
+        }, 7000);
+      } else if (res?.ok) {
         pillState = 'ok';
         renderPill(track);
         if (labelEl) labelEl.textContent = '✓ Sent · Open LyricStage';
@@ -200,20 +931,53 @@
     const href = window.location.href;
     if (href !== lastUrl) {
       lastUrl = href;
-      pillState = 'idle';
+      if (pillState !== 'busy') pillState = 'idle';
     }
     const track = detectTrack();
     renderPill(track);
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type === 'GET_PAGE_TRACK') {
-      sendResponse({ track: detectTrack() });
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === 'local' && changes.playlistJob) {
+      cachedJob = changes.playlistJob.newValue || null;
+      renderPill(detectTrack());
     }
   });
+
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    (async () => {
+      if (msg?.type === 'GET_PAGE_TRACK') {
+        sendResponse({
+          track: detectTrack(),
+          playlist: detectPlaylistContext(),
+        });
+        return;
+      }
+      if (msg?.type === 'START_PLAYLIST_EXTRACTION') {
+        sendResponse(await startPlaylistExtraction(msg.options || {}));
+        return;
+      }
+      if (msg?.type === 'STOP_PLAYLIST_EXTRACTION') {
+        sendResponse(await stopPlaylistExtraction());
+        return;
+      }
+      sendResponse({ ok: false });
+    })();
+    return true;
+  });
+
+  async function bootstrap() {
+    await ensureMyTabId();
+    const job = await readJob();
+    refresh();
+    // Auto-resume playlist extraction if the tab reloaded while walking a playlist
+    if (job?.running && !job.stopRequested && job.tabId && myTabId && job.tabId === myTabId) {
+      setTimeout(() => runPlaylistWalkLoop(), 900);
+    }
+  }
 
   window.addEventListener('yt-navigate-finish', refresh);
   window.addEventListener('popstate', refresh);
   setInterval(refresh, 1200);
-  refresh();
+  bootstrap();
 })();
