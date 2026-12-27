@@ -4492,6 +4492,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   /// lines on every frame would burn battery and drop frames.
   String _scheduleOwner = '';
   SongPace? _scheduleSongPace;
+  Map<int, int> _cueIndexById = {};
   Map<int, KaraokeSchedule> _schedules = {};
 
   KaraokeSchedule _scheduleFor(
@@ -4505,6 +4506,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (owner != _scheduleOwner) {
       _scheduleOwner = owner;
       _scheduleSongPace = computeSongPace(song.cues, bpm: song.bpm);
+      _cueIndexById = {
+        for (var i = 0; i < song.cues.length; i++) song.cues[i].id: i,
+      };
       _schedules = {};
     }
     return _schedules.putIfAbsent(
@@ -4515,6 +4519,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         isOriginalTrack: widget.player.primaryTrack == 'original',
         nextCueStartMs: nextCueStartMs,
         songPace: _scheduleSongPace,
+        cues: song.cues,
+        cueIndex: _cueIndexById[cue.id],
       ),
     );
   }

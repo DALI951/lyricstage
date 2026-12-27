@@ -11,9 +11,11 @@ import {
   repairAndScoreWordTimings,
 } from './word-aligner.js';
 import {
+  alignNoteCuesWithAudioOnsets,
   detectMissedVocalGaps,
   extractAudioVocalEnvelope,
   refineCuesWithAudioCadence,
+  refineWordsWithAudioEnvelope,
 } from './vocal-cadence.js';
 import { mergeAiMood } from './mood-engine.js';
 import { findFfmpegBinary } from './youtube-extractor.js';
@@ -66,14 +68,44 @@ function normalizeAudioMime(filePath, rawMime) {
   const m = String(rawMime || '').toLowerCase().split(';')[0].trim();
   if (ext === '.mp3' || m === 'audio/mpeg' || m === 'audio/mp3') return 'audio/mpeg';
   if (ext === '.m4a' || ext === '.mp4' || m === 'audio/mp4' || m === 'audio/x-m4a' || m === 'audio/m4a') {
-    return 'audio/mp4';
+    return 'audio/m4a';
   }
   if (ext === '.wav' || m === 'audio/wav' || m === 'audio/x-wav') return 'audio/wav';
-  if (ext === '.ogg' || ext === '.opus' || m === 'audio/ogg') return 'audio/ogg';
+  if (ext === '.ogg' || m === 'audio/ogg') return 'audio/ogg';
+  if (ext === '.opus' || m === 'audio/opus') return 'audio/opus';
   if (ext === '.webm' || m === 'audio/webm') return 'audio/webm';
   if (ext === '.flac' || m === 'audio/flac') return 'audio/flac';
   if (ext === '.aac' || m === 'audio/aac') return 'audio/aac';
-  return 'audio/mp4';
+  return 'audio/mpeg';
+}
+
+function buildCustomVocabulary({ title = '', cues = [] } = {}) {
+  const seen = new Set();
+  const terms = [];
+  const pushWords = (txt) => {
+    for (const raw of String(txt || '').split(/\s+/)) {
+      const clean = raw.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}']+$/gu, '').trim();
+      if (clean.length < 2 || clean.length > 40) continue;
+      const key = clean.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      terms.push(clean);
+      if (terms.length >= 900) return;
+    }
+  };
+  pushWords(title);
+  for (const c of cues || []) {
+    pushWords(c?.text || '');
+    if (terms.length >= 900) break;
+  }
+  return terms;
+}
+
+function maxTokensForModel(activeModel, base = 8192) {
+  if (activeModel === 'gemini-helium' || activeModel === 'gemini-4-hydrogen') {
+    return Math.max(32768, base);
+  }
+  return base;
 }
 
 export function classifyApiError(status, bodyText) {
@@ -238,6 +270,14 @@ export function normalizeNoteCues(rawNotes = [], maxAudioMs = 600000, offsetMs =
 
     const startMs = Math.max(0, Math.min(capMs - 250, Math.round(rawStart)));
     const endMs = Math.max(startMs + 350, Math.min(capMs, Math.round(rawEnd)));
+    const rawBeats = Array.isArray(row.beats)
+      ? row.beats
+          .filter((b) => b && Number.isFinite(Number(b.timeMs)) && Number.isFinite(Number(b.progress)))
+          .map((b) => ({
+            timeMs: Math.max(startMs, Math.min(endMs, Math.round(Number(b.timeMs)))),
+            progress: Math.max(0, Math.min(1, Number(b.progress))),
+          }))
+      : null;
     cleaned.push({
       startMs,
       endMs,
@@ -247,6 +287,7 @@ export function normalizeNoteCues(rawNotes = [], maxAudioMs = 600000, offsetMs =
       section,
       intensity,
       motif,
+      ...(rawBeats && rawBeats.length >= 2 ? { beats: rawBeats } : {}),
     });
   }
 
@@ -842,7 +883,7 @@ export async function syncLyricsWithAudio({
                   schema: notesOnlySchema,
                 },
                 generation_config: {
-                  max_output_tokens: 6144,
+                  max_output_tokens: maxTokensForModel(activeModel, 8192),
                   ...(MODEL_THINKING_LEVELS[activeModel] ? { thinking_level: MODEL_THINKING_LEVELS[activeModel] } : {}),
                 },
                 store: false,
@@ -864,7 +905,12 @@ export async function syncLyricsWithAudio({
           }
           if (wEnd >= maxAudioMs) break;
         }
-        return { noteCues: allNotes, musicalKey, bpm, modelUsed };
+        return {
+          noteCues: alignNoteCuesWithAudioOnsets(allNotes, vocalEnv),
+          musicalKey,
+          bpm,
+          modelUsed,
+        };
       }
 
       const { parsed, modelUsed } = await callInteractionWithFallback({
@@ -890,14 +936,14 @@ export async function syncLyricsWithAudio({
             schema: notesOnlySchema,
           },
           generation_config: {
-            max_output_tokens: 8192,
+            max_output_tokens: maxTokensForModel(activeModel, 8192),
             ...(MODEL_THINKING_LEVELS[activeModel] ? { thinking_level: MODEL_THINKING_LEVELS[activeModel] } : {}),
           },
           store: false,
         }),
       });
       return {
-        noteCues: normalizeNoteCues(parsed?.notes || [], maxAudioMs, 0),
+        noteCues: alignNoteCuesWithAudioOnsets(normalizeNoteCues(parsed?.notes || [], maxAudioMs, 0), vocalEnv),
         musicalKey: String(parsed?.musicalKey || '').trim(),
         bpm:
           Number.isFinite(Number(parsed?.bpm)) && Number(parsed.bpm) >= 40 && Number(parsed.bpm) <= 240
@@ -1093,12 +1139,14 @@ export async function syncLyricsWithAudio({
     // Pass 1: Dedicated `gemini-transcribe-1` (with `gemini-3.5-transcribe` fallback) for exact word-level ms timestamps!
     try {
       const langHint = resolveBcp47Hint(sourceLanguage);
+      const customVocab = buildCustomVocabulary({ title, cues });
       const transcribeConfig = {
         mode: {
           type: 'verbatim',
           timestamp_granularities: ['word'],
         },
         ...(langHint ? { language_codes: [langHint] } : {}),
+        ...(customVocab.length > 0 ? { custom_vocabulary: customVocab } : {}),
       };
 
       for (const tModel of TRANSCRIBE_FALLBACK_ORDER) {
@@ -1143,11 +1191,14 @@ export async function syncLyricsWithAudio({
           vocalEnvelope: vocalEnv,
         });
         if (aligned.confidence >= 0.42 && aligned.timingQuality !== 'collapsed') {
+          const refinedWords = vocalEnv
+            ? refineWordsWithAudioEnvelope(aligned.cues, vocalEnv)
+            : aligned.cues;
           const notePack = includeNotes
             ? await generateNotesFromAudio(audioInputPart)
             : { noteCues: [], musicalKey: '', bpm: null };
           return {
-            cues: aligned.cues,
+            cues: refinedWords,
             noteCues: notePack.noteCues,
             musicalKey: notePack.musicalKey,
             bpm: notePack.bpm,
@@ -1164,7 +1215,7 @@ export async function syncLyricsWithAudio({
           transcribeError = `word timestamps burst-collapsed (${aligned.medianCps} cps) — switching to multimodal audio aligner`;
         } else {
           bestResult = {
-            cues: aligned.cues,
+            cues: vocalEnv ? refineWordsWithAudioEnvelope(aligned.cues, vocalEnv) : aligned.cues,
             timingSource: 'ai-word',
             confidence: aligned.confidence,
             modelUsed: transcribeModelUsed || 'gemini-transcribe-1',
@@ -1346,12 +1397,46 @@ export async function syncLyricsWithAudio({
           trustGuideWindows: true,
           vocalEnvelope: vocalEnv,
         });
-        if (locked.confidence >= 0.45 && locked.timingQuality !== 'collapsed') {
-          finalCues = locked.cues;
+        if (locked.confidence >= 0.42 && locked.timingQuality !== 'collapsed') {
+          finalCues = vocalEnv ? refineWordsWithAudioEnvelope(locked.cues, vocalEnv) : locked.cues;
           finalTimingSource = 'ai-word';
           finalConfidence = Math.max(0.88, locked.confidence);
           finalModel = `${lastModelUsed}+${transcribeModelUsed || 'gemini-transcribe-1'}`;
+        } else {
+          // If Gemini Helium's lines didn't match Transcribe 1 well, check if Transcribe 1 directly
+          // covers the song with high-quality acoustic word timestamps (avoids LLM drift on tempo changes!)
+          const directBuilt = repairAndScoreWordTimings(
+            buildCuesFromTranscriptWords(transcribeWords),
+            effDurationSec
+          );
+          const directSpanSec =
+            directBuilt.cues.length >= 2
+              ? (directBuilt.cues[directBuilt.cues.length - 1].endMs - directBuilt.cues[0].startMs) / 1000
+              : 0;
+          if (
+            directBuilt.timingQuality !== 'collapsed' &&
+            directBuilt.cues.length >= Math.max(6, Math.floor(finalCues.length * 0.45)) &&
+            (effDurationSec <= 40 || directSpanSec >= effDurationSec * 0.45)
+          ) {
+            finalCues = vocalEnv
+              ? refineWordsWithAudioEnvelope(directBuilt.cues, vocalEnv)
+              : directBuilt.cues;
+            finalTimingSource = 'ai-word';
+            finalConfidence = 0.9;
+            finalModel = transcribeModelUsed || 'gemini-transcribe-1';
+          }
         }
+      }
+
+      // Always lock line-level cues to real 20ms variable-tempo audio cadence & piecewise vocal onsets!
+      if (finalTimingSource !== 'ai-word' && vocalEnv) {
+        const cadRefined = await refineCuesWithAudioCadence(finalCues, audioPath, {
+          env: vocalEnv,
+          autoCalibrateOffset: true,
+          piecewiseTempoLock: true,
+          maxOffsetShiftMs: 3500,
+        }).catch(() => ({ cues: finalCues }));
+        finalCues = cadRefined.cues;
       }
 
       if (mergedNotes.length === 0 && includeNotes) {
@@ -1359,6 +1444,8 @@ export async function syncLyricsWithAudio({
         mergedNotes = np.noteCues;
         musicalKey = musicalKey || np.musicalKey;
         bpm = bpm || np.bpm;
+      } else if (mergedNotes.length > 0 && vocalEnv) {
+        mergedNotes = alignNoteCuesWithAudioOnsets(mergedNotes, vocalEnv);
       }
 
       return {
@@ -1514,11 +1601,23 @@ export async function syncLyricsWithAudio({
       }
     }
 
+    // Always lock AI-line forced alignment to real 20ms variable-tempo audio cadence & piecewise vocal drift!
+    let finalOut = out;
+    if (vocalEnv) {
+      const cadRefined = await refineCuesWithAudioCadence(out, audioPath, {
+        env: vocalEnv,
+        autoCalibrateOffset: true,
+        piecewiseTempoLock: true,
+        maxOffsetShiftMs: 3500,
+      }).catch(() => ({ cues: out }));
+      finalOut = cadRefined.cues;
+    }
+
     const notePack = includeNotes
       ? await generateNotesFromAudio(audioInputPart)
       : { noteCues: [], musicalKey: '', bpm: null };
     return {
-      cues: out,
+      cues: finalOut,
       noteCues: notePack.noteCues,
       musicalKey: notePack.musicalKey,
       bpm: notePack.bpm,
@@ -1661,7 +1760,7 @@ export async function generateNotesWithAi({
     }
 
     return {
-      noteCues: allNotes,
+      noteCues: alignNoteCuesWithAudioOnsets(allNotes, vocalEnv),
       musicalKey,
       bpm,
       isInstrumental: !anyLyrics,
@@ -1731,7 +1830,7 @@ export async function generateNotesWithAi({
     });
 
     return {
-      noteCues: normalizeNoteCues(parsed?.notes || [], maxAudioMs, 0),
+      noteCues: alignNoteCuesWithAudioOnsets(normalizeNoteCues(parsed?.notes || [], maxAudioMs, 0), vocalEnv),
       musicalKey: String(parsed?.musicalKey || '').trim(),
       bpm:
         Number.isFinite(Number(parsed?.bpm)) && Number(parsed.bpm) >= 40 && Number(parsed.bpm) <= 240

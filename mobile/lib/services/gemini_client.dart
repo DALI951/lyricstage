@@ -51,6 +51,11 @@ class GeminiClient {
     return [pick, ...order.where((m) => m != pick)];
   }
 
+  static const List<String> transcribeFallbackOrder = [
+    'gemini-transcribe-1',
+    'gemini-3.5-transcribe',
+  ];
+
   static String normalizeAudioMime(String filePath, String rawMime) {
     final lowerPath = filePath.toLowerCase();
     final m = rawMime.toLowerCase().split(';').first.trim();
@@ -62,20 +67,139 @@ class GeminiClient {
         m == 'audio/mp4' ||
         m == 'audio/x-m4a' ||
         m == 'audio/m4a') {
-      return 'audio/mp4';
+      return 'audio/m4a';
     }
     if (lowerPath.endsWith('.wav') || m == 'audio/wav' || m == 'audio/x-wav') {
       return 'audio/wav';
     }
-    if (lowerPath.endsWith('.ogg') ||
-        lowerPath.endsWith('.opus') ||
-        m == 'audio/ogg') {
+    if (lowerPath.endsWith('.ogg') || m == 'audio/ogg') {
       return 'audio/ogg';
+    }
+    if (lowerPath.endsWith('.opus') || m == 'audio/opus') {
+      return 'audio/opus';
     }
     if (lowerPath.endsWith('.webm') || m == 'audio/webm') return 'audio/webm';
     if (lowerPath.endsWith('.flac') || m == 'audio/flac') return 'audio/flac';
     if (lowerPath.endsWith('.aac') || m == 'audio/aac') return 'audio/aac';
-    return 'audio/mp4';
+    return 'audio/mpeg';
+  }
+
+  static int? _parseDurationOffsetMs(dynamic raw) {
+    if (raw is num && raw.isFinite) return (raw * 1000).round();
+    final s = (raw ?? '').toString().trim();
+    final m = RegExp(r'^(\d+(?:\.\d+)?)s$', caseSensitive: false).firstMatch(s);
+    if (m == null) return null;
+    final val = double.tryParse(m.group(1)!);
+    return val != null ? (val * 1000).round() : null;
+  }
+
+  static List<WordSpan> _extractWordAnnotations(Map<String, dynamic> interaction) {
+    final words = <WordSpan>[];
+    final steps = interaction['steps'];
+    if (steps is! List) return words;
+    for (final step in steps) {
+      if (step is! Map) continue;
+      final contentList = step['content'];
+      if (contentList is! List) continue;
+      for (final content in contentList) {
+        if (content is! Map) continue;
+        final textStr = content['text'] is String ? content['text'] as String : '';
+        final contentBytes = textStr.isNotEmpty ? utf8.encode(textStr) : null;
+        final anns = content['annotations'];
+        if (anns is! List) continue;
+        for (final ann in anns) {
+          if (ann is! Map || ann['type'] != 'word_info') continue;
+          var wordText = (ann['text'] ?? '').toString().trim();
+          if (wordText.isEmpty &&
+              contentBytes != null &&
+              ann['start_index'] is num &&
+              ann['end_index'] is num) {
+            final si = (ann['start_index'] as num).toInt().clamp(0, contentBytes.length);
+            final ei = (ann['end_index'] as num).toInt().clamp(si, contentBytes.length);
+            if (ei > si) {
+              wordText = utf8.decode(contentBytes.sublist(si, ei), allowMalformed: true).trim();
+            }
+          }
+          if (wordText.isEmpty) continue;
+          final sMs = _parseDurationOffsetMs(ann['start_offset']);
+          final eMs = _parseDurationOffsetMs(ann['end_offset']);
+          if (sMs != null) {
+            words.add(WordSpan(
+              text: wordText,
+              startMs: sMs < 0 ? 0 : sMs,
+              endMs: (eMs != null && eMs >= sMs + 40) ? eMs : sMs + 200,
+            ));
+          }
+        }
+      }
+    }
+    return words;
+  }
+
+  static List<LyricCue> _buildCuesFromWordSpans(List<WordSpan> words) {
+    if (words.isEmpty) return const [];
+    final groups = <List<WordSpan>>[];
+    var bucket = <WordSpan>[];
+    void flush() {
+      if (bucket.isNotEmpty) {
+        groups.add(bucket);
+        bucket = <WordSpan>[];
+      }
+    }
+    for (final w in words) {
+      if (bucket.isNotEmpty) {
+        final prev = bucket.last;
+        final gap = w.startMs - prev.endMs;
+        final lineDur = w.endMs - bucket.first.startMs;
+        final endsSentence = RegExp(r'[.!?؟…]$').hasMatch(prev.text);
+        final endsClause = RegExp(r'[,،;؛—–]$').hasMatch(prev.text);
+        if (gap >= 680 ||
+            (endsSentence && bucket.length >= 3) ||
+            (endsClause && bucket.length >= 6) ||
+            bucket.length >= 11 ||
+            lineDur >= 5200) {
+          flush();
+        }
+      }
+      bucket.add(w);
+    }
+    flush();
+
+    return [
+      for (var i = 0; i < groups.length; i++)
+        LyricCue(
+          id: i,
+          text: groups[i].map((w) => w.text).join(' '),
+          startMs: groups[i].first.startMs,
+          endMs: groups[i].last.endMs > groups[i].first.startMs + 300
+              ? groups[i].last.endMs
+              : groups[i].first.startMs + 350,
+          vocalStartMs: groups[i].first.startMs,
+          vocalEndMs: groups[i].last.endMs,
+          words: groups[i],
+        ),
+    ];
+  }
+
+  static List<String> _buildCustomVocabulary(String title, String rawLyrics) {
+    final seen = <String>{};
+    final out = <String>[];
+    void addFrom(String txt) {
+      for (final raw in txt.split(RegExp(r'\s+'))) {
+        final clean = raw
+            .replaceAll(RegExp(r"^[^\p{L}\p{N}]+|[^\p{L}\p{N}']+$", unicode: true), '')
+            .trim();
+        if (clean.length < 2 || clean.length > 40) continue;
+        final key = clean.toLowerCase();
+        if (seen.add(key)) {
+          out.add(clean);
+          if (out.length >= 900) return;
+        }
+      }
+    }
+    addFrom(title);
+    addFrom(rawLyrics);
+    return out;
   }
 
   static ({bool retryable, String message}) classifyApiError(
@@ -487,6 +611,96 @@ class GeminiClient {
     }
 
     try {
+      // Pass 1: Dedicated `gemini-transcribe-1` for exact millisecond word-level tracking on variable-tempo songs!
+      List<WordSpan> transcribeWords = const [];
+      String transcribeModelUsed = '';
+      try {
+        final httpClient = client ?? http.Client();
+        final ownsClient = client == null;
+        try {
+          final vocab = _buildCustomVocabulary(title, rawLyrics);
+          for (final tModel in transcribeFallbackOrder) {
+            final tBody = <String, dynamic>{
+              'model': tModel,
+              'input': [audioInputPart],
+              'store': false,
+              'generation_config': {
+                'transcription_config': {
+                  'mode': {
+                    'type': 'verbatim',
+                    'timestamp_granularities': ['word'],
+                  },
+                  if (vocab.isNotEmpty) 'custom_vocabulary': vocab,
+                },
+              },
+            };
+            final tRes = await httpClient
+                .post(
+                  Uri.parse(v1BetaInteractions),
+                  headers: {
+                    'Content-Type': 'application/json',
+                    'x-goog-api-key': cleanKey,
+                    'Api-Revision': interactionsApiRevision,
+                  },
+                  body: jsonEncode(tBody),
+                )
+                .timeout(const Duration(seconds: 120));
+            if (tRes.statusCode >= 200 && tRes.statusCode < 300) {
+              final tJson = jsonDecode(utf8.decode(tRes.bodyBytes, allowMalformed: true));
+              if (tJson is Map<String, dynamic>) {
+                final extracted = _extractWordAnnotations(tJson);
+                if (extracted.length >= 6) {
+                  transcribeWords = extracted;
+                  transcribeModelUsed = tModel;
+                  break;
+                }
+              }
+              break;
+            }
+          }
+        } finally {
+          if (ownsClient) httpClient.close();
+        }
+      } catch (_) {
+        // gracefully fall back to Pass 2 multimodal analysis
+      }
+
+      if (transcribeWords.length >= 8 && rawLyrics.trim().isEmpty) {
+        final wordCues = _buildCuesFromWordSpans(transcribeWords);
+        if (wordCues.length >= 3) {
+          List<NoteCue> notes = const [];
+          String musicalKey = '';
+          int? bpm;
+          if (includeNotes) {
+            try {
+              final notesRes = await generateAudioNotes(
+                apiKey: cleanKey,
+                model: model,
+                audioFile: audioFile,
+                mimeType: audioMime,
+                title: title,
+                client: client,
+              );
+              notes = notesRes.noteCues;
+              musicalKey = notesRes.musicalKey;
+              bpm = notesRes.bpm;
+            } catch (_) {}
+          }
+          return (
+            cues: wordCues,
+            noteCues: notes,
+            isInstrumental: false,
+            language: 'auto',
+            musicalKey: musicalKey,
+            bpm: bpm,
+            timingSource: 'ai-word',
+            modelUsed: transcribeModelUsed.isNotEmpty
+                ? transcribeModelUsed
+                : 'gemini-transcribe-1',
+          );
+        }
+      }
+
       final hasLines = rawLyrics.trim().isNotEmpty;
       final prompt = hasLines
           ? 'Listen carefully to the song "$title".\n'
@@ -567,10 +781,13 @@ class GeminiClient {
             'store': false,
           };
           final tl = modelThinkingLevels[activeModel];
+          final maxTok = (activeModel == 'gemini-helium' || activeModel == 'gemini-4-hydrogen')
+              ? 32768
+              : 8192;
           if (tl != null) {
-            body['generation_config'] = {'thinking_level': tl, 'max_output_tokens': 8192};
+            body['generation_config'] = {'thinking_level': tl, 'max_output_tokens': maxTok};
           } else {
-            body['generation_config'] = {'max_output_tokens': 8192};
+            body['generation_config'] = {'max_output_tokens': maxTok};
           }
           return body;
         },
@@ -774,9 +991,12 @@ class GeminiClient {
             'store': false,
           };
           final tl = modelThinkingLevels[activeModel];
+          final maxTok = (activeModel == 'gemini-helium' || activeModel == 'gemini-4-hydrogen')
+              ? 32768
+              : 8192;
           body['generation_config'] = {
             if (tl != null) 'thinking_level': tl,
-            'max_output_tokens': 8192,
+            'max_output_tokens': maxTok,
           };
           return body;
         },

@@ -80,6 +80,7 @@ export default function PlayerDock({
   onResetOffset,
   onStartTapSync,
   onRunAiSync,
+  onAutoAlignTiming = null,
   onGenerateNotes = null,
   onOpenRescanStudio = null,
   onAttachAudio,
@@ -525,6 +526,26 @@ export default function PlayerDock({
                         : 'AI Sync Lyrics & Notes'}
                     </span>
                   </button>
+
+                  {onAutoAlignTiming && song.audioUrl && song.cues?.length > 0 && (
+                    <button
+                      type="button"
+                      className="pop-action-item"
+                      disabled={Boolean(busyAction)}
+                      onClick={() => {
+                        setSyncMenuOpen(false);
+                        onAutoAlignTiming();
+                      }}
+                      title="Free offline DSP: locks global & variable-tempo section drift and adapts word sweep to real vocals"
+                    >
+                      <Sliders size={15} />
+                      <span>
+                        {busyAction === 'align'
+                          ? 'Locking Timing to Vocals…'
+                          : 'Auto-Lock Timing (Variable Tempo)'}
+                      </span>
+                    </button>
+                  )}
 
                   {onGenerateNotes && (
                     <button

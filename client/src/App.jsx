@@ -31,7 +31,11 @@ import {
   isManualClientSong,
   isSongOutdatedEngine,
 } from './lib/lyrics-engine-ui.js';
-import { analyzeAudioUrlCadence, buildSongCadenceMap } from './lib/audio-cadence.js';
+import {
+  analyzeAudioUrlCadence,
+  buildSongCadenceMap,
+  buildSongNoteCadenceMap,
+} from './lib/audio-cadence.js';
 import { AudioReactiveEngine, EQ_PRESETS } from './lib/audio-engine.js';
 import { computeSmartOutroStartSec, pickAutoDjTracks } from './lib/auto-dj.js';
 import { buildEffectiveMood, extractCoverColors } from './lib/color-extract.js';
@@ -356,9 +360,10 @@ export default function App() {
   const reactiveRef = useRef(null);
   const metricsRef = useRef({ bass: 0.08, mid: 0.08, energy: 0.08, bins: new Float32Array(32) });
   const ytClockRef = useRef({ lastPollPerf: 0, lastYtTime: 0 });
-  const audioClockRef = useRef({ lastAudioSec: -1, anchorPerf: 0, songId: '' });
+  const audioClockRef = useRef({ lastAudioSec: -1, anchorPerf: 0, songId: '', rate: 1 });
   const bpmClockRef = useRef({ lastPerf: 0, sec: 0 });
   const [audioCadenceMap, setAudioCadenceMap] = useState(null);
+  const [noteCadenceMap, setNoteCadenceMap] = useState(null);
   const pipWindowRef = useRef(null);
   const toastTimerRef = useRef(null);
   const offsetTimerRef = useRef(null);
@@ -1193,29 +1198,36 @@ export default function App() {
     }
   }, [deckSong, deckSong?.id, activeDeckAudioUrl, hasPlayingHtmlAudio, isPlayingBpmOnly, resolveAudioHref, fulfillPendingAutoPlay, showToast]);
 
-  // Automatically compute real-audio vocal cadence curves in background (~100ms, 100% offline)
-  // so line-only tracks adapt speed to real vocal phrasing, fast bursts & trailing silence!
-  // Skipped in Low-End PC Mode to avoid full-MP3 Float32 PCM decoding RAM/CPU spikes.
+  // Automatically compute real-audio vocal cadence & musical note-onset curves in background (~100ms, 100% offline)
+  // so variable-tempo songs adapt speed live to real vocal phrasing, rapid rap bursts, held notes & pauses!
   useEffect(() => {
     const s = activeSong;
-    if (lowEndMode || !s?.id || !s.audioUrl || !Array.isArray(s.cues) || s.cues.length === 0) {
+    const hasCues = Array.isArray(s?.cues) && s.cues.length > 0;
+    const hasNotes = Array.isArray(s?.noteCues) && s.noteCues.length > 0;
+    if (lowEndMode || !s?.id || !s.audioUrl || (!hasCues && !hasNotes)) {
       setAudioCadenceMap(null);
+      setNoteCadenceMap(null);
       return undefined;
     }
     let cancelled = false;
     analyzeAudioUrlCadence(s.audioUrl, `${s.id}:${s.audioFile || ''}`)
       .then((env) => {
         if (cancelled || !env) return;
-        setAudioCadenceMap(buildSongCadenceMap(env, s.cues, s.bpm));
+        setAudioCadenceMap(hasCues ? buildSongCadenceMap(env, s.cues, s.bpm) : null);
+        setNoteCadenceMap(hasNotes ? buildSongNoteCadenceMap(env, s.noteCues) : null);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-  }, [lowEndMode, activeSong?.id, activeSong?.audioUrl, activeSong?.audioFile, activeSong?.cues, activeSong?.bpm]);
+  }, [lowEndMode, activeSong?.id, activeSong?.audioUrl, activeSong?.audioFile, activeSong?.cues, activeSong?.noteCues, activeSong?.bpm]);
 
-  // Compute lyric clock in ms for the playing deck (incorporating its live sync offset!)
-  const deckNowMs = Math.max(0, currentSec * 1000 - (deckSong?.syncOffsetMs || 0));
+  // Compute lyric clock in ms for the playing deck:
+  // incorporates user syncOffsetMs AND hardware/Bluetooth Web Audio output latency when playing
+  // so visuals stay locked to what hits the user's ears!
+  const audioLatencyMs =
+    isPlaying && hasPlayingHtmlAudio ? reactiveRef.current.getOutputLatencyMs() : 0;
+  const deckNowMs = Math.max(0, currentSec * 1000 - audioLatencyMs - (deckSong?.syncOffsetMs || 0));
 
   const { activeIdx: deckActiveIdx, nextIdx: deckNextIdx } = useMemo(
     () => findActiveCueIndex(deckSong?.cues || [], deckNowMs),
@@ -1298,10 +1310,16 @@ export default function App() {
         const effRate = Math.max(0.5, Math.min(2.0, playbackRate * Math.pow(2, pitchSemitones / 12)));
         const clk = audioClockRef.current;
         const curId = deckSong?.id || '';
-        if (!isPlaying || clk.songId !== curId || Math.abs(rawSec - clk.lastAudioSec) > 0.004) {
+        if (
+          !isPlaying ||
+          clk.songId !== curId ||
+          Math.abs((clk.rate || 1) - effRate) > 0.002 ||
+          Math.abs(rawSec - clk.lastAudioSec) > 0.004
+        ) {
           clk.lastAudioSec = rawSec;
           clk.anchorPerf = perfNow;
           clk.songId = curId;
+          clk.rate = effRate;
           tSec = rawSec;
         } else {
           // Smooth sub-frame 60fps clock interpolation between OS/Bluetooth audio.currentTime steps
@@ -1562,6 +1580,8 @@ export default function App() {
     (sec) => {
       const clamped = Math.max(0, Math.min(durationSec || deckSong?.durationSec || 3600, sec));
       setCurrentSec(clamped);
+      audioClockRef.current.lastAudioSec = clamped;
+      audioClockRef.current.anchorPerf = performance.now();
       if (hasPlayingHtmlAudio && audioRef.current) {
         audioRef.current.currentTime = clamped;
         if (guideVocalsRef.current && hasGuideVocalsActive) {
@@ -2278,6 +2298,47 @@ export default function App() {
       }
     },
     [activeSong, busyAction, settings?.hasApiKey, applyUpdatedSong, refreshLibrary, showToast]
+  );
+
+  const handleAutoAlignTiming = useCallback(
+    async (targetSong = deckSong || activeSong) => {
+      if (!targetSong || busyAction) return;
+      if (!targetSong.audioUrl) {
+        showToast('Attach or download audio first to lock lyric timing.', 'error');
+        return;
+      }
+      if (!targetSong.cues?.length) {
+        showToast('No lyrics yet — run AI Sync Lyrics & Notes first.', 'error');
+        return;
+      }
+      setBusyAction('align');
+      showToast(`Locking variable-tempo timing to real vocals for “${targetSong.title}”…`, 'info', 0);
+      try {
+        const res = await api.autoAlignSong(targetSong.id);
+        if (res?.song) {
+          applyUpdatedSong(res.song);
+          await refreshLibrary();
+          const parts = [];
+          if (res.offsetAppliedMs) {
+            parts.push(`global ${res.offsetAppliedMs > 0 ? '+' : ''}${res.offsetAppliedMs}ms`);
+          }
+          if (res.piecewiseApplied) parts.push('section drift locked');
+          if (res.refinedCount) parts.push(`${res.refinedCount} lines tempo-curved`);
+          showToast(
+            parts.length > 0
+              ? `Timing locked to audio (${parts.join(' · ')})!`
+              : 'Timing verified against audio!',
+            'good',
+            4200
+          );
+        }
+      } catch (err) {
+        showToast(err?.message || 'Variable-tempo auto-align failed.', 'error', 4800);
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [deckSong, activeSong, busyAction, applyUpdatedSong, refreshLibrary, showToast]
   );
 
   const handleGenerateNotes = useCallback(
@@ -3646,6 +3707,7 @@ export default function App() {
               isViewingPlaying={isViewingPlaying}
               hasAudio={hasViewedHtmlAudio}
               audioCadenceMap={audioCadenceMap}
+              noteCadenceMap={noteCadenceMap}
               metricsRef={metricsRef}
               videoSlotRef={videoSlotRef}
               ytOverlayHost={isPlayingYouTube && isViewingPlaying ? ytOverlayHost : null}
@@ -3806,6 +3868,7 @@ export default function App() {
         onResetOffset={resetOffset}
         onStartTapSync={startTapSync}
         onRunAiSync={(opts) => runAiSync(deckSong, opts)}
+        onAutoAlignTiming={() => handleAutoAlignTiming(deckSong)}
         onGenerateNotes={() => handleGenerateNotes(deckSong)}
         onOpenRescanStudio={() => setStatsOpen(true)}
         onAttachAudio={() => {

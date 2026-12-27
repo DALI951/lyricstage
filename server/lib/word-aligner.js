@@ -399,24 +399,51 @@ export function alignCuesToTranscriptWords(cues, transcriptWords, durationSec = 
   })();
 
   const localMsPerWeightAt = (anchorPos) => {
-    const loA = Math.max(0, anchorPos - 4);
-    const hiA = Math.min(anchors.length - 1, anchorPos + 4);
     const rates = [];
-    for (let a = loA; a < hiA; a++) {
-      const i0 = anchors[a];
-      const i1 = anchors[a + 1];
+    const curWordIdx = anchors[anchorPos];
+    const curStart = timedWords[curWordIdx].startMs;
+
+    // Walk backward and forward ONLY within the same continuous vocal section
+    // (stop at section breaks > 2500ms so a fast verse never contaminates a slow chorus!)
+    const sectionAnchors = [anchorPos];
+    for (let a = anchorPos - 1; a >= Math.max(0, anchorPos - 4); a--) {
+      const gap = timedWords[anchors[a + 1]].startMs - timedWords[anchors[a]].endMs;
+      if (gap > 2500) break;
+      sectionAnchors.unshift(a);
+    }
+    for (let a = anchorPos + 1; a <= Math.min(anchors.length - 1, anchorPos + 4); a++) {
+      const gap = timedWords[anchors[a]].startMs - timedWords[anchors[a - 1]].endMs;
+      if (gap > 2500) break;
+      sectionAnchors.push(a);
+    }
+
+    // Measure inter-anchor onset intervals within this section
+    for (let idx = 0; idx < sectionAnchors.length - 1; idx++) {
+      const i0 = anchors[sectionAnchors[idx]];
+      const i1 = anchors[sectionAnchors[idx + 1]];
       const dt = timedWords[i1].startMs - timedWords[i0].startMs;
-      if (dt < 80 || dt > 5000) continue;
+      if (dt < 70 || dt > 4000) continue;
       let wSum = 0;
       for (let k = i0; k < i1; k++) wSum += refWords[k].weight;
       if (wSum > 0) {
         const r = dt / wSum;
-        if (r >= 22 && r <= 200) rates.push(r);
+        if (r >= 20 && r <= 260) rates.push(r);
       }
     }
+
+    // Also measure matched words' own spoken durations inside this section (handles 2-word slow hooks!)
+    for (const a of sectionAnchors) {
+      const i0 = anchors[a];
+      const dur = timedWords[i0].endMs - timedWords[i0].startMs;
+      if (dur >= 90 && dur <= 2400 && Math.abs(timedWords[i0].startMs - curStart) <= 8000) {
+        const r = dur / Math.max(1, refWords[i0].weight);
+        if (r >= 20 && r <= 260) rates.push(r);
+      }
+    }
+
     if (rates.length === 0) return globalMsPerWeight;
     rates.sort((a, b) => a - b);
-    return Math.max(26, Math.min(165, rates[Math.floor(rates.length * 0.5)]));
+    return Math.max(24, Math.min(220, rates[Math.floor(rates.length * 0.5)]));
   };
 
   // Leading unmatched words before first anchor (using local speed of first section!)

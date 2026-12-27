@@ -21,7 +21,7 @@ import {
 import KaraokeLine from './KaraokeLine.jsx';
 import NotesStage from './NotesStage.jsx';
 import VisualizerCanvas from './VisualizerCanvas.jsx';
-import { computeSongPace, formatTime, resolveTrackText } from '../lib/karaoke.js';
+import { computeLocalCuePace, computeSongPace, formatTime, resolveTrackText } from '../lib/karaoke.js';
 
 function TimingBadge({ timingSource, syncConfidence, isInstrumental }) {
   if (timingSource === 'ai-instrumental' || isInstrumental) {
@@ -96,6 +96,7 @@ export default function KaraokeStage({
   isViewingPlaying = true,
   hasAudio,
   audioCadenceMap = null,
+  noteCadenceMap = null,
   metricsRef,
   videoSlotRef = null,
   ytOverlayHost = null,
@@ -153,6 +154,10 @@ export default function KaraokeStage({
   }, [effectiveDisplayMode, noteCues]);
 
   const songPace = useMemo(() => computeSongPace(cues, song?.bpm), [cues, song?.bpm]);
+  const localPaceList = useMemo(
+    () => cues.map((_, i) => computeLocalCuePace(cues, i, songPace)),
+    [cues, songPace]
+  );
   const pinnedSet = useMemo(() => new Set(song?.pinnedCueIds || []), [song?.pinnedCueIds]);
   const sectionJumpList = useMemo(() => {
     const groups = [];
@@ -290,6 +295,7 @@ export default function KaraokeStage({
               langCode={primaryTrack.startsWith('lang:') ? primaryTrack.slice(5) : song.sourceLanguage}
               nextCueStartMs={activeIdx >= 0 && activeIdx + 1 < cues.length ? cues[activeIdx + 1].startMs : null}
               songPace={songPace}
+              localPace={activeIdx >= 0 ? localPaceList[activeIdx] : songPace}
               audioCadence={audioCadenceMap?.get(activeCue.id) || null}
               status="active"
               nowMs={nowMs}
@@ -807,6 +813,7 @@ export default function KaraokeStage({
               nowMs={nowMs}
               isPlaying={isPlaying}
               hasAudio={hasAudio}
+              noteCadenceMap={noteCadenceMap}
               busyAction={busyAction}
               lowEndMode={lowEndMode}
               variant="strip"
@@ -823,6 +830,7 @@ export default function KaraokeStage({
               nowMs={nowMs}
               isPlaying={isPlaying}
               hasAudio={hasAudio}
+              noteCadenceMap={noteCadenceMap}
               busyAction={busyAction}
               lowEndMode={lowEndMode}
               variant="full"
@@ -982,6 +990,7 @@ export default function KaraokeStage({
                               }
                               nextCueStartMs={idx + 1 < cues.length ? cues[idx + 1].startMs : null}
                               songPace={songPace}
+                              localPace={localPaceList[idx]}
                               audioCadence={audioCadenceMap?.get(cue.id) || null}
                               status={status}
                               nowMs={nowMs}
