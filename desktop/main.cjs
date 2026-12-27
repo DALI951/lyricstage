@@ -41,9 +41,10 @@ function computeBundledDepsHash() {
       acc[k] = String(deps[k]);
       return acc;
     }, {});
+    // Match packaged app.asar (electron-builder strips devDependencies)
     return crypto
       .createHash('sha256')
-      .update(JSON.stringify({ dependencies: sorted, electron: String(pkg?.devDependencies?.electron || '') }))
+      .update(JSON.stringify({ dependencies: sorted, electron: '' }))
       .digest('hex')
       .slice(0, 24);
   } catch {

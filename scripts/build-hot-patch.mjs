@@ -54,44 +54,60 @@ export function buildHotPatch({ rootDir = ROOT, outDir = DIST_DIR } = {}) {
   }
   entries.sort((a, b) => a.rel.localeCompare(b.rel));
 
-  const files = {};
-  let totalRawBytes = 0;
-  for (const e of entries) {
-    const stat = fs.statSync(e.abs);
-    files[e.rel] = {
-      sha256: sha256File(e.abs),
-      size: stat.size,
-    };
-    totalRawBytes += stat.size;
-  }
-
-  const manifest = {
-    schema: 1,
-    version: String(pkg.version || '0.0.0'),
-    depsHash,
-    generatedAt: new Date().toISOString(),
-    fileCount: entries.length,
-    totalRawBytes,
-    files,
-  };
-
-  fs.mkdirSync(outDir, { recursive: true });
-  const manifestOutPath = path.join(outDir, 'delta-manifest.json');
-  const zipOutPath = path.join(outDir, 'lyricstage-hot-patch.zip');
-  fs.writeFileSync(manifestOutPath, JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-
   const stageDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ls-hot-patch-'));
   try {
+    // Write runtime-clean package.json (matching electron-builder's app.asar) so
+    // hot-overlay package.json matches bundled depsHash even on older runtime checks.
+    const runtimePkg = {
+      name: pkg.name,
+      version: pkg.version,
+      description: pkg.description,
+      main: pkg.main,
+      type: pkg.type,
+      dependencies: pkg.dependencies || {},
+    };
+    const runtimePkgJson = JSON.stringify(runtimePkg, null, 2) + '\n';
+    const runtimePkgBuf = Buffer.from(runtimePkgJson, 'utf8');
+
+    const files = {};
+    let totalRawBytes = 0;
     for (const e of entries) {
       const dst = path.join(stageDir, e.rel);
       fs.mkdirSync(path.dirname(dst), { recursive: true });
-      fs.copyFileSync(e.abs, dst);
+      if (e.rel === 'package.json') {
+        fs.writeFileSync(dst, runtimePkgBuf);
+        files[e.rel] = {
+          sha256: crypto.createHash('sha256').update(runtimePkgBuf).digest('hex').toLowerCase(),
+          size: runtimePkgBuf.length,
+        };
+        totalRawBytes += runtimePkgBuf.length;
+      } else {
+        fs.copyFileSync(e.abs, dst);
+        const stat = fs.statSync(e.abs);
+        files[e.rel] = {
+          sha256: sha256File(e.abs),
+          size: stat.size,
+        };
+        totalRawBytes += stat.size;
+      }
     }
-    fs.writeFileSync(
-      path.join(stageDir, 'delta-manifest.json'),
-      JSON.stringify(manifest, null, 2) + '\n',
-      'utf8'
-    );
+
+    const manifest = {
+      schema: 1,
+      version: String(pkg.version || '0.0.0'),
+      depsHash,
+      generatedAt: new Date().toISOString(),
+      fileCount: entries.length,
+      totalRawBytes,
+      files,
+    };
+
+    fs.mkdirSync(outDir, { recursive: true });
+    const manifestOutPath = path.join(outDir, 'delta-manifest.json');
+    const zipOutPath = path.join(outDir, 'lyricstage-hot-patch.zip');
+    const manifestText = JSON.stringify(manifest, null, 2) + '\n';
+    fs.writeFileSync(manifestOutPath, manifestText, 'utf8');
+    fs.writeFileSync(path.join(stageDir, 'delta-manifest.json'), manifestText, 'utf8');
 
     if (fs.existsSync(zipOutPath)) fs.unlinkSync(zipOutPath);
     if (process.platform === 'win32') {
@@ -109,20 +125,20 @@ export function buildHotPatch({ rootDir = ROOT, outDir = DIST_DIR } = {}) {
     } else {
       execFileSync('zip', ['-r', '-9', '-q', zipOutPath, '.'], { cwd: stageDir, stdio: 'inherit' });
     }
+
+    const zipSize = fs.statSync(zipOutPath).size;
+    return {
+      version: manifest.version,
+      depsHash,
+      fileCount: entries.length,
+      totalRawBytes,
+      zipSize,
+      manifestPath: manifestOutPath,
+      zipPath: zipOutPath,
+    };
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
   }
-
-  const zipSize = fs.statSync(zipOutPath).size;
-  return {
-    version: manifest.version,
-    depsHash,
-    fileCount: entries.length,
-    totalRawBytes,
-    zipSize,
-    manifestPath: manifestOutPath,
-    zipPath: zipOutPath,
-  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))) {

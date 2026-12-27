@@ -18,6 +18,10 @@ import { compareSemver } from './update-downloader.js';
 const execFileAsync = promisify(execFile);
 
 export function computeDepsHash(pkg = {}) {
+  // Hash ONLY runtime `dependencies` (with electron: '') because electron-builder
+  // strips `devDependencies` from packaged `app.asar/package.json`. Keeping the exact
+  // `{ dependencies, electron: '' }` shape guarantees 100% match with already-installed
+  // v2.8.4+ apps so they self-update silently with zero UAC!
   const deps = pkg?.dependencies || {};
   const sortedDeps = Object.keys(deps)
     .sort()
@@ -27,7 +31,7 @@ export function computeDepsHash(pkg = {}) {
     }, {});
   const payload = JSON.stringify({
     dependencies: sortedDeps,
-    electron: String(pkg?.devDependencies?.electron || ''),
+    electron: '',
   });
   return crypto.createHash('sha256').update(payload).digest('hex').slice(0, 24);
 }
@@ -307,6 +311,11 @@ export async function applyHotDeltaPatch({
         };
         try {
           copyDir(extSrcDir, extensionMirrorDir);
+          fs.writeFileSync(
+            path.join(extensionMirrorDir, '.installed'),
+            `${String(remoteManifest.version)}\n`,
+            'utf8'
+          );
         } catch {
           // non-fatal
         }
