@@ -284,24 +284,24 @@ sendBtn.addEventListener('click', async () => {
 plBtn.addEventListener('click', async () => {
   if (currentJob?.running) {
     plBtn.disabled = true;
-    const targetTabId = currentJob.tabId || activeTab?.id;
-    if (targetTabId) {
-      try {
-        await chrome.tabs.sendMessage(targetTabId, { type: 'STOP_PLAYLIST_EXTRACTION' });
-        return;
-      } catch {
-        // Fallback: mark stopped in storage directly
-      }
+    plBtn.textContent = 'Stopping…';
+    try {
+      await chrome.runtime.sendMessage({ type: 'STOP_PLAYLIST_JOB' });
+    } catch {
+      // Fallback: write stopped state directly
+      await chrome.storage.local.set({
+        playlistJob: {
+          ...currentJob,
+          running: false,
+          stopRequested: true,
+          statusText: 'Stopped by user',
+          finishedAt: Date.now(),
+        },
+      });
     }
-    await chrome.storage.local.set({
-      playlistJob: {
-        ...currentJob,
-        running: false,
-        stopRequested: true,
-        statusText: 'Stopped by user',
-        finishedAt: Date.now(),
-      },
-    });
+    const { playlistJob } = await chrome.storage.local.get('playlistJob');
+    currentJob = playlistJob || { ...currentJob, running: false, stopRequested: true };
+    renderPlaylistUI();
     return;
   }
 

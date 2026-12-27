@@ -1,5 +1,15 @@
 const DEFAULT_SERVER = 'http://127.0.0.1:4785';
 const MAX_CAPTURE_BYTES = 44 * 1024 * 1024;
+let activePlaylistAbort = null;
+
+function createFetchSignal(timeoutMs, abortController = null) {
+  const timeoutSig = AbortSignal.timeout(timeoutMs);
+  if (!abortController) return timeoutSig;
+  if (typeof AbortSignal.any === 'function') {
+    return AbortSignal.any([abortController.signal, timeoutSig]);
+  }
+  return abortController.signal;
+}
 
 async function getPrefs() {
   const data = await chrome.storage.local.get({
@@ -101,6 +111,11 @@ async function checkServer(overrideUrl) {
 async function checkDuplicateInLyricStage(payload) {
   const prefs = await getPrefs();
   const base = (payload?.serverUrl || prefs.serverUrl).replace(/\/+$/, '');
+  const isPlaylist = Boolean(payload?.fromPlaylist);
+  const ac = isPlaylist ? new AbortController() : null;
+  if (ac) {
+    activePlaylistAbort = ac;
+  }
   try {
     const res = await fetch(`${base}/api/extension/check-duplicate`, {
       method: 'POST',
@@ -112,7 +127,7 @@ async function checkDuplicateInLyricStage(payload) {
         titleHint: payload?.titleHint || '',
         artistHint: payload?.artistHint || '',
       }),
-      signal: AbortSignal.timeout(5000),
+      signal: createFetchSignal(5000, ac),
     });
     if (!res.ok) {
       return { ok: false, duplicate: false, error: `HTTP ${res.status}` };
@@ -124,12 +139,17 @@ async function checkDuplicateInLyricStage(payload) {
       match: data?.match || null,
     };
   } catch (err) {
+    if (ac?.signal?.aborted) {
+      return { ok: false, aborted: true, duplicate: false };
+    }
     return {
       ok: false,
       duplicate: false,
       offline: true,
       error: err?.message || 'LyricStage server unreachable.',
     };
+  } finally {
+    if (ac && activePlaylistAbort === ac) activePlaylistAbort = null;
   }
 }
 
@@ -142,8 +162,12 @@ async function sendTrackToLyricStage(payload) {
 
   if (!fromPlaylist) await setBadge('...', '#ff6eb4');
 
+  const ac = fromPlaylist ? new AbortController() : null;
+  if (ac) activePlaylistAbort = ac;
+
   try {
     const health = await checkServer(base);
+    if (ac?.signal?.aborted) return { ok: false, aborted: true };
     if (!health.ok) {
       if (!fromPlaylist) await setBadge('OFF', '#ef4444');
       return { ok: false, offline: true, error: health.error };
@@ -156,6 +180,7 @@ async function sendTrackToLyricStage(payload) {
 
     let res;
     const captured = isSuno && payload.audioUrlHint ? await tryFetchSunoAudioBlob(payload.audioUrlHint) : null;
+    if (ac?.signal?.aborted) return { ok: false, aborted: true };
 
     if (captured) {
       const fd = new FormData();
@@ -171,7 +196,7 @@ async function sendTrackToLyricStage(payload) {
       res = await fetch(`${base}/api/extension/send`, {
         method: 'POST',
         body: fd,
-        signal: AbortSignal.timeout(70000),
+        signal: createFetchSignal(70000, ac),
       });
     } else {
       res = await fetch(`${base}/api/extension/send`, {
@@ -188,7 +213,7 @@ async function sendTrackToLyricStage(payload) {
           audioUrlHint: payload.audioUrlHint || '',
           rawLyricsHint: payload.rawLyricsHint || '',
         }),
-        signal: AbortSignal.timeout(70000),
+        signal: createFetchSignal(70000, ac),
       });
     }
 
@@ -245,9 +270,56 @@ async function sendTrackToLyricStage(payload) {
 
     return { ok: true, message: summary, serverUrl: base, ...data };
   } catch (err) {
+    if (ac?.signal?.aborted) {
+      return { ok: false, aborted: true };
+    }
     if (!fromPlaylist) await setBadge('ERR', '#ef4444');
     return { ok: false, error: err?.message || 'Could not reach LyricStage server.' };
+  } finally {
+    if (ac && activePlaylistAbort === ac) activePlaylistAbort = null;
   }
+}
+
+async function stopActivePlaylistJob() {
+  // 1. Immediately cancel any in-flight HTTP download/check in <5ms
+  try {
+    activePlaylistAbort?.abort('stopped_by_user');
+  } catch {
+    // ignore
+  }
+  activePlaylistAbort = null;
+
+  // 2. Immediately mark job stopped in storage so popup & floating pill reset at once
+  let targetTabId = null;
+  try {
+    const { playlistJob } = await chrome.storage.local.get('playlistJob');
+    if (playlistJob) {
+      targetTabId = playlistJob.tabId || null;
+      await chrome.storage.local.set({
+        playlistJob: {
+          ...playlistJob,
+          running: false,
+          stopRequested: true,
+          statusText: 'Stopped by user',
+          finishedAt: Date.now(),
+        },
+      });
+    }
+  } catch {
+    // ignore
+  }
+
+  await setBadge('', '#10b981');
+
+  // 3. Tell the extracting tab to release media traps & halt loop synchronously
+  if (targetTabId) {
+    try {
+      await chrome.tabs.sendMessage(targetTabId, { type: 'FORCE_STOP_PLAYLIST' });
+    } catch {
+      // ignore if tab navigated/closed
+    }
+  }
+  return { ok: true };
 }
 
 async function getRemoteState(overrideUrl) {
@@ -347,6 +419,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       if (msg?.type === 'SEND_TO_LYRICSTAGE') {
         sendResponse(await sendTrackToLyricStage(msg.payload || {}));
+        return;
+      }
+      if (msg?.type === 'STOP_PLAYLIST_JOB') {
+        sendResponse(await stopActivePlaylistJob());
         return;
       }
       if (msg?.type === 'SET_PLAYLIST_BADGE') {

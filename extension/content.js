@@ -9,9 +9,108 @@
   let myTabId = null;
   let localWalkActive = false;
   let cachedJob = null;
+  let stopSignal = false;
+  let activeRunId = 0;
+  let mediaTrapInstalled = false;
 
   function sleep(ms) {
     return new Promise((r) => setTimeout(r, ms));
+  }
+
+  async function sleepCancelable(ms, runId) {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {
+      if (stopSignal || runId !== activeRunId) return false;
+      await sleep(Math.min(110, end - Date.now()));
+    }
+    return !stopSignal && runId === activeRunId;
+  }
+
+  function isRunCancelled(runId) {
+    return stopSignal || runId !== activeRunId;
+  }
+
+  // Immediately pause & silence all page <video>/<audio> elements while extracting a playlist
+  // so YouTube / YouTube Music / Suno never play sound out loud on PC!
+  function pauseAndSilencePageMedia() {
+    try {
+      const els = document.querySelectorAll('video, audio');
+      for (const el of els) {
+        if (!el.dataset.lsPrevMutedSaved) {
+          el.dataset.lsPrevMutedSaved = '1';
+          el.dataset.lsPrevMuted = el.muted ? '1' : '0';
+        }
+        el.muted = true;
+        if (!el.paused) {
+          try {
+            el.pause();
+          } catch {
+            // ignore
+          }
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function restorePageMediaMuteKeepingPaused() {
+    try {
+      const els = document.querySelectorAll('video, audio');
+      for (const el of els) {
+        if (!el.paused) {
+          try {
+            el.pause();
+          } catch {
+            // ignore
+          }
+        }
+        if (el.dataset.lsPrevMutedSaved) {
+          el.muted = el.dataset.lsPrevMuted === '1';
+          delete el.dataset.lsPrevMutedSaved;
+          delete el.dataset.lsPrevMuted;
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  function onMediaAttemptPlay(ev) {
+    if (!localWalkActive || stopSignal) return;
+    const el = ev?.target;
+    if (el && (el.tagName === 'VIDEO' || el.tagName === 'AUDIO')) {
+      if (!el.dataset.lsPrevMutedSaved) {
+        el.dataset.lsPrevMutedSaved = '1';
+        el.dataset.lsPrevMuted = el.muted ? '1' : '0';
+      }
+      el.muted = true;
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  function enableMediaAutoPauseTrap() {
+    pauseAndSilencePageMedia();
+    if (!mediaTrapInstalled) {
+      mediaTrapInstalled = true;
+      document.addEventListener('play', onMediaAttemptPlay, true);
+      document.addEventListener('playing', onMediaAttemptPlay, true);
+      document.addEventListener('loadeddata', onMediaAttemptPlay, true);
+    }
+  }
+
+  function disableMediaAutoPauseTrap() {
+    if (mediaTrapInstalled) {
+      mediaTrapInstalled = false;
+      document.removeEventListener('play', onMediaAttemptPlay, true);
+      document.removeEventListener('playing', onMediaAttemptPlay, true);
+      document.removeEventListener('loadeddata', onMediaAttemptPlay, true);
+    }
+    restorePageMediaMuteKeepingPaused();
   }
 
   function cleanTitle(raw, suffixRe) {
@@ -520,41 +619,52 @@
     return next;
   }
 
-  async function waitForTrackChange(prevKey, prevTitle) {
+  async function waitForTrackChange(prevKey, prevTitle, runId) {
     const deadline = Date.now() + 11000;
     while (Date.now() < deadline) {
+      if (isRunCancelled(runId)) return { stopped: true, track: null };
+      pauseAndSilencePageMedia();
       const curJob = await readJob();
-      if (!curJob?.running || curJob.stopRequested) {
+      if (isRunCancelled(runId) || !curJob?.running || curJob.stopRequested) {
         return { stopped: true, track: null };
       }
       const next = detectTrack();
       const nextKey = makeTrackKey(next);
       if (next && nextKey && nextKey !== prevKey) {
-        // Wait for SPA title/channel DOM to settle so titleHint is the NEW song's title (not previous song's)
+        // Wait for SPA title/channel DOM to settle while keeping media paused & silent!
         const titleDeadline = Date.now() + 3200;
         while (Date.now() < titleDeadline) {
+          if (isRunCancelled(runId)) return { stopped: true, track: null };
+          pauseAndSilencePageMedia();
           const checkJob = await readJob();
-          if (!checkJob?.running || checkJob.stopRequested) {
+          if (isRunCancelled(runId) || !checkJob?.running || checkJob.stopRequested) {
             return { stopped: true, track: null };
           }
           const settled = detectTrack();
           if (settled && settled.titleHint && settled.titleHint !== prevTitle) {
-            await sleep(550);
+            const ok = await sleepCancelable(480, runId);
+            pauseAndSilencePageMedia();
+            if (!ok) return { stopped: true, track: null };
             return { stopped: false, track: detectTrack() || settled };
           }
-          await sleep(260);
+          const ok2 = await sleepCancelable(220, runId);
+          if (!ok2) return { stopped: true, track: null };
         }
-        await sleep(550);
+        const ok3 = await sleepCancelable(450, runId);
+        pauseAndSilencePageMedia();
+        if (!ok3) return { stopped: true, track: null };
         return { stopped: false, track: detectTrack() || next };
       }
-      await sleep(320);
+      const ok4 = await sleepCancelable(260, runId);
+      if (!ok4) return { stopped: true, track: null };
     }
     return { stopped: false, track: null };
   }
 
-  async function runPlaylistWalkLoop() {
+  async function runPlaylistWalkLoop(runId) {
     if (localWalkActive) return;
     localWalkActive = true;
+    enableMediaAutoPauseTrap();
 
     try {
       let job = await readJob();
@@ -564,9 +674,11 @@
       }
 
       while (true) {
+        if (isRunCancelled(runId)) return;
+        pauseAndSilencePageMedia();
         job = await readJob();
-        if (!job || !job.running || job.stopRequested) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (isRunCancelled(runId) || !job || !job.running || job.stopRequested) {
+          if (!stopSignal) await finishPlaylistJob(job, 'Stopped by user');
           return;
         }
 
@@ -579,7 +691,6 @@
         const trackKey = makeTrackKey(track);
         const visited = Array.isArray(job.visitedKeys) ? job.visitedKeys : [];
 
-        // Loop detection: if playlist wrapped back to a song we already processed
         if (visited.includes(trackKey)) {
           await finishPlaylistJob(job, 'Finished playlist (looped back to start)');
           return;
@@ -587,137 +698,27 @@
 
         const ctx = detectPlaylistContext();
         const processedNum = (job.processed || 0) + 1;
-        const displayTitle = track.titleHint || track.url;
+        const stepRes = await processSinglePlaylistTrack(
+          job,
+          track,
+          trackKey,
+          visited,
+          processedNum,
+          ctx.total || 0,
+          runId
+        );
+        job = stepRes.job;
 
-        job = {
-          ...job,
-          currentTitle: displayTitle,
-          playlistIndex: ctx.index || processedNum,
-          playlistTotal: ctx.total || 0,
-          statusText: `Checking “${displayTitle}”…`,
-        };
-        await saveJob(job);
-        chrome.runtime
-          .sendMessage({ type: 'SET_PLAYLIST_BADGE', text: String(processedNum), color: '#8b5cf6' })
-          .catch(() => {});
-
-        let skippedThis = false;
-        let failedThis = false;
-
-        // 1. Instant pre-check for exact OR fuzzy-similar song already in LyricStage library
-        if (job.skipDuplicates !== false) {
-          const dupRes = await chrome.runtime.sendMessage({
-            type: 'CHECK_DUPLICATE',
-            payload: track,
-          });
-          if (dupRes?.offline) {
-            await finishPlaylistJob(job, 'Paused — LyricStage PC app went offline');
-            return;
-          }
-          if (dupRes?.ok && dupRes.duplicate) {
-            skippedThis = true;
-            const matchTitle = dupRes.match?.title || 'existing song';
-            const matchReason = dupRes.match?.reason || 'similar song';
-            job = {
-              ...job,
-              processed: processedNum,
-              skipped: (job.skipped || 0) + 1,
-              visitedKeys: [...visited, trackKey],
-              statusText: `Skipped duplicate (matches “${matchTitle}”)`,
-              recentLog: appendLog(job, {
-                status: 'skipped',
-                title: displayTitle,
-                detail: `Already in library as “${matchTitle}” (${matchReason})`,
-              }),
-            };
-            await saveJob(job);
-          }
+        if (stepRes.stopped || isRunCancelled(runId)) {
+          return;
         }
-
-        // Check stop before sending
-        job = await readJob();
-        if (!job?.running || job.stopRequested) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (stepRes.offline) {
+          await finishPlaylistJob(job, 'Paused — LyricStage PC app went offline');
           return;
         }
 
-        // 2. Import song into LyricStage (without stealing browser tab focus)
-        if (!skippedThis) {
-          job = {
-            ...job,
-            statusText: `Adding “${displayTitle}” to LyricStage…`,
-          };
-          await saveJob(job);
-
-          const sendRes = await chrome.runtime.sendMessage({
-            type: 'SEND_TO_LYRICSTAGE',
-            payload: {
-              ...track,
-              autoSync: job.autoSync !== false,
-              skipCaptions: Boolean(job.skipCaptions),
-              skipDuplicate: job.skipDuplicates !== false,
-              fromPlaylist: true,
-              openTab: false,
-            },
-          });
-
-          if (sendRes?.offline) {
-            await finishPlaylistJob(job, 'Paused — LyricStage PC app is offline');
-            return;
-          }
-
-          if (sendRes?.ok && sendRes.skippedDuplicate) {
-            const matchTitle = sendRes.duplicateOf?.title || 'existing song';
-            job = {
-              ...job,
-              processed: processedNum,
-              skipped: (job.skipped || 0) + 1,
-              visitedKeys: [...visited, trackKey],
-              statusText: `Skipped duplicate (matches “${matchTitle}”)`,
-              recentLog: appendLog(job, {
-                status: 'skipped',
-                title: displayTitle,
-                detail: sendRes.message || `Already in library as “${matchTitle}”`,
-              }),
-            };
-            await saveJob(job);
-          } else if (sendRes?.ok) {
-            const savedTitle = sendRes.song?.title || displayTitle;
-            job = {
-              ...job,
-              processed: processedNum,
-              added: (job.added || 0) + 1,
-              visitedKeys: [...visited, trackKey],
-              statusText: `Added “${savedTitle}”`,
-              recentLog: appendLog(job, {
-                status: 'added',
-                title: savedTitle,
-                detail: 'Imported to LyricStage',
-              }),
-            };
-            await saveJob(job);
-          } else {
-            failedThis = true;
-            job = {
-              ...job,
-              processed: processedNum,
-              failed: (job.failed || 0) + 1,
-              visitedKeys: [...visited, trackKey],
-              statusText: `Failed: ${sendRes?.error || 'Could not import'}`,
-              recentLog: appendLog(job, {
-                status: 'error',
-                title: displayTitle,
-                detail: sendRes?.error || 'Import failed',
-              }),
-            };
-            await saveJob(job);
-          }
-        }
-
-        // Check stop & maxSongs limit
         job = await readJob();
-        if (!job?.running || job.stopRequested) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (isRunCancelled(runId) || !job?.running || job.stopRequested) {
           return;
         }
         if (job.maxSongs > 0 && (job.processed || 0) >= job.maxSongs) {
@@ -725,30 +726,29 @@
           return;
         }
 
-        // 3. Advance to Next song in the playlist!
+        // Advance to Next song in the playlist while keeping media paused!
         job = {
           ...job,
-          statusText: failedThis ? 'Skipping to next track…' : 'Moving to next song…',
+          statusText: stepRes.failed ? 'Skipping to next track…' : 'Moving to next song…',
         };
         await saveJob(job);
-        await sleep(skippedThis ? 500 : 850);
+        const okWait = await sleepCancelable(stepRes.skipped ? 420 : 700, runId);
+        if (!okWait) return;
 
         job = await readJob();
-        if (!job?.running || job.stopRequested) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (isRunCancelled(runId) || !job?.running || job.stopRequested) {
           return;
         }
 
+        pauseAndSilencePageMedia();
         const step = advanceToNextTrack();
         if (!step.moved) {
           await finishPlaylistJob(job, step.reason || 'Reached end of playlist');
           return;
         }
 
-        const waited = await waitForTrackChange(trackKey, track.titleHint);
-        if (waited.stopped) {
-          const latest = await readJob();
-          await finishPlaylistJob(latest, 'Stopped by user');
+        const waited = await waitForTrackChange(trackKey, track.titleHint, runId);
+        if (waited.stopped || isRunCancelled(runId)) {
           return;
         }
         if (!waited.track) {
@@ -758,6 +758,7 @@
       }
     } finally {
       localWalkActive = false;
+      disableMediaAutoPauseTrap();
     }
   }
 
@@ -782,7 +783,8 @@
       .catch(() => {});
   }
 
-  async function processSinglePlaylistTrack(job, track, trackKey, visited, processedNum, totalHint = 0) {
+  async function processSinglePlaylistTrack(job, track, trackKey, visited, processedNum, totalHint = 0, runId = activeRunId) {
+    if (isRunCancelled(runId)) return { job, stopped: true };
     const displayTitle = track.titleHint || track.url;
     let nextJob = {
       ...job,
@@ -800,8 +802,11 @@
     if (nextJob.skipDuplicates !== false) {
       const dupRes = await chrome.runtime.sendMessage({
         type: 'CHECK_DUPLICATE',
-        payload: track,
+        payload: { ...track, fromPlaylist: true },
       });
+      if (dupRes?.aborted || isRunCancelled(runId)) {
+        return { job: nextJob, stopped: true };
+      }
       if (dupRes?.offline) {
         return { job: nextJob, offline: true };
       }
@@ -827,7 +832,7 @@
 
     // Check stop before sending
     const latestBeforeSend = await readJob();
-    if (!latestBeforeSend?.running || latestBeforeSend.stopRequested) {
+    if (isRunCancelled(runId) || !latestBeforeSend?.running || latestBeforeSend.stopRequested) {
       return { job: latestBeforeSend, stopped: true };
     }
 
@@ -849,6 +854,10 @@
         openTab: false,
       },
     });
+
+    if (sendRes?.aborted || isRunCancelled(runId)) {
+      return { job: nextJob, stopped: true };
+    }
 
     if (sendRes?.offline) {
       return { job: nextJob, offline: true };
@@ -906,15 +915,16 @@
     return { job: nextJob, failed: true };
   }
 
-  async function runDirectPagePlaylistLoop(directTracks) {
+  async function runDirectPagePlaylistLoop(directTracks, runId) {
     if (localWalkActive) return;
     localWalkActive = true;
+    enableMediaAutoPauseTrap();
     try {
       let job = await readJob();
       for (const track of directTracks) {
+        if (isRunCancelled(runId)) return;
         job = await readJob();
-        if (!job || !job.running || job.stopRequested) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (isRunCancelled(runId) || !job || !job.running || job.stopRequested) {
           return;
         }
         const trackKey = makeTrackKey(track);
@@ -928,33 +938,37 @@
           trackKey,
           visited,
           processedNum,
-          directTracks.length
+          directTracks.length,
+          runId
         );
         job = stepRes.job;
         if (stepRes.offline) {
           await finishPlaylistJob(job, 'Paused — LyricStage PC app went offline');
           return;
         }
-        if (stepRes.stopped) {
-          await finishPlaylistJob(job, 'Stopped by user');
+        if (stepRes.stopped || isRunCancelled(runId)) {
           return;
         }
         if (job.maxSongs > 0 && (job.processed || 0) >= job.maxSongs) {
           await finishPlaylistJob(job, `Reached limit (${job.maxSongs} songs)`);
           return;
         }
-        await sleep(stepRes.skipped ? 180 : 450);
+        const ok = await sleepCancelable(stepRes.skipped ? 180 : 420, runId);
+        if (!ok) return;
       }
-      const doneJob = await readJob();
-      await finishPlaylistJob(doneJob, `Finished playlist (${directTracks.length} tracks checked)`);
+      if (!isRunCancelled(runId)) {
+        const doneJob = await readJob();
+        await finishPlaylistJob(doneJob, `Finished playlist (${directTracks.length} tracks checked)`);
+      }
     } finally {
       localWalkActive = false;
+      disableMediaAutoPauseTrap();
     }
   }
 
   async function startPlaylistExtraction(options = {}) {
     const existing = await readJob();
-    if (existing?.running) {
+    if (existing?.running && localWalkActive) {
       return { ok: false, error: 'Playlist extraction is already running.' };
     }
     const track = detectTrack();
@@ -962,6 +976,11 @@
     if (!track && directTracks.length === 0) {
       return { ok: false, error: 'Open or play a YouTube, YouTube Music, or Suno playlist first.' };
     }
+    stopSignal = false;
+    activeRunId += 1;
+    const runId = activeRunId;
+    enableMediaAutoPauseTrap();
+
     const tabId = await ensureMyTabId();
     const prefs = await chrome.storage.local.get({
       autoSync: true,
@@ -987,31 +1006,42 @@
       currentTitle: track ? track.titleHint || track.url : directTracks[0].titleHint,
       playlistIndex: 0,
       playlistTotal: directTracks.length || 0,
-      statusText: 'Starting playlist extraction…',
+      statusText: 'Paused playback — starting extraction…',
       visitedKeys: [],
       recentLog: [],
     };
     await saveJob(newJob);
     if (!track && directTracks.length > 0) {
-      runDirectPagePlaylistLoop(directTracks);
+      runDirectPagePlaylistLoop(directTracks, runId);
     } else {
-      runPlaylistWalkLoop();
+      runPlaylistWalkLoop(runId);
     }
     return { ok: true, job: newJob };
   }
 
   async function stopPlaylistExtraction() {
-    const existing = await readJob();
-    if (!existing) return { ok: true };
-    const updated = {
-      ...existing,
-      stopRequested: true,
-      running: localWalkActive ? existing.running : false,
-      statusText: 'Stopping…',
-    };
-    await saveJob(updated);
-    if (!localWalkActive) {
-      await finishPlaylistJob(updated, 'Stopped by user');
+    // Synchronous instant halt — cancels loop, unblocks sleeps, releases media trap immediately!
+    stopSignal = true;
+    activeRunId += 1;
+    localWalkActive = false;
+    disableMediaAutoPauseTrap();
+
+    if (cachedJob) {
+      cachedJob = {
+        ...cachedJob,
+        running: false,
+        stopRequested: true,
+        statusText: 'Stopped by user',
+        finishedAt: Date.now(),
+      };
+    }
+    renderPill(detectTrack());
+
+    // Abort any in-flight background HTTP download/check and persist stopped state immediately
+    try {
+      await chrome.runtime.sendMessage({ type: 'STOP_PLAYLIST_JOB' });
+    } catch {
+      if (cachedJob) await saveJob(cachedJob);
     }
     return { ok: true };
   }
@@ -1208,6 +1238,12 @@
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'local' && changes.playlistJob) {
       cachedJob = changes.playlistJob.newValue || null;
+      if (!cachedJob?.running || cachedJob?.stopRequested) {
+        stopSignal = true;
+        activeRunId += 1;
+        localWalkActive = false;
+        disableMediaAutoPauseTrap();
+      }
       renderPill(detectTrack());
     }
   });
@@ -1225,8 +1261,19 @@
         sendResponse(await startPlaylistExtraction(msg.options || {}));
         return;
       }
-      if (msg?.type === 'STOP_PLAYLIST_EXTRACTION') {
-        sendResponse(await stopPlaylistExtraction());
+      if (msg?.type === 'STOP_PLAYLIST_EXTRACTION' || msg?.type === 'FORCE_STOP_PLAYLIST') {
+        stopSignal = true;
+        activeRunId += 1;
+        localWalkActive = false;
+        disableMediaAutoPauseTrap();
+        if (cachedJob) {
+          cachedJob = { ...cachedJob, running: false, stopRequested: true, statusText: 'Stopped by user' };
+        }
+        renderPill(detectTrack());
+        if (msg?.type === 'STOP_PLAYLIST_EXTRACTION') {
+          await chrome.runtime.sendMessage({ type: 'STOP_PLAYLIST_JOB' }).catch(() => {});
+        }
+        sendResponse({ ok: true });
         return;
       }
       sendResponse({ ok: false });
@@ -1240,7 +1287,11 @@
     refresh();
     // Auto-resume playlist extraction if the tab reloaded while walking a playlist
     if (job?.running && !job.stopRequested && job.tabId && myTabId && job.tabId === myTabId) {
-      setTimeout(() => runPlaylistWalkLoop(), 900);
+      stopSignal = false;
+      activeRunId += 1;
+      const runId = activeRunId;
+      enableMediaAutoPauseTrap();
+      setTimeout(() => runPlaylistWalkLoop(runId), 850);
     }
   }
 
