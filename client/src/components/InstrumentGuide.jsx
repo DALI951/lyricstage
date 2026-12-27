@@ -279,7 +279,13 @@ function TabStripSvg({ strings, phraseNotes = [], activeNoteIdx = -1, mapFn, gro
 
   return (
     <div className="inst-tab-wrap">
-      <svg viewBox={`0 0 ${svgW} ${svgH}`} width="100%" height={svgH} className="inst-tab-svg">
+      <svg
+        viewBox={`0 0 ${svgW} ${svgH}`}
+        width="100%"
+        height={svgH}
+        preserveAspectRatio="xMinYMid meet"
+        className="inst-tab-svg"
+      >
         {displayStrings.map((st, rowIdx) => {
           const y = topPad + rowIdx * rowGap;
           return (

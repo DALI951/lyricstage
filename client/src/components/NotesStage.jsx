@@ -927,10 +927,8 @@ export default function NotesStage({
               const deg = getChordScaleDegree(item.chord, song?.musicalKey || '');
               const isCurrent =
                 activeIdx >= 0 &&
-                (noteCues[activeIdx]?.chord || '').trim() === item.chord &&
-                (pIdx === chordProgression.length - 1 ||
-                  activeIdx >= item.cueIndex &&
-                    activeIdx < (chordProgression[pIdx + 1]?.cueIndex ?? noteCues.length));
+                activeIdx >= item.cueIndex &&
+                activeIdx < (chordProgression[pIdx + 1]?.cueIndex ?? noteCues.length);
               return (
                 <button
                   key={`${item.chord}-${item.cueIndex}`}
