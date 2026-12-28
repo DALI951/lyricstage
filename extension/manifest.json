@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "LyricStage Sender — YouTube & Suno",
-  "version": "2.8.7",
+  "version": "2.8.8",
   "description": "One-click send any Suno AI song or YouTube video — or auto-extract an entire playing playlist while skipping exact & similar duplicate songs already in your LyricStage library.",
   "permissions": [
     "activeTab",

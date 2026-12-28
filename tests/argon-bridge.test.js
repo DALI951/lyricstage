@@ -276,8 +276,60 @@ test('Argon App Bridge binds 127.0.0.1:0, writes manifest atomically, enforces a
     assert.equal(broadcastLog.at(-1)?.command, 'setAudioDsp');
     assert.equal(broadcastLog.at(-1)?.eqPreset, 'vocal');
 
-    assert.ok(ARGON_COMMANDS.length >= 40, 'Full command suite should expose 40+ commands');
+    assert.ok(ARGON_COMMANDS.length >= 65, 'Total Control v2.0 should expose 65+ commands');
     assert.equal(manifest.commands.find((c) => c.name === 'delete_playlist')?.risk, 'confirm');
+    assert.equal(manifest.commands.find((c) => c.name === 'update_song_lyrics')?.risk, 'confirm');
+
+    // 8.6 Total Control v2.0 commands: queue, EQ, tempo/pitch, ab loop, modal, layout, navigate_to_lyric_line, song details, musical notes
+    const qRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'get_queue', args: {} }),
+    });
+    assert.equal(qRes.status, 200);
+    assert.equal((await qRes.json()).ok, true);
+
+    const eqRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'set_equalizer', args: { preset: 'bass', gains: [4, 2, 0, 1, 2] } }),
+    });
+    assert.equal(eqRes.status, 200);
+    assert.deepEqual(broadcastLog.at(-1)?.eqGains, [4, 2, 0, 1, 2]);
+
+    const navRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'navigate_to_lyric_line', args: { phrase: 'midnight echo' } }),
+    });
+    assert.equal(navRes.status, 200);
+    const navJson = await navRes.json();
+    assert.equal(navJson.data.lineIndex, 0);
+    assert.equal(broadcastLog.at(-1)?.command, 'seek');
+
+    const modalRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'open_modal', args: { modal: 'audio_studio' } }),
+    });
+    assert.equal(modalRes.status, 200);
+    assert.equal(broadcastLog.at(-1)?.panel, 'audio_studio');
+
+    const studioStateRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'get_audio_studio_state', args: {} }),
+    });
+    assert.equal(studioStateRes.status, 200);
+    assert.equal((await studioStateRes.json()).ok, true);
+
+    const notesRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${bridge.token}` },
+      body: JSON.stringify({ command: 'get_musical_notes', args: { songId: 'song_2' } }),
+    });
+    assert.equal(notesRes.status, 200);
+    assert.equal((await notesRes.json()).data.noteCues.length, 1);
 
     // 9. Validation error -> 400
     const badRes = await fetch(`${bridge.baseUrl}/argon/execute`, {

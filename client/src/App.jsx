@@ -864,9 +864,15 @@ export default function App() {
         } else if (c === 'setOffset' && Number.isFinite(Number(data.offsetMs))) {
           remoteCmdRef.current.setOffset?.(Number(data.offsetMs));
         } else if (c === 'manageQueue') {
-          remoteCmdRef.current.manageQueue?.(data.action, data.songId);
+          remoteCmdRef.current.manageQueue?.(data);
         } else if (c === 'setAudioDsp') {
           remoteCmdRef.current.setAudioDsp?.(data);
+        } else if (c === 'openPoster') {
+          remoteCmdRef.current.openPoster?.(data.lineIndices);
+        } else if (c === 'recordStudioControl' && typeof data.action === 'string') {
+          remoteCmdRef.current.recordStudioControl?.(data.action);
+        } else if (c === 'setVisualizer' && typeof data.style === 'string') {
+          remoteCmdRef.current.setVisualizer?.(data.style);
         } else if (c === 'settingsUpdated' && data.patch && typeof data.patch === 'object') {
           remoteCmdRef.current.settingsUpdated?.(data.patch);
         } else if (c === 'adjustOffset' && Number.isFinite(Number(data.delta))) {
@@ -1865,7 +1871,18 @@ export default function App() {
           vocalRemoval,
           stemMode,
           hasStems: Boolean(deckSong?.stems?.instrumentalUrl),
+          stemGuideLevel,
+          eqPreset,
+          eqGains,
+          reverbMix,
+          stereoWidth,
+          loudnessNorm,
+          crossfadeSec,
+          smartSilenceTrim,
           playbackRate,
+          pitchSemitones,
+          loopA,
+          loopB,
           syncOffsetMs: deckSong?.syncOffsetMs || 0,
           primaryTrack,
           secondaryTrack,
@@ -2087,19 +2104,36 @@ export default function App() {
       applyUpdatedSong({ ...target, syncOffsetMs: clamped });
       api.updateSong(target.id, { syncOffsetMs: clamped }).catch(() => {});
     },
-    manageQueue: (action, songId) => {
+    manageQueue: (data) => {
+      const action = data?.action;
       if (action === 'clear') {
         commitQueue((prev) => clearUpcomingQueue(prev));
-      } else if (action === 'play_next' && songId) {
-        commitQueue((prev) => insertQueueNext(prev, songId));
-      } else if (action === 'add' && songId) {
-        commitQueue((prev) => enqueueSongs(prev, [songId]));
+      } else if (action === 'play_next' && data?.songId) {
+        commitQueue((prev) => insertQueueNext(prev, data.songId));
+      } else if (action === 'add' && data?.songId) {
+        commitQueue((prev) => enqueueSongs(prev, [data.songId]));
+      } else if (action === 'remove') {
+        commitQueue((prev) => {
+          const idx =
+            typeof data?.index === 'number'
+              ? data.index
+              : data?.songId
+                ? (prev.ids || []).indexOf(data.songId)
+                : -1;
+          return idx >= 0 ? removeQueueAt(prev, idx) : prev;
+        });
+      } else if (action === 'reorder' && typeof data?.fromIndex === 'number' && typeof data?.toIndex === 'number') {
+        commitQueue((prev) => moveQueueItem(prev, data.fromIndex, data.toIndex));
       }
     },
     setAudioDsp: (data) => {
       if (typeof data.eqPreset === 'string' && EQ_PRESETS[data.eqPreset]) {
         setEqPreset(data.eqPreset);
         setEqGains([...EQ_PRESETS[data.eqPreset].gains]);
+      }
+      if (Array.isArray(data.eqGains) && data.eqGains.length === 5) {
+        setEqPreset('custom');
+        setEqGains(data.eqGains.map((n) => Math.max(-12, Math.min(12, Number(n) || 0))));
       }
       if (Number.isFinite(Number(data.reverbMix))) {
         setReverbMix(Math.max(0, Math.min(1, Number(data.reverbMix))));
@@ -2111,6 +2145,27 @@ export default function App() {
       if (Number.isFinite(Number(data.crossfadeSec))) setCrossfadeSec(Math.max(0, Math.min(10, Math.round(Number(data.crossfadeSec)))));
       if (typeof data.smartSilenceTrim === 'boolean') setSmartSilenceTrim(data.smartSilenceTrim);
       if (Number.isFinite(Number(data.stemGuideLevel))) setStemGuideLevel(Math.max(0, Math.min(1, Number(data.stemGuideLevel))));
+    },
+    openPoster: (lineIndices) => {
+      if (Array.isArray(lineIndices) && lineIndices.length > 0) {
+        const target = activeSong || playingSongRef.current;
+        const cueIds = lineIndices.map((idx) => target?.cues?.[idx]?.id).filter(Boolean);
+        setPosterInitialCueIds(cueIds.length ? cueIds : null);
+      } else {
+        setPosterInitialCueIds(null);
+      }
+      setPosterOpen(true);
+    },
+    recordStudioControl: (action) => {
+      setRecordOpen(true);
+      setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('lyricstage:record-studio', { detail: { action } }));
+      }, 150);
+    },
+    setVisualizer: (style) => {
+      const target = activeSong || playingSongRef.current;
+      if (!target) return;
+      applyUpdatedSong({ ...target, mood: { ...(target.mood || {}), visualizer: style } });
     },
     settingsUpdated: (patch) => {
       setSettings((prev) => (prev ? { ...prev, ...patch } : prev));

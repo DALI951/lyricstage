@@ -208,7 +208,7 @@
     <header>
       <h1>LyricStage — Argon App Bridge (v1.0)</h1>
       <p class="subtitle">
-        Complete reference of all 42 local commands exposed natively by LyricStage for full Argon control.
+        Complete reference of all 78 local commands (Total Control v2.0) exposed natively by LyricStage for full Argon control.
       </p>
       <div class="meta-grid">
         <div class="meta-card">
@@ -242,505 +242,2491 @@
 
   <script>
     const COMMANDS = [
-      // 1. Utility & Window
+  {
+    "category": "1. Utility & Window",
+    "name": "focus_window",
+    "risk": "safe",
+    "description": "Restore, unminimize, and bring the LyricStage main window to the foreground.",
+    "params": [],
+    "example": {
+      "command": "focus_window",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "1. Utility & Window",
+    "name": "get_status",
+    "risk": "safe",
+    "description": "Get full live LyricStage state: now-playing track, playback position, active lyric line, volume, DSP, queue summary, library counts, and any active background tasks.",
+    "params": [],
+    "example": {
+      "command": "get_status",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "1. Utility & Window",
+    "name": "cancel_task",
+    "risk": "safe",
+    "description": "Immediately cancel any active background task (library lyrics rescan, URL import, karaoke video export, or stem separation) and clean up partial temp files safely.",
+    "params": [],
+    "example": {
+      "command": "cancel_task",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "1. Utility & Window",
+    "name": "toggle_fullscreen",
+    "risk": "safe",
+    "description": "Enter, exit, or toggle fullscreen mode in LyricStage.",
+    "params": [
       {
-        category: "1. Utility & Window",
-        name: "focus_window",
-        risk: "safe",
-        description: "Restore, unminimize, and bring the LyricStage main window to the foreground.",
-        params: [],
-        example: { command: "focus_window", args: {}, focus: true }
-      },
-      {
-        category: "1. Utility & Window",
-        name: "get_status",
-        risk: "safe",
-        description: "Get full live LyricStage state: now-playing track, playback position, active lyric line, volume, DSP, library counts, and any active background tasks.",
-        params: [],
-        example: { command: "get_status", args: {}, focus: false }
-      },
-      {
-        category: "1. Utility & Window",
-        name: "cancel_task",
-        risk: "safe",
-        description: "Immediately cancel any active background task (such as library lyrics rescan or an in-progress URL import) without corrupting existing songs.",
-        params: [],
-        example: { command: "cancel_task", args: {}, focus: false }
-      },
-      {
-        category: "1. Utility & Window",
-        name: "toggle_fullscreen",
-        risk: "safe",
-        description: "Enter, exit, or toggle fullscreen mode in LyricStage.",
-        params: [
-          { name: "enabled", type: "boolean", required: false, desc: "True to enter fullscreen, false to exit; omit to toggle." }
-        ],
-        example: { command: "toggle_fullscreen", args: { enabled: true }, focus: true }
-      },
-
-      // 2. UI Navigation, Modals & Panels
-      {
-        category: "2. UI Navigation, Modals & Panels",
-        name: "set_panel",
-        risk: "safe",
-        description: "Open, close, or toggle any modal, drawer, or UI panel in LyricStage (settings, add_song, edit_song, audio_studio, queue, insights, poster, record_studio, video_export, tv_cast, stats, command_palette, mood_picker, sidebar, focus_mode, or all to close every modal).",
-        params: [
-          { name: "panel", type: "\"settings\" | \"add_song\" | \"edit_song\" | \"audio_studio\" | \"queue\" | \"insights\" | \"poster\" | \"record_studio\" | \"video_export\" | \"tv_cast\" | \"stats\" | \"command_palette\" | \"mood_picker\" | \"sidebar\" | \"focus_mode\" | \"all\"", required: true, desc: "Which panel, modal, or drawer to control." },
-          { name: "action", type: "\"open\" | \"close\" | \"toggle\"", required: false, desc: "Action to perform (default \"open\")." }
-        ],
-        example: { command: "set_panel", args: { panel: "settings", action: "open" }, focus: true }
-      },
-      {
-        category: "2. UI Navigation, Modals & Panels",
-        name: "select_song",
-        risk: "safe",
-        description: "Select and view a song on the stage by songId or query (optionally starting playback).",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID." },
-          { name: "query", type: "string", required: false, desc: "Song title or artist query." },
-          { name: "play", type: "boolean", required: false, desc: "Whether to also start playing the song (default false)." }
-        ],
-        example: { command: "select_song", args: { query: "Midnight Echo", play: false }, focus: true }
-      },
-      {
-        category: "2. UI Navigation, Modals & Panels",
-        name: "set_display_mode",
-        risk: "safe",
-        description: "Switch LyricStage stage display mode (lyrics/notes/both), layout view (stage/subtitle), lyric language tracks, sheet music view (staff/bars), or instrument guide (sheet/piano/guitar/ukulele/bass/violin).",
-        params: [
-          { name: "stageMode", type: "\"lyrics\" | \"notes\" | \"both\"", required: false, desc: "Stage content display mode." },
-          { name: "viewMode", type: "\"stage\" | \"subtitle\"", required: false, desc: "Layout view mode." },
-          { name: "primaryTrack", type: "string", required: false, desc: "Primary lyric track (original, english, phonetic, or lang:<code>)." },
-          { name: "secondaryTrack", type: "string", required: false, desc: "Secondary dual-line track (none, original, english, phonetic, or lang:<code>)." },
-          { name: "notesView", type: "\"staff\" | \"bars\"", required: false, desc: "Musical notes renderer: 5-line sheet staff or pitch bars." },
-          { name: "instrument", type: "\"sheet\" | \"piano\" | \"guitar\" | \"ukulele\" | \"bass\" | \"violin\"", required: false, desc: "Instrument learning studio mode." }
-        ],
-        example: { command: "set_display_mode", args: { stageMode: "both", notesView: "staff", instrument: "piano" }, focus: true }
-      },
-
-      // 3. Playback, Queue & Practice Controls
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "play_song",
-        risk: "safe",
-        description: "Play a song in LyricStage by its exact songId or by searching title/artist with query.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID from list_songs or search_lyrics." },
-          { name: "query", type: "string", required: false, desc: "Song title or artist search query if songId is not known." },
-          { name: "startSec", type: "number", required: false, desc: "Optional start position in seconds." }
-        ],
-        example: { command: "play_song", args: { query: "Midnight Echo", startSec: 0 }, focus: true }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "playback_control",
-        risk: "safe",
-        description: "Control media playback in LyricStage (play, pause, toggle, next, prev).",
-        params: [
-          { name: "action", type: "\"play\" | \"pause\" | \"toggle\" | \"next\" | \"prev\"", required: true, desc: "Playback transport action to perform." }
-        ],
-        example: { command: "playback_control", args: { action: "toggle" }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "seek",
-        risk: "safe",
-        description: "Seek the currently playing song to an absolute timestamp (seconds) or relative offset (deltaSec, e.g. +10 or -10).",
-        params: [
-          { name: "seconds", type: "number", required: false, desc: "Absolute playback position in seconds (>= 0)." },
-          { name: "deltaSec", type: "number", required: false, desc: "Relative seek offset in seconds (e.g. 10 or -10)." }
-        ],
-        example: { command: "seek", args: { deltaSec: 15 }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "set_volume",
-        risk: "safe",
-        description: "Set playback volume (0-100 or 0.0-1.0) and/or mute state.",
-        params: [
-          { name: "volume", type: "number", required: false, desc: "Volume level (0 to 100, or 0.0 to 1.0)." },
-          { name: "muted", type: "boolean", required: false, desc: "Whether to mute or unmute playback." }
-        ],
-        example: { command: "set_volume", args: { volume: 75, muted: false }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "set_playback_modes",
-        risk: "safe",
-        description: "Configure shuffle, repeat mode, Auto-DJ radio, playback speed (0.5x-2.0x), and pitch/key shift (-6 to +6 semitones).",
-        params: [
-          { name: "shuffle", type: "boolean", required: false, desc: "Enable or disable shuffle." },
-          { name: "repeatMode", type: "\"off\" | \"all\" | \"one\"", required: false, desc: "Repeat mode." },
-          { name: "autoDj", type: "boolean", required: false, desc: "Enable or disable Auto-DJ mood/BPM radio." },
-          { name: "playbackRate", type: "number", required: false, desc: "Playback speed multiplier (0.5 to 2.0, e.g. 0.75 for slow practice)." },
-          { name: "pitchSemitones", type: "number", required: false, desc: "Key/pitch shift in semitones (-6 to +6)." }
-        ],
-        example: { command: "set_playback_modes", args: { playbackRate: 0.75, repeatMode: "one" }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "set_practice_loop",
-        risk: "safe",
-        description: "Set or clear an A-B practice loop on the current song.",
-        params: [
-          { name: "action", type: "\"set_a\" | \"set_b\" | \"set_range\" | \"clear\"", required: true, desc: "Loop action." },
-          { name: "startSec", type: "number", required: false, desc: "Loop start in seconds." },
-          { name: "endSec", type: "number", required: false, desc: "Loop end in seconds." }
-        ],
-        example: { command: "set_practice_loop", args: { action: "set_range", startSec: 30, endSec: 55 }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "set_sleep_timer",
-        risk: "safe",
-        description: "Set or cancel the playback sleep timer (off, timed in minutes, or stop at end of current song).",
-        params: [
-          { name: "mode", type: "\"off\" | \"timed\" | \"end\"", required: true, desc: "Sleep timer mode." },
-          { name: "minutes", type: "number", required: false, desc: "Duration in minutes when mode is \"timed\" (e.g. 15, 30, 60)." }
-        ],
-        example: { command: "set_sleep_timer", args: { mode: "timed", minutes: 30 }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "adjust_sync_offset",
-        risk: "safe",
-        description: "Nudge or set the lyric sync offset (in milliseconds) for the active song.",
-        params: [
-          { name: "deltaMs", type: "number", required: false, desc: "Relative offset adjustment in milliseconds (e.g. -250 or +250)." },
-          { name: "offsetMs", type: "number", required: false, desc: "Exact offset in milliseconds (-15000 to +15000)." }
-        ],
-        example: { command: "adjust_sync_offset", args: { deltaMs: -150 }, focus: false }
-      },
-      {
-        category: "3. Playback, Queue & Practice Controls",
-        name: "manage_queue",
-        risk: "safe",
-        description: "Add a song to Play Next, append to Up Next queue, or clear upcoming queue.",
-        params: [
-          { name: "action", type: "\"play_next\" | \"add\" | \"clear\"", required: true, desc: "Queue action." },
-          { name: "songId", type: "string", required: false, desc: "Song ID (for play_next or add)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query if songId is omitted." }
-        ],
-        example: { command: "manage_queue", args: { action: "play_next", query: "Solar Flare" }, focus: false }
-      },
-
-      // 4. Audio Studio & DSP
-      {
-        category: "4. Audio Studio & DSP",
-        name: "set_vocal_remover",
-        risk: "safe",
-        description: "Adjust the real-time karaoke vocal remover amount (0-100), AI stem mode (original/instrumental/vocals), or guide vocals blend (0-100).",
-        params: [
-          { name: "amount", type: "number", required: false, desc: "Vocal removal intensity from 0 to 100 (or 0.0 to 1.0)." },
-          { name: "stemMode", type: "\"original\" | \"mix\" | \"instrumental\" | \"vocals\"", required: false, desc: "AI stem playback mode." },
-          { name: "guideVocals", type: "number", required: false, desc: "Guide vocals blend level from 0 to 100." }
-        ],
-        example: { command: "set_vocal_remover", args: { amount: 85 }, focus: false }
-      },
-      {
-        category: "4. Audio Studio & DSP",
-        name: "set_audio_dsp",
-        risk: "safe",
-        description: "Control Audio Studio DSP effects: EQ preset, reverb, stereo stage width, loudness normalizer, crossfade, and smart outro silence trim.",
-        params: [
-          { name: "eqPreset", type: "\"flat\" | \"bass\" | \"vocal\" | \"warm\" | \"bright\" | \"club\"", required: false, desc: "5-band EQ preset." },
-          { name: "reverbMix", type: "number", required: false, desc: "Reverb mix (0 to 100)." },
-          { name: "stereoWidth", type: "number", required: false, desc: "Stereo stage width percentage (0 to 160)." },
-          { name: "loudnessNorm", type: "boolean", required: false, desc: "Auto-level loudness normalizer." },
-          { name: "crossfadeSec", type: "number", required: false, desc: "Track crossfade duration (0, 2, 4, or 6)." },
-          { name: "smartSilenceTrim", type: "boolean", required: false, desc: "Smart trailing outro silence trim." }
-        ],
-        example: { command: "set_audio_dsp", args: { eqPreset: "vocal", reverbMix: 25, loudnessNorm: true }, focus: false }
-      },
-      {
-        category: "4. Audio Studio & DSP",
-        name: "separate_stems",
-        risk: "safe",
-        description: "Start local AI Demucs vocal/instrumental stem separation for a song (defaults to the currently playing song).",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (optional — defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query if songId is omitted." }
-        ],
-        example: { command: "separate_stems", args: {}, focus: true }
-      },
-
-      // 5. AI Lyrics, Languages, Notes, Mood & Insights
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "translate_song",
-        risk: "safe",
-        description: "Generate a new language translation (e.g. English, Arabic, French, Spanish, Japanese, Korean, German, etc.) or phonetic sing-along track for a song and display it live.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query if songId is omitted." },
-          { name: "mode", type: "\"english\" | \"phonetic\" | \"translate\"", required: false, desc: "Track mode." },
-          { name: "targetLang", type: "string", required: false, desc: "Target language code (en, ar, fr, es, de, ja, ko, pt, it, tr, ru, hi, zh-Hans)." },
-          { name: "force", type: "boolean", required: false, desc: "Force regenerate even if cached." },
-          { name: "display", type: "boolean", required: false, desc: "Immediately switch stage to show the generated track (default true)." }
-        ],
-        example: { command: "translate_song", args: { mode: "translate", targetLang: "ar", display: true }, focus: true }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "sync_song_lyrics",
-        risk: "safe",
-        description: "Run Gemini AI lyric, word-level timing, and musical note sync on a song (defaults to active/playing song).",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." }
-        ],
-        example: { command: "sync_song_lyrics", args: {}, focus: true }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "generate_song_notes",
-        risk: "safe",
-        description: "Generate AI-synced musical notes, chords, key, and BPM for a song and optionally switch to Notes mode.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." },
-          { name: "showNotes", type: "boolean", required: false, desc: "Switch stage to notes/both once generated (default true)." }
-        ],
-        example: { command: "generate_song_notes", args: { showNotes: true }, focus: true }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "auto_align_song",
-        risk: "safe",
-        description: "Run free variable-tempo acoustic timing lock on a song to align lyrics tightly to real vocals.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." }
-        ],
-        example: { command: "auto_align_song", args: {}, focus: false }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "fetch_song_lyrics",
-        risk: "safe",
-        description: "Fetch synced lyrics from embedded tags or lyric databases for a song.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." }
-        ],
-        example: { command: "fetch_song_lyrics", args: {}, focus: false }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "get_song_insights",
-        risk: "safe",
-        description: "Generate or retrieve AI song insights (meaning, story, themes, mood) for a song and optionally open the Insights modal.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." },
-          { name: "openModal", type: "boolean", required: false, desc: "Also open the Insights modal in the UI (default true)." }
-        ],
-        example: { command: "get_song_insights", args: { openModal: true }, focus: true }
-      },
-      {
-        category: "5. AI Lyrics, Languages, Notes, Mood & Insights",
-        name: "set_song_mood",
-        risk: "safe",
-        description: "Change a song's visual mood backdrop by applying a preset or generating a custom AI mood theme.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." },
-          { name: "presetId", type: "string", required: false, desc: "Mood preset ID (e.g. midnight, neon, sunset, cyber, velvet)." },
-          { name: "useAi", type: "boolean", required: false, desc: "Generate a custom AI mood theme for this song." }
-        ],
-        example: { command: "set_song_mood", args: { useAi: true }, focus: true }
-      },
-
-      // 6. Library, Search, Favorites & Playlists
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "list_songs",
-        risk: "safe",
-        description: "List songs in the LyricStage library, optionally filtered by query, playlistId, or favoritesOnly.",
-        params: [
-          { name: "query", type: "string", required: false, desc: "Filter matching title, artist, mood, or tags." },
-          { name: "playlistId", type: "string", required: false, desc: "Filter by playlist ID." },
-          { name: "favoritesOnly", type: "boolean", required: false, desc: "Return only favorited songs." },
-          { name: "limit", type: "number", required: false, desc: "Max results (default 25, max 100)." }
-        ],
-        example: { command: "list_songs", args: { favoritesOnly: true, limit: 20 }, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "search_lyrics",
-        risk: "safe",
-        description: "Search across all songs for matching lyrics, titles, or artists.",
-        params: [
-          { name: "query", type: "string", required: true, desc: "Lyric phrase, title, or artist." },
-          { name: "limit", type: "number", required: false, desc: "Max results (default 15, max 50)." }
-        ],
-        example: { command: "search_lyrics", args: { query: "midnight" }, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "toggle_favorite",
-        risk: "safe",
-        description: "Mark or unmark a song as a favorite (defaults to active/playing song).",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." },
-          { name: "favorite", type: "boolean", required: false, desc: "Explicit true/false; omit to toggle." }
-        ],
-        example: { command: "toggle_favorite", args: { favorite: true }, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "edit_song_metadata",
-        risk: "safe",
-        description: "Update a song's title, artist, style tags, BPM, or musical key.",
-        params: [
-          { name: "songId", type: "string", required: false, desc: "Exact song ID (defaults to active/playing song)." },
-          { name: "query", type: "string", required: false, desc: "Song title/artist query." },
-          { name: "title", type: "string", required: false, desc: "New song title." },
-          { name: "artist", type: "string", required: false, desc: "New artist name." },
-          { name: "styleTags", type: "string", required: false, desc: "Comma-separated style tags." },
-          { name: "bpm", type: "number", required: false, desc: "Tempo in BPM." },
-          { name: "musicalKey", type: "string", required: false, desc: "Musical key (e.g. C minor)." }
-        ],
-        example: { command: "edit_song_metadata", args: { bpm: 120, musicalKey: "A minor" }, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "list_playlists",
-        risk: "safe",
-        description: "List all playlists in the LyricStage library with their song counts.",
-        params: [],
-        example: { command: "list_playlists", args: {}, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "play_playlist",
-        risk: "safe",
-        description: "Load and start playing a playlist by playlistId or playlist name.",
-        params: [
-          { name: "playlistId", type: "string", required: false, desc: "Exact playlist ID." },
-          { name: "name", type: "string", required: false, desc: "Playlist name (case-insensitive substring match)." },
-          { name: "shuffle", type: "boolean", required: false, desc: "Whether to shuffle the playlist." }
-        ],
-        example: { command: "play_playlist", args: { name: "Favorites", shuffle: true }, focus: true }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "manage_playlist",
-        risk: "safe",
-        description: "Create a playlist, rename a playlist, or add/remove a song from a playlist.",
-        params: [
-          { name: "action", type: "\"create\" | \"rename\" | \"add_song\" | \"remove_song\"", required: true, desc: "Playlist action." },
-          { name: "playlistId", type: "string", required: false, desc: "Existing playlist ID." },
-          { name: "name", type: "string", required: false, desc: "Playlist name." },
-          { name: "songId", type: "string", required: false, desc: "Song ID (defaults to active/playing song)." },
-          { name: "songQuery", type: "string", required: false, desc: "Song query if songId omitted." }
-        ],
-        example: { command: "manage_playlist", args: { action: "create", name: "Late Night Vibes" }, focus: false }
-      },
-      {
-        category: "6. Library, Search, Favorites & Playlists",
-        name: "delete_playlist",
-        risk: "confirm",
-        description: "Permanently delete a playlist by playlistId or name (songs in the library are kept).",
-        params: [
-          { name: "playlistId", type: "string", required: false, desc: "Exact playlist ID." },
-          { name: "name", type: "string", required: false, desc: "Playlist name." }
-        ],
-        example: { command: "delete_playlist", args: { name: "Old Mix" }, focus: false }
-      },
-
-      // 7. Import, Rescan, Settings & Cloud Sync
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "import_url",
-        risk: "safe",
-        description: "Import a song from a YouTube or Suno URL into LyricStage with duplicate checking and optional AI lyric sync.",
-        params: [
-          { name: "url", type: "string", required: true, desc: "YouTube or Suno song URL." },
-          { name: "autoSync", type: "boolean", required: false, desc: "Run AI lyric & note sync after import (default true)." },
-          { name: "playAfterImport", type: "boolean", required: false, desc: "Start playing immediately after import (default false)." }
-        ],
-        example: { command: "import_url", args: { url: "https://www.youtube.com/watch?v=...", autoSync: true, playAfterImport: true }, focus: true }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "import_pasted_lyrics",
-        risk: "safe",
-        description: "Create a new song in LyricStage directly from pasted lyrics text.",
-        params: [
-          { name: "title", type: "string", required: true, desc: "Song title." },
-          { name: "artist", type: "string", required: false, desc: "Artist name." },
-          { name: "rawLyrics", type: "string", required: true, desc: "Full lyrics text." },
-          { name: "bpm", type: "number", required: false, desc: "Optional tempo in BPM." }
-        ],
-        example: { command: "import_pasted_lyrics", args: { title: "My Song", rawLyrics: "[Verse 1]\nHello world..." }, focus: true }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "start_library_rescan",
-        risk: "safe",
-        description: "Start a background library lyrics rescan across songs (cancellable via cancel_task).",
-        params: [
-          { name: "scope", type: "\"outdated\" | \"all\" | \"ai_asr\" | \"missing\"", required: false, desc: "Which songs to include (default outdated)." },
-          { name: "mode", type: "\"ai_full\" | \"free_smart\" | \"realign_only\"", required: false, desc: "Upgrade mode (default ai_full)." },
-          { name: "protectManual", type: "boolean", required: false, desc: "Skip manually edited/tap-synced songs (default true)." }
-        ],
-        example: { command: "start_library_rescan", args: { scope: "outdated", mode: "ai_full", protectManual: true }, focus: false }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "get_settings",
-        risk: "safe",
-        description: "Read current non-secret LyricStage settings (model, default view/stage mode, default language, low-end mode, font scale, auto-translate, etc.).",
-        params: [],
-        example: { command: "get_settings", args: {}, focus: false }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "update_settings",
-        risk: "safe",
-        description: "Update LyricStage settings live (lowEndMode, fontScale, reducedMotion, defaultViewMode, defaultStageDisplayMode, defaultLyricTrack, secondaryLyricTrack, customLang, autoSyncOnImport, autoTranslateOnImport, autoTranslateLang, model, useCoverPalette, subtitleBackdrop, etc.).",
-        params: [
-          { name: "lowEndMode", type: "boolean", required: false, desc: "Toggle Low-End PC Mode." },
-          { name: "fontScale", type: "number", required: false, desc: "Lyric font scale (0.7 to 1.6)." },
-          { name: "reducedMotion", type: "boolean", required: false, desc: "Reduce animations." },
-          { name: "defaultStageDisplayMode", type: "\"lyrics\" | \"notes\" | \"both\"", required: false, desc: "Default stage mode." },
-          { name: "defaultLyricTrack", type: "string", required: false, desc: "Default lyric track." },
-          { name: "autoTranslateOnImport", type: "boolean", required: false, desc: "Auto-translate newly added songs." },
-          { name: "autoTranslateLang", type: "string", required: false, desc: "Target language code for auto-translate." }
-        ],
-        example: { command: "update_settings", args: { lowEndMode: true, fontScale: 1.15 }, focus: false }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "trigger_sync",
-        risk: "safe",
-        description: "Trigger cloud, database, or Google Drive sync now.",
-        params: [
-          { name: "target", type: "\"all\" | \"cloud\" | \"db\" | \"drive\"", required: false, desc: "Which sync backend to run (default \"all\")." }
-        ],
-        example: { command: "trigger_sync", args: { target: "all" }, focus: false }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "get_library_health",
-        risk: "safe",
-        description: "Get library listening statistics, health report, outdated lyric counts, mood distribution, and duplicate groups.",
-        params: [],
-        example: { command: "get_library_health", args: {}, focus: false }
-      },
-      {
-        category: "7. Import, Rescan, Settings & Cloud Sync",
-        name: "delete_song",
-        risk: "confirm",
-        description: "Permanently delete a song and its local media files from the LyricStage library.",
-        params: [
-          { name: "songId", type: "string", required: true, desc: "Exact song ID to delete." }
-        ],
-        example: { command: "delete_song", args: { songId: "song_123" }, focus: false }
+        "name": "enabled",
+        "type": "boolean",
+        "required": false,
+        "desc": "True to enter fullscreen, false to exit; omit to toggle."
       }
-    ];
+    ],
+    "example": {
+      "command": "toggle_fullscreen",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "play_song",
+    "risk": "safe",
+    "description": "Play a song in LyricStage by its exact songId or by searching title/artist with query.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID from list_songs or search_lyrics."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title or artist search query if songId is not known."
+      },
+      {
+        "name": "startSec",
+        "type": "number",
+        "required": false,
+        "desc": "Optional start position in seconds."
+      }
+    ],
+    "example": {
+      "command": "play_song",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "playback_control",
+    "risk": "safe",
+    "description": "Control media playback in LyricStage (play, pause, toggle, next, prev).",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"play\" | \"pause\" | \"toggle\" | \"next\" | \"prev\"",
+        "required": true,
+        "desc": "Playback transport action."
+      }
+    ],
+    "example": {
+      "command": "playback_control",
+      "args": {
+        "action": "play"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "seek",
+    "risk": "safe",
+    "description": "Seek the currently playing song to an absolute timestamp (seconds) or relative offset (deltaSec).",
+    "params": [
+      {
+        "name": "seconds",
+        "type": "number",
+        "required": false,
+        "desc": "Absolute playback position in seconds (>= 0)."
+      },
+      {
+        "name": "deltaSec",
+        "type": "number",
+        "required": false,
+        "desc": "Relative seek offset in seconds (e.g. 10 or -10)."
+      }
+    ],
+    "example": {
+      "command": "seek",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "set_volume",
+    "risk": "safe",
+    "description": "Set playback volume (0-100 or 0.0-1.0) and/or mute state.",
+    "params": [
+      {
+        "name": "volume",
+        "type": "number",
+        "required": false,
+        "desc": "Volume level (0 to 100, or 0.0 to 1.0)."
+      },
+      {
+        "name": "muted",
+        "type": "boolean",
+        "required": false,
+        "desc": "Whether to mute or unmute playback."
+      }
+    ],
+    "example": {
+      "command": "set_volume",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "get_queue",
+    "risk": "safe",
+    "description": "Get the current playback queue, active index, upcoming tracks, and shuffle/repeat/Auto-DJ modes.",
+    "params": [],
+    "example": {
+      "command": "get_queue",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "queue_add",
+    "risk": "safe",
+    "description": "Add a song to the Up Next playback queue (at the end or right after the current song).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query if songId is omitted."
+      },
+      {
+        "name": "position",
+        "type": "\"end\" | \"next\"",
+        "required": false,
+        "desc": "Where to insert the song (default \"end\")."
+      }
+    ],
+    "example": {
+      "command": "queue_add",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "queue_remove",
+    "risk": "safe",
+    "description": "Remove a song from the playback queue by its 0-based index or songId.",
+    "params": [
+      {
+        "name": "index",
+        "type": "number",
+        "required": false,
+        "desc": "0-based index in the playback queue."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Song ID to remove if index is omitted."
+      }
+    ],
+    "example": {
+      "command": "queue_remove",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "queue_reorder",
+    "risk": "safe",
+    "description": "Move a queued track from fromIndex to toIndex in the playback queue.",
+    "params": [
+      {
+        "name": "fromIndex",
+        "type": "number",
+        "required": true,
+        "desc": "Current 0-based queue index."
+      },
+      {
+        "name": "toIndex",
+        "type": "number",
+        "required": true,
+        "desc": "Target 0-based queue index."
+      }
+    ],
+    "example": {
+      "command": "queue_reorder",
+      "args": {
+        "fromIndex": 0,
+        "toIndex": 0
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "queue_clear",
+    "risk": "safe",
+    "description": "Clear all upcoming tracks from the playback queue (keeps the currently playing song).",
+    "params": [],
+    "example": {
+      "command": "queue_clear",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "manage_queue",
+    "risk": "safe",
+    "description": "Manage the Up Next queue (play_next, add, or clear).",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"play_next\" | \"add\" | \"clear\"",
+        "required": true,
+        "desc": "Queue action."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "manage_queue",
+      "args": {
+        "action": "play_next"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "set_playback_modes",
+    "risk": "safe",
+    "description": "Configure shuffle, repeat (\"off\" | \"all\" | \"one\"), Auto-DJ radio, playback speed, and pitch shift.",
+    "params": [
+      {
+        "name": "shuffle",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable or disable shuffle."
+      },
+      {
+        "name": "repeat",
+        "type": "\"off\" | \"all\" | \"one\"",
+        "required": false,
+        "desc": "Repeat mode."
+      },
+      {
+        "name": "repeatMode",
+        "type": "\"off\" | \"all\" | \"one\"",
+        "required": false,
+        "desc": "Alias for repeat."
+      },
+      {
+        "name": "autoDj",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable or disable Auto-DJ mood/BPM radio."
+      },
+      {
+        "name": "playbackRate",
+        "type": "number",
+        "required": false,
+        "desc": "Playback speed multiplier (0.5 to 2.0)."
+      },
+      {
+        "name": "pitchSemitones",
+        "type": "number",
+        "required": false,
+        "desc": "Key/pitch shift in semitones (-6 to +6)."
+      }
+    ],
+    "example": {
+      "command": "set_playback_modes",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "2. Playback, Queue & Auto-DJ",
+    "name": "set_sleep_timer",
+    "risk": "safe",
+    "description": "Set or cancel the playback sleep timer (off, timed in minutes, or stop at end of current song).",
+    "params": [
+      {
+        "name": "mode",
+        "type": "\"off\" | \"timed\" | \"end\"",
+        "required": true,
+        "desc": "Sleep timer mode."
+      },
+      {
+        "name": "minutes",
+        "type": "number",
+        "required": false,
+        "desc": "Duration in minutes when mode is \"timed\"."
+      }
+    ],
+    "example": {
+      "command": "set_sleep_timer",
+      "args": {
+        "mode": "off"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "list_playlists",
+    "risk": "safe",
+    "description": "List all playlists in the LyricStage library with their song counts.",
+    "params": [],
+    "example": {
+      "command": "list_playlists",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "play_playlist",
+    "risk": "safe",
+    "description": "Load and start playing a playlist by playlistId or playlist name.",
+    "params": [
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact playlist ID."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": "Playlist name (case-insensitive substring match)."
+      },
+      {
+        "name": "shuffle",
+        "type": "boolean",
+        "required": false,
+        "desc": "Whether to shuffle the playlist."
+      }
+    ],
+    "example": {
+      "command": "play_playlist",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "create_playlist",
+    "risk": "safe",
+    "description": "Create a new playlist in LyricStage.",
+    "params": [
+      {
+        "name": "name",
+        "type": "string",
+        "required": true,
+        "desc": "Name of the new playlist."
+      }
+    ],
+    "example": {
+      "command": "create_playlist",
+      "args": {
+        "name": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "rename_playlist",
+    "risk": "safe",
+    "description": "Rename an existing playlist by playlistId or currentName.",
+    "params": [
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact playlist ID."
+      },
+      {
+        "name": "currentName",
+        "type": "string",
+        "required": false,
+        "desc": "Current playlist name if playlistId is omitted."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": true,
+        "desc": "New playlist name."
+      }
+    ],
+    "example": {
+      "command": "rename_playlist",
+      "args": {
+        "name": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "add_song_to_playlist",
+    "risk": "safe",
+    "description": "Add a song (defaults to currently playing song) to a playlist.",
+    "params": [
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Target playlist ID."
+      },
+      {
+        "name": "playlistName",
+        "type": "string",
+        "required": false,
+        "desc": "Target playlist name if playlistId is omitted."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query if songId is omitted."
+      }
+    ],
+    "example": {
+      "command": "add_song_to_playlist",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "remove_song_from_playlist",
+    "risk": "safe",
+    "description": "Remove a song (defaults to currently playing song) from a playlist.",
+    "params": [
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Target playlist ID."
+      },
+      {
+        "name": "playlistName",
+        "type": "string",
+        "required": false,
+        "desc": "Target playlist name if playlistId is omitted."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query if songId is omitted."
+      }
+    ],
+    "example": {
+      "command": "remove_song_from_playlist",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "manage_playlist",
+    "risk": "safe",
+    "description": "Create, rename, or add/remove a song from a playlist.",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"create\" | \"rename\" | \"add_song\" | \"remove_song\"",
+        "required": true,
+        "desc": "Playlist action."
+      },
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Existing playlist ID."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": "Playlist name."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Song ID."
+      },
+      {
+        "name": "songQuery",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "manage_playlist",
+      "args": {
+        "action": "create"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "3. Playlist Management",
+    "name": "delete_playlist",
+    "risk": "confirm",
+    "description": "Permanently delete a playlist by playlistId or name (songs in the library are kept).",
+    "params": [
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact playlist ID to delete."
+      },
+      {
+        "name": "name",
+        "type": "string",
+        "required": false,
+        "desc": "Playlist name if playlistId is omitted."
+      }
+    ],
+    "example": {
+      "command": "delete_playlist",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "get_audio_studio_state",
+    "risk": "safe",
+    "description": "Get current Audio Studio state: volume, vocal remover, stem mode, 5-band EQ preset/gains, reverb, stereo width, loudness normalizer, crossfade, tempo/pitch, and A-B loop.",
+    "params": [],
+    "example": {
+      "command": "get_audio_studio_state",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_equalizer",
+    "risk": "safe",
+    "description": "Apply a 5-band EQ preset (\"flat\" | \"bass\" | \"vocal\" | \"warm\" | \"bright\" | \"club\") and/or custom 5-band dB gains ([-12..+12] for 60Hz, 230Hz, 910Hz, 3.6kHz, 12kHz).",
+    "params": [
+      {
+        "name": "preset",
+        "type": "\"flat\" | \"bass\" | \"vocal\" | \"warm\" | \"bright\" | \"club\"",
+        "required": false,
+        "desc": "5-band EQ preset name."
+      },
+      {
+        "name": "gains",
+        "type": "array",
+        "required": false,
+        "desc": "Custom array of 5 numbers (dB gains from -12 to +12)."
+      }
+    ],
+    "example": {
+      "command": "set_equalizer",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_tempo_pitch",
+    "risk": "safe",
+    "description": "Set playback tempo speed (rate: 0.5-2.0) and/or musical key pitch shift (semitones: -6 to +6).",
+    "params": [
+      {
+        "name": "rate",
+        "type": "number",
+        "required": false,
+        "desc": "Playback speed multiplier (0.5 to 2.0, e.g. 0.75)."
+      },
+      {
+        "name": "semitones",
+        "type": "number",
+        "required": false,
+        "desc": "Pitch shift in semitones (-6 to +6)."
+      }
+    ],
+    "example": {
+      "command": "set_tempo_pitch",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_ab_loop",
+    "risk": "safe",
+    "description": "Enable, configure, or disable the A-B practice loop (startSec, endSec, enabled).",
+    "params": [
+      {
+        "name": "startSec",
+        "type": "number",
+        "required": false,
+        "desc": "Loop start point A in seconds."
+      },
+      {
+        "name": "endSec",
+        "type": "number",
+        "required": false,
+        "desc": "Loop end point B in seconds."
+      },
+      {
+        "name": "enabled",
+        "type": "boolean",
+        "required": false,
+        "desc": "Set false to clear/disable the loop (default true)."
+      }
+    ],
+    "example": {
+      "command": "set_ab_loop",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_practice_loop",
+    "risk": "safe",
+    "description": "Set or clear an A-B practice loop on the current song (set_a, set_b, set_range, clear).",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"set_a\" | \"set_b\" | \"set_range\" | \"clear\"",
+        "required": true,
+        "desc": "Loop action."
+      },
+      {
+        "name": "startSec",
+        "type": "number",
+        "required": false,
+        "desc": "Loop start in seconds."
+      },
+      {
+        "name": "endSec",
+        "type": "number",
+        "required": false,
+        "desc": "Loop end in seconds."
+      }
+    ],
+    "example": {
+      "command": "set_practice_loop",
+      "args": {
+        "action": "set_a"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_vocal_remover",
+    "risk": "safe",
+    "description": "Adjust real-time karaoke vocal remover (0-100), AI stem mode (original/instrumental/vocals), or guide vocals blend (0-100).",
+    "params": [
+      {
+        "name": "amount",
+        "type": "number",
+        "required": false,
+        "desc": "Vocal removal intensity (0-100 or 0.0-1.0)."
+      },
+      {
+        "name": "stemMode",
+        "type": "\"original\" | \"mix\" | \"instrumental\" | \"vocals\"",
+        "required": false,
+        "desc": "AI stem playback mode."
+      },
+      {
+        "name": "guideVocals",
+        "type": "number",
+        "required": false,
+        "desc": "Guide vocals blend (0-100)."
+      }
+    ],
+    "example": {
+      "command": "set_vocal_remover",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "set_audio_dsp",
+    "risk": "safe",
+    "description": "Control Audio Studio DSP effects: EQ preset, reverb, stereo stage width, loudness normalizer, crossfade, and smart outro silence trim.",
+    "params": [
+      {
+        "name": "eqPreset",
+        "type": "\"flat\" | \"bass\" | \"vocal\" | \"warm\" | \"bright\" | \"club\"",
+        "required": false,
+        "desc": "5-band EQ preset."
+      },
+      {
+        "name": "reverbMix",
+        "type": "number",
+        "required": false,
+        "desc": "Reverb mix (0 to 100 or 0.0 to 1.0)."
+      },
+      {
+        "name": "stereoWidth",
+        "type": "number",
+        "required": false,
+        "desc": "Stereo stage width percentage (0 to 160)."
+      },
+      {
+        "name": "loudnessNorm",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable/disable auto-level loudness normalizer."
+      },
+      {
+        "name": "crossfadeSec",
+        "type": "number",
+        "required": false,
+        "desc": "Track transition crossfade in seconds (0, 2, 4, or 6)."
+      },
+      {
+        "name": "smartSilenceTrim",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable/disable smart trailing outro silence trim."
+      }
+    ],
+    "example": {
+      "command": "set_audio_dsp",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "separate_song_stems",
+    "risk": "safe",
+    "description": "Run GPU-first local AI Demucs vocal/instrumental stem separation for a song (cancellable via cancel_task; defaults to active song).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query if songId is omitted."
+      }
+    ],
+    "example": {
+      "command": "separate_song_stems",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "4. Audio Studio, EQ, Tempo/Pitch, Loops & Stems",
+    "name": "separate_stems",
+    "risk": "safe",
+    "description": "Alias for separate_song_stems: run local AI Demucs vocal/instrumental stem separation.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "separate_stems",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_mood",
+    "risk": "safe",
+    "description": "Set a song’s visual mood preset (e.g. midnight, neon, sunset, cyber, velvet) or generate a custom AI mood theme.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "presetId",
+        "type": "string",
+        "required": false,
+        "desc": "Mood preset ID or name."
+      },
+      {
+        "name": "useAi",
+        "type": "boolean",
+        "required": false,
+        "desc": "Generate a custom AI mood theme."
+      }
+    ],
+    "example": {
+      "command": "set_mood",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_song_mood",
+    "risk": "safe",
+    "description": "Alias for set_mood: apply a mood preset or generate a custom AI mood theme for a song.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "presetId",
+        "type": "string",
+        "required": false,
+        "desc": "Mood preset ID."
+      },
+      {
+        "name": "useAi",
+        "type": "boolean",
+        "required": false,
+        "desc": "Generate a custom AI mood theme."
+      }
+    ],
+    "example": {
+      "command": "set_song_mood",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_visualizer",
+    "risk": "safe",
+    "description": "Switch the live audio-reactive visualizer style on the active song backdrop (ribbon, bars, pulse, rings, particles, off).",
+    "params": [
+      {
+        "name": "style",
+        "type": "\"ribbon\" | \"bars\" | \"pulse\" | \"rings\" | \"particles\" | \"off\"",
+        "required": true,
+        "desc": "Visualizer style."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Optional song ID (defaults to active/playing song)."
+      }
+    ],
+    "example": {
+      "command": "set_visualizer",
+      "args": {
+        "style": "ribbon"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "toggle_instrument_guide",
+    "risk": "safe",
+    "description": "Show/hide the multi-instrument learning guide and optionally select an instrument (sheet, piano, guitar, ukulele, bass, violin).",
+    "params": [
+      {
+        "name": "enabled",
+        "type": "boolean",
+        "required": false,
+        "desc": "True to show Notes/Both with instrument guide, false to return to Lyrics-only."
+      },
+      {
+        "name": "instrument",
+        "type": "\"sheet\" | \"piano\" | \"guitar\" | \"ukulele\" | \"bass\" | \"violin\"",
+        "required": false,
+        "desc": "Instrument mode to activate."
+      },
+      {
+        "name": "stageMode",
+        "type": "\"notes\" | \"both\" | \"lyrics\"",
+        "required": false,
+        "desc": "Optional explicit stage mode."
+      }
+    ],
+    "example": {
+      "command": "toggle_instrument_guide",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_ui_layout",
+    "risk": "safe",
+    "description": "Control LyricStage UI layout: fullscreen, sidebarOpen, queueOpen, audioStudioOpen, and karaokeFontSize (0.7 to 1.6).",
+    "params": [
+      {
+        "name": "fullscreen",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enter or exit fullscreen mode."
+      },
+      {
+        "name": "sidebarOpen",
+        "type": "boolean",
+        "required": false,
+        "desc": "Show or hide the library sidebar."
+      },
+      {
+        "name": "queueOpen",
+        "type": "boolean",
+        "required": false,
+        "desc": "Open or close the Up Next queue panel."
+      },
+      {
+        "name": "audioStudioOpen",
+        "type": "boolean",
+        "required": false,
+        "desc": "Open or close the Audio Studio drawer."
+      },
+      {
+        "name": "karaokeFontSize",
+        "type": "number",
+        "required": false,
+        "desc": "Lyric font scale multiplier (0.7 to 1.6)."
+      }
+    ],
+    "example": {
+      "command": "set_ui_layout",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "open_modal",
+    "risk": "safe",
+    "description": "Open a specific LyricStage modal/drawer (or pass \"none\" to close all modals).",
+    "params": [
+      {
+        "name": "modal",
+        "type": "\"add_song\" | \"edit_song\" | \"audio_studio\" | \"insights\" | \"poster\" | \"video_export\" | \"record_studio\" | \"tv_cast\" | \"stats\" | \"settings\" | \"command_palette\" | \"none\"",
+        "required": true,
+        "desc": "Modal to open, or \"none\" to close all."
+      }
+    ],
+    "example": {
+      "command": "open_modal",
+      "args": {
+        "modal": "add_song"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_panel",
+    "risk": "safe",
+    "description": "Open, close, or toggle any modal, drawer, or UI panel in LyricStage (or \"all\" to close every modal).",
+    "params": [
+      {
+        "name": "panel",
+        "type": "\"settings\" | \"add_song\" | \"edit_song\" | \"audio_studio\" | \"queue\" | \"insights\" | \"poster\" | \"record_studio\" | \"video_export\" | \"tv_cast\" | \"stats\" | \"command_palette\" | \"mood_picker\" | \"sidebar\" | \"focus_mode\" | \"all\"",
+        "required": true,
+        "desc": "Panel, modal, or drawer name."
+      },
+      {
+        "name": "action",
+        "type": "\"open\" | \"close\" | \"toggle\"",
+        "required": false,
+        "desc": "Action (default \"open\")."
+      }
+    ],
+    "example": {
+      "command": "set_panel",
+      "args": {
+        "panel": "settings"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "select_song",
+    "risk": "safe",
+    "description": "Select and view a song on the stage by songId or query (optionally starting playback).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title or artist query."
+      },
+      {
+        "name": "play",
+        "type": "boolean",
+        "required": false,
+        "desc": "Whether to also start playing the song (default false)."
+      }
+    ],
+    "example": {
+      "command": "select_song",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "set_display_mode",
+    "risk": "safe",
+    "description": "Switch stage display mode (lyrics/notes/both), layout view (stage/subtitle), lyric language tracks, sheet music view (staff/bars), or instrument guide.",
+    "params": [
+      {
+        "name": "stageMode",
+        "type": "\"lyrics\" | \"notes\" | \"both\"",
+        "required": false,
+        "desc": "Stage content display mode."
+      },
+      {
+        "name": "viewMode",
+        "type": "\"stage\" | \"subtitle\"",
+        "required": false,
+        "desc": "Layout view mode."
+      },
+      {
+        "name": "primaryTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Primary lyric track (original, english, phonetic, or lang:<code>)."
+      },
+      {
+        "name": "secondaryTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Secondary dual-line track."
+      },
+      {
+        "name": "notesView",
+        "type": "\"staff\" | \"bars\"",
+        "required": false,
+        "desc": "5-line sheet staff or pitch bars."
+      },
+      {
+        "name": "instrument",
+        "type": "\"sheet\" | \"piano\" | \"guitar\" | \"ukulele\" | \"bass\" | \"violin\"",
+        "required": false,
+        "desc": "Instrument studio mode."
+      }
+    ],
+    "example": {
+      "command": "set_display_mode",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "5. Moods, Visual Stage, Modals & Navigation",
+    "name": "navigate_to_lyric_line",
+    "risk": "safe",
+    "description": "Jump playback directly to a specific lyric line by 0-based lineIndex or by matching a lyric phrase in the current song.",
+    "params": [
+      {
+        "name": "lineIndex",
+        "type": "number",
+        "required": false,
+        "desc": "0-based lyric cue index."
+      },
+      {
+        "name": "phrase",
+        "type": "string",
+        "required": false,
+        "desc": "Lyric phrase substring to locate and jump to."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Optional song ID (defaults to active/playing song)."
+      }
+    ],
+    "example": {
+      "command": "navigate_to_lyric_line",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "list_songs",
+    "risk": "safe",
+    "description": "List songs in the LyricStage library, optionally filtered by query, playlistId, or favoritesOnly.",
+    "params": [
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Filter matching title, artist, mood, or tags."
+      },
+      {
+        "name": "playlistId",
+        "type": "string",
+        "required": false,
+        "desc": "Filter by playlist ID."
+      },
+      {
+        "name": "favoritesOnly",
+        "type": "boolean",
+        "required": false,
+        "desc": "Return only favorited songs."
+      },
+      {
+        "name": "limit",
+        "type": "number",
+        "required": false,
+        "desc": "Maximum songs to return (default 25, max 100)."
+      }
+    ],
+    "example": {
+      "command": "list_songs",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "search_lyrics",
+    "risk": "safe",
+    "description": "Search across all songs for matching lyrics, titles, or artists.",
+    "params": [
+      {
+        "name": "query",
+        "type": "string",
+        "required": true,
+        "desc": "Lyric phrase, title, or artist."
+      },
+      {
+        "name": "limit",
+        "type": "number",
+        "required": false,
+        "desc": "Max results (default 15, max 50)."
+      }
+    ],
+    "example": {
+      "command": "search_lyrics",
+      "args": {
+        "query": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "get_song_details",
+    "risk": "safe",
+    "description": "Get complete details for a song (metadata, lyrics line count, musical notes count, available translation tracks, mood, stems, sync info).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "includeLyrics",
+        "type": "boolean",
+        "required": false,
+        "desc": "Include full lyric cues in response (default false)."
+      }
+    ],
+    "example": {
+      "command": "get_song_details",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "update_song_metadata",
+    "risk": "safe",
+    "description": "Update a song’s metadata (title, artist, mood preset, tags, language, favorite, bpm, musicalKey, notes).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "title",
+        "type": "string",
+        "required": false,
+        "desc": "New song title."
+      },
+      {
+        "name": "artist",
+        "type": "string",
+        "required": false,
+        "desc": "New artist name."
+      },
+      {
+        "name": "mood",
+        "type": "string",
+        "required": false,
+        "desc": "Mood preset ID."
+      },
+      {
+        "name": "tags",
+        "type": "string",
+        "required": false,
+        "desc": "Comma-separated style/genre tags."
+      },
+      {
+        "name": "styleTags",
+        "type": "string",
+        "required": false,
+        "desc": "Alias for tags."
+      },
+      {
+        "name": "language",
+        "type": "string",
+        "required": false,
+        "desc": "Source language code (e.g. en, ar, ja)."
+      },
+      {
+        "name": "favorite",
+        "type": "boolean",
+        "required": false,
+        "desc": "Favorite flag."
+      },
+      {
+        "name": "notes",
+        "type": "string",
+        "required": false,
+        "desc": "Optional user notes."
+      },
+      {
+        "name": "bpm",
+        "type": "number",
+        "required": false,
+        "desc": "Tempo in BPM."
+      },
+      {
+        "name": "musicalKey",
+        "type": "string",
+        "required": false,
+        "desc": "Musical key (e.g. C minor)."
+      }
+    ],
+    "example": {
+      "command": "update_song_metadata",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "edit_song_metadata",
+    "risk": "safe",
+    "description": "Alias for update_song_metadata: update title, artist, styleTags, bpm, or musicalKey.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "title",
+        "type": "string",
+        "required": false,
+        "desc": "New title."
+      },
+      {
+        "name": "artist",
+        "type": "string",
+        "required": false,
+        "desc": "New artist."
+      },
+      {
+        "name": "styleTags",
+        "type": "string",
+        "required": false,
+        "desc": "Comma-separated style tags."
+      },
+      {
+        "name": "bpm",
+        "type": "number",
+        "required": false,
+        "desc": "Tempo in BPM."
+      },
+      {
+        "name": "musicalKey",
+        "type": "string",
+        "required": false,
+        "desc": "Musical key."
+      }
+    ],
+    "example": {
+      "command": "edit_song_metadata",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "toggle_favorite",
+    "risk": "safe",
+    "description": "Mark or unmark a song as a favorite (defaults to active/playing song).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "favorite",
+        "type": "boolean",
+        "required": false,
+        "desc": "Explicit true/false; omit to toggle."
+      }
+    ],
+    "example": {
+      "command": "toggle_favorite",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "shift_lyric_timing",
+    "risk": "safe",
+    "description": "Shift or set a song’s lyric sync timing offset in milliseconds (offsetMs or deltaMs).",
+    "params": [
+      {
+        "name": "offsetMs",
+        "type": "number",
+        "required": false,
+        "desc": "Exact sync offset in ms (-15000 to +15000)."
+      },
+      {
+        "name": "deltaMs",
+        "type": "number",
+        "required": false,
+        "desc": "Relative shift in ms (e.g. -200 or +200)."
+      }
+    ],
+    "example": {
+      "command": "shift_lyric_timing",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "adjust_sync_offset",
+    "risk": "safe",
+    "description": "Alias for shift_lyric_timing: nudge or set lyric timing offset in milliseconds.",
+    "params": [
+      {
+        "name": "deltaMs",
+        "type": "number",
+        "required": false,
+        "desc": "Relative adjustment in ms."
+      },
+      {
+        "name": "offsetMs",
+        "type": "number",
+        "required": false,
+        "desc": "Exact offset in ms."
+      }
+    ],
+    "example": {
+      "command": "adjust_sync_offset",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "translate_song_lyrics",
+    "risk": "safe",
+    "description": "Translate a song’s lyrics into any targetLanguage (e.g. en, ar, fr, es, ja, ko, de, or \"phonetic\") and display live.",
+    "params": [
+      {
+        "name": "targetLanguage",
+        "type": "string",
+        "required": true,
+        "desc": "Target language code (en, ar, fr, es, de, ja, ko, tr, ru, hi, pt, it, zh-Hans, or \"phonetic\")."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "force",
+        "type": "boolean",
+        "required": false,
+        "desc": "Regenerate even if cached."
+      },
+      {
+        "name": "display",
+        "type": "boolean",
+        "required": false,
+        "desc": "Switch stage to show the translated track (default true)."
+      }
+    ],
+    "example": {
+      "command": "translate_song_lyrics",
+      "args": {
+        "targetLanguage": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "translate_song",
+    "risk": "safe",
+    "description": "Generate a new language translation or phonetic sing-along track for a song and display it live.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "mode",
+        "type": "\"english\" | \"phonetic\" | \"translate\"",
+        "required": false,
+        "desc": "Track mode."
+      },
+      {
+        "name": "targetLang",
+        "type": "string",
+        "required": false,
+        "desc": "Target language code."
+      },
+      {
+        "name": "force",
+        "type": "boolean",
+        "required": false,
+        "desc": "Force regenerate."
+      },
+      {
+        "name": "display",
+        "type": "boolean",
+        "required": false,
+        "desc": "Switch stage to show generated track (default true)."
+      }
+    ],
+    "example": {
+      "command": "translate_song",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "update_song_lyrics",
+    "risk": "confirm",
+    "description": "Overwrite a song’s raw lyrics text (requires confirmation because it replaces existing lyrics).",
+    "params": [
+      {
+        "name": "rawLyrics",
+        "type": "string",
+        "required": true,
+        "desc": "Full replacement lyrics text."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "update_song_lyrics",
+      "args": {
+        "rawLyrics": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "export_subtitles",
+    "risk": "safe",
+    "description": "Export a song’s synced lyrics as LRC, SRT, VTT, or ASS subtitles and save to disk.",
+    "params": [
+      {
+        "name": "format",
+        "type": "\"lrc\" | \"srt\" | \"vtt\" | \"ass\" | \"elrc\"",
+        "required": false,
+        "desc": "Subtitle format (default \"lrc\")."
+      },
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "track",
+        "type": "string",
+        "required": false,
+        "desc": "Lyric track (default \"original\")."
+      },
+      {
+        "name": "secondary",
+        "type": "string",
+        "required": false,
+        "desc": "Optional secondary dual-line track (default \"none\")."
+      },
+      {
+        "name": "outputPath",
+        "type": "string",
+        "required": false,
+        "desc": "Optional absolute destination file path."
+      }
+    ],
+    "example": {
+      "command": "export_subtitles",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "import_local_audio",
+    "risk": "safe",
+    "description": "Import a local audio file (.mp3, .wav, .m4a, .flac, .ogg) from disk into LyricStage with automatic tag & lyric lookup.",
+    "params": [
+      {
+        "name": "filePath",
+        "type": "string",
+        "required": true,
+        "desc": "Absolute path to the local audio file on disk."
+      },
+      {
+        "name": "title",
+        "type": "string",
+        "required": false,
+        "desc": "Optional title override."
+      },
+      {
+        "name": "artist",
+        "type": "string",
+        "required": false,
+        "desc": "Optional artist override."
+      },
+      {
+        "name": "playAfterImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Start playing immediately after import (default false)."
+      }
+    ],
+    "example": {
+      "command": "import_local_audio",
+      "args": {
+        "filePath": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "import_url",
+    "risk": "safe",
+    "description": "Import a song from a YouTube or Suno URL into LyricStage with duplicate checking and optional AI lyric sync.",
+    "params": [
+      {
+        "name": "url",
+        "type": "string",
+        "required": true,
+        "desc": "YouTube or Suno song URL."
+      },
+      {
+        "name": "autoSync",
+        "type": "boolean",
+        "required": false,
+        "desc": "Run AI lyric & note sync after import (default true)."
+      },
+      {
+        "name": "playAfterImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Start playing immediately after import (default false)."
+      }
+    ],
+    "example": {
+      "command": "import_url",
+      "args": {
+        "url": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "6. Song Editing, Lyrics, Translations, Imports & Subtitles",
+    "name": "import_pasted_lyrics",
+    "risk": "safe",
+    "description": "Create a new song in LyricStage directly from pasted lyrics text.",
+    "params": [
+      {
+        "name": "title",
+        "type": "string",
+        "required": true,
+        "desc": "Song title."
+      },
+      {
+        "name": "artist",
+        "type": "string",
+        "required": false,
+        "desc": "Artist name."
+      },
+      {
+        "name": "rawLyrics",
+        "type": "string",
+        "required": true,
+        "desc": "Full lyrics text."
+      },
+      {
+        "name": "bpm",
+        "type": "number",
+        "required": false,
+        "desc": "Optional tempo in BPM."
+      }
+    ],
+    "example": {
+      "command": "import_pasted_lyrics",
+      "args": {
+        "title": "<value>",
+        "rawLyrics": "<value>"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "sync_song_lyrics",
+    "risk": "safe",
+    "description": "Run Gemini AI lyric, word-level timing, and musical note sync on a song (defaults to active/playing song).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "sync_song_lyrics",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "generate_song_notes",
+    "risk": "safe",
+    "description": "Generate AI-synced musical notes, chords, key, and BPM for a song and optionally switch to Notes mode.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "showNotes",
+        "type": "boolean",
+        "required": false,
+        "desc": "Switch stage display to notes/both once generated (default true)."
+      }
+    ],
+    "example": {
+      "command": "generate_song_notes",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "get_musical_notes",
+    "risk": "safe",
+    "description": "Retrieve synced musical notes, chords, key, and BPM for a song (optionally generating them via AI if missing).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "generateIfMissing",
+        "type": "boolean",
+        "required": false,
+        "desc": "Generate notes with AI if the song has none yet (default false)."
+      }
+    ],
+    "example": {
+      "command": "get_musical_notes",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "auto_align_song",
+    "risk": "safe",
+    "description": "Run free variable-tempo acoustic timing lock on a song to align lyrics tightly to real vocals.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "auto_align_song",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "fetch_song_lyrics",
+    "risk": "safe",
+    "description": "Fetch synced lyrics from embedded tags or lyric databases for a song.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      }
+    ],
+    "example": {
+      "command": "fetch_song_lyrics",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "get_song_insights",
+    "risk": "safe",
+    "description": "Generate or retrieve AI song insights (meaning, story, themes, mood) for a song.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "openModal",
+        "type": "boolean",
+        "required": false,
+        "desc": "Also open the Insights modal in the UI (default true)."
+      }
+    ],
+    "example": {
+      "command": "get_song_insights",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "export_lyric_poster",
+    "risk": "safe",
+    "description": "Open the HD Lyric Poster Studio for a song (optionally targeting specific lyric lines).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Optional song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Optional song title/artist query."
+      },
+      {
+        "name": "lineIndices",
+        "type": "array",
+        "required": false,
+        "desc": "Optional array of 0-based lyric line indices to highlight."
+      }
+    ],
+    "example": {
+      "command": "export_lyric_poster",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "export_karaoke_video",
+    "risk": "safe",
+    "description": "Render a GPU-first H.264 MP4 karaoke lyric video (9:16, 16:9, or 1:1) to disk (cancellable via cancel_task).",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": false,
+        "desc": "Exact song ID (defaults to active/playing song)."
+      },
+      {
+        "name": "query",
+        "type": "string",
+        "required": false,
+        "desc": "Song title/artist query."
+      },
+      {
+        "name": "aspect",
+        "type": "\"9:16\" | \"16:9\" | \"1:1\"",
+        "required": false,
+        "desc": "Video aspect ratio (default \"9:16\")."
+      },
+      {
+        "name": "track",
+        "type": "string",
+        "required": false,
+        "desc": "Primary lyric track (default \"original\")."
+      },
+      {
+        "name": "secondary",
+        "type": "string",
+        "required": false,
+        "desc": "Optional secondary track (default \"none\")."
+      },
+      {
+        "name": "audioSource",
+        "type": "\"original\" | \"instrumental\"",
+        "required": false,
+        "desc": "Audio backing source (default \"original\")."
+      },
+      {
+        "name": "trimStartSec",
+        "type": "number",
+        "required": false,
+        "desc": "Optional clip start in seconds."
+      },
+      {
+        "name": "trimEndSec",
+        "type": "number",
+        "required": false,
+        "desc": "Optional clip end in seconds."
+      },
+      {
+        "name": "outputPath",
+        "type": "string",
+        "required": false,
+        "desc": "Optional destination .mp4 path."
+      }
+    ],
+    "example": {
+      "command": "export_karaoke_video",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "record_studio_control",
+    "risk": "safe",
+    "description": "Control the Sing & Record Studio (open, start recording, stop recording, save cover, or close).",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"open\" | \"start\" | \"stop\" | \"save\" | \"close\"",
+        "required": true,
+        "desc": "Record Studio action."
+      }
+    ],
+    "example": {
+      "command": "record_studio_control",
+      "args": {
+        "action": "open"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "tv_cast_control",
+    "risk": "safe",
+    "description": "Open or close the Party / TV Cast modal, or query live LAN TV Cast URLs and connected viewers (\"status\").",
+    "params": [
+      {
+        "name": "action",
+        "type": "\"open\" | \"close\" | \"status\"",
+        "required": true,
+        "desc": "TV Cast action."
+      }
+    ],
+    "example": {
+      "command": "tv_cast_control",
+      "args": {
+        "action": "open"
+      },
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "get_listening_stats",
+    "risk": "safe",
+    "description": "Get listening statistics, top songs/artists, mood distribution, lyric engine health, and duplicate groups.",
+    "params": [],
+    "example": {
+      "command": "get_listening_stats",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "7. AI Studio, Posters, Video Export, Record, TV Cast & Stats",
+    "name": "get_library_health",
+    "risk": "safe",
+    "description": "Alias for get_listening_stats: get library health report and listening stats.",
+    "params": [],
+    "example": {
+      "command": "get_library_health",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "scan_music_folder",
+    "risk": "safe",
+    "description": "Scan the configured Music/LyricStage folder to link missing local MP3 audio files automatically.",
+    "params": [],
+    "example": {
+      "command": "scan_music_folder",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "start_library_rescan",
+    "risk": "safe",
+    "description": "Start a background library lyrics rescan across songs (cancellable via cancel_task).",
+    "params": [
+      {
+        "name": "scope",
+        "type": "\"outdated\" | \"all\" | \"ai_asr\" | \"missing\"",
+        "required": false,
+        "desc": "Which songs to include (default outdated)."
+      },
+      {
+        "name": "mode",
+        "type": "\"ai_full\" | \"free_smart\" | \"realign_only\"",
+        "required": false,
+        "desc": "Upgrade mode (default ai_full)."
+      },
+      {
+        "name": "protectManual",
+        "type": "boolean",
+        "required": false,
+        "desc": "Skip manually edited/tap-synced songs (default true)."
+      }
+    ],
+    "example": {
+      "command": "start_library_rescan",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "trigger_sync",
+    "risk": "safe",
+    "description": "Trigger cloud, database, or Google Drive sync (supports target: all/cloud/db/drive and direction: both/pull/push).",
+    "params": [
+      {
+        "name": "target",
+        "type": "\"all\" | \"cloud\" | \"db\" | \"drive\"",
+        "required": false,
+        "desc": "Sync backend (default \"all\")."
+      },
+      {
+        "name": "direction",
+        "type": "\"both\" | \"pull\" | \"push\"",
+        "required": false,
+        "desc": "Sync direction (default \"both\")."
+      }
+    ],
+    "example": {
+      "command": "trigger_sync",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "get_app_settings",
+    "risk": "safe",
+    "description": "Read current non-secret LyricStage settings (model, default modes, language, low-end mode, font scale, auto-translate, etc.).",
+    "params": [],
+    "example": {
+      "command": "get_app_settings",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "get_settings",
+    "risk": "safe",
+    "description": "Alias for get_app_settings: read current non-secret LyricStage settings.",
+    "params": [],
+    "example": {
+      "command": "get_settings",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "update_app_settings",
+    "risk": "safe",
+    "description": "Update non-secret LyricStage settings live.",
+    "params": [
+      {
+        "name": "lowEndMode",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable or disable Low-End PC Mode."
+      },
+      {
+        "name": "fontScale",
+        "type": "number",
+        "required": false,
+        "desc": "Lyric font scale multiplier (0.7 to 1.6)."
+      },
+      {
+        "name": "reducedMotion",
+        "type": "boolean",
+        "required": false,
+        "desc": "Reduce visual animations."
+      },
+      {
+        "name": "useCoverPalette",
+        "type": "boolean",
+        "required": false,
+        "desc": "Adapt backdrop colors to song cover art."
+      },
+      {
+        "name": "defaultViewMode",
+        "type": "\"stage\" | \"subtitle\"",
+        "required": false,
+        "desc": "Default layout view."
+      },
+      {
+        "name": "defaultStageDisplayMode",
+        "type": "\"lyrics\" | \"notes\" | \"both\"",
+        "required": false,
+        "desc": "Default stage display mode."
+      },
+      {
+        "name": "defaultLyricTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Default lyric track (original, english, phonetic, or lang:<code>)."
+      },
+      {
+        "name": "secondaryLyricTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Default secondary lyric track."
+      },
+      {
+        "name": "customLang",
+        "type": "string",
+        "required": false,
+        "desc": "Default custom translation language code."
+      },
+      {
+        "name": "autoSyncOnImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-run AI sync on new imports."
+      },
+      {
+        "name": "autoTranslateOnImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-translate newly added songs."
+      },
+      {
+        "name": "autoTranslateLang",
+        "type": "string",
+        "required": false,
+        "desc": "Target language code for auto-translate on import."
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "required": false,
+        "desc": "Preferred Gemini model ID."
+      },
+      {
+        "name": "subtitleBackdrop",
+        "type": "\"none\" | \"subtle\" | \"solid\"",
+        "required": false,
+        "desc": "Subtitle backdrop style."
+      },
+      {
+        "name": "lyricsEnginePolicy",
+        "type": "\"new_only\" | \"auto_upgrade_outdated\"",
+        "required": false,
+        "desc": "Lyrics engine upgrade policy."
+      },
+      {
+        "name": "protectManualLyrics",
+        "type": "boolean",
+        "required": false,
+        "desc": "Protect manually edited/tap-synced lyrics during rescans."
+      },
+      {
+        "name": "autoMirrorMusicFolder",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-mirror imported MP3s to the Music folder."
+      }
+    ],
+    "example": {
+      "command": "update_app_settings",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "update_settings",
+    "risk": "safe",
+    "description": "Alias for update_app_settings: update non-secret LyricStage settings live.",
+    "params": [
+      {
+        "name": "lowEndMode",
+        "type": "boolean",
+        "required": false,
+        "desc": "Enable or disable Low-End PC Mode."
+      },
+      {
+        "name": "fontScale",
+        "type": "number",
+        "required": false,
+        "desc": "Lyric font scale multiplier (0.7 to 1.6)."
+      },
+      {
+        "name": "reducedMotion",
+        "type": "boolean",
+        "required": false,
+        "desc": "Reduce visual animations."
+      },
+      {
+        "name": "useCoverPalette",
+        "type": "boolean",
+        "required": false,
+        "desc": "Adapt backdrop colors to song cover art."
+      },
+      {
+        "name": "defaultViewMode",
+        "type": "\"stage\" | \"subtitle\"",
+        "required": false,
+        "desc": "Default layout view."
+      },
+      {
+        "name": "defaultStageDisplayMode",
+        "type": "\"lyrics\" | \"notes\" | \"both\"",
+        "required": false,
+        "desc": "Default stage display mode."
+      },
+      {
+        "name": "defaultLyricTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Default lyric track (original, english, phonetic, or lang:<code>)."
+      },
+      {
+        "name": "secondaryLyricTrack",
+        "type": "string",
+        "required": false,
+        "desc": "Default secondary lyric track."
+      },
+      {
+        "name": "customLang",
+        "type": "string",
+        "required": false,
+        "desc": "Default custom translation language code."
+      },
+      {
+        "name": "autoSyncOnImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-run AI sync on new imports."
+      },
+      {
+        "name": "autoTranslateOnImport",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-translate newly added songs."
+      },
+      {
+        "name": "autoTranslateLang",
+        "type": "string",
+        "required": false,
+        "desc": "Target language code for auto-translate on import."
+      },
+      {
+        "name": "model",
+        "type": "string",
+        "required": false,
+        "desc": "Preferred Gemini model ID."
+      },
+      {
+        "name": "subtitleBackdrop",
+        "type": "\"none\" | \"subtle\" | \"solid\"",
+        "required": false,
+        "desc": "Subtitle backdrop style."
+      },
+      {
+        "name": "lyricsEnginePolicy",
+        "type": "\"new_only\" | \"auto_upgrade_outdated\"",
+        "required": false,
+        "desc": "Lyrics engine upgrade policy."
+      },
+      {
+        "name": "protectManualLyrics",
+        "type": "boolean",
+        "required": false,
+        "desc": "Protect manually edited/tap-synced lyrics during rescans."
+      },
+      {
+        "name": "autoMirrorMusicFolder",
+        "type": "boolean",
+        "required": false,
+        "desc": "Auto-mirror imported MP3s to the Music folder."
+      }
+    ],
+    "example": {
+      "command": "update_settings",
+      "args": {},
+      "focus": true
+    }
+  },
+  {
+    "category": "8. Music Folder, Rescan, Sync, Settings & Destructive",
+    "name": "delete_song",
+    "risk": "confirm",
+    "description": "Permanently delete a song and its local media files from the LyricStage library.",
+    "params": [
+      {
+        "name": "songId",
+        "type": "string",
+        "required": true,
+        "desc": "Exact song ID to delete."
+      }
+    ],
+    "example": {
+      "command": "delete_song",
+      "args": {
+        "songId": "<value>"
+      },
+      "focus": true
+    }
+  }
+];
 
     const safeCount = COMMANDS.filter((c) => c.risk === "safe").length;
     const confirmCount = COMMANDS.filter((c) => c.risk === "confirm").length;
