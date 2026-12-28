@@ -848,7 +848,27 @@ export default function App() {
         } else if (c === 'setTrack') {
           remoteCmdRef.current.setTrack?.(data.primary, data.secondary);
         } else if (c === 'setDisplayMode') {
-          remoteCmdRef.current.setDisplayMode?.(data.stageMode, data.viewMode);
+          remoteCmdRef.current.setDisplayMode?.(data.stageMode, data.viewMode, data.notesView, data.instrument);
+        } else if (c === 'setPanel' && typeof data.panel === 'string') {
+          remoteCmdRef.current.setPanel?.(data.panel, data.action || 'open');
+        } else if (c === 'selectSong' && typeof data.songId === 'string') {
+          remoteCmdRef.current.selectSong?.(data.songId);
+        } else if (c === 'toggleFullscreen') {
+          remoteCmdRef.current.toggleFullscreen?.(data.enabled);
+        } else if (c === 'setPlaybackModes') {
+          remoteCmdRef.current.setPlaybackModes?.(data);
+        } else if (c === 'setPracticeLoop') {
+          remoteCmdRef.current.setPracticeLoop?.(data);
+        } else if (c === 'setSleepTimer') {
+          remoteCmdRef.current.setSleepTimer?.(data.mode, data.minutes);
+        } else if (c === 'setOffset' && Number.isFinite(Number(data.offsetMs))) {
+          remoteCmdRef.current.setOffset?.(Number(data.offsetMs));
+        } else if (c === 'manageQueue') {
+          remoteCmdRef.current.manageQueue?.(data.action, data.songId);
+        } else if (c === 'setAudioDsp') {
+          remoteCmdRef.current.setAudioDsp?.(data);
+        } else if (c === 'settingsUpdated' && data.patch && typeof data.patch === 'object') {
+          remoteCmdRef.current.settingsUpdated?.(data.patch);
         } else if (c === 'adjustOffset' && Number.isFinite(Number(data.delta))) {
           remoteCmdRef.current.adjustOffset?.(Number(data.delta));
         } else if (c === 'playSong' && typeof data.songId === 'string') {
@@ -1930,13 +1950,170 @@ export default function App() {
       if (typeof primary === 'string' && primary) setPrimaryTrack(primary);
       if (typeof secondary === 'string' && secondary) setSecondaryTrack(secondary);
     },
-    setDisplayMode: (stageMode, nextViewMode) => {
+    setDisplayMode: (stageMode, nextViewMode, notesView, instrument) => {
       if (stageMode === 'lyrics' || stageMode === 'notes' || stageMode === 'both') {
-        setStageDisplayMode(stageMode);
+        handleStageDisplayModeChange(stageMode);
       }
       if (nextViewMode === 'stage' || nextViewMode === 'subtitle') {
         setViewMode(nextViewMode);
       }
+      if (notesView || instrument) {
+        try {
+          if (notesView === 'staff' || notesView === 'bars') {
+            localStorage.setItem('lyricstage_notes_view_mode', notesView);
+          }
+          if (instrument) {
+            const mapped = instrument === 'sheet' ? 'universal' : instrument;
+            localStorage.setItem('lyricstage_notes_instrument', mapped);
+          }
+        } catch {}
+        window.dispatchEvent(
+          new CustomEvent('lyricstage:notes-display', { detail: { notesView, instrument } })
+        );
+      }
+    },
+    setPanel: (panel, action = 'open') => {
+      const apply = (setter) => {
+        if (action === 'close') setter(false);
+        else if (action === 'toggle') setter((v) => !v);
+        else setter(true);
+      };
+      if (panel === 'all') {
+        setSettingsOpen(false);
+        setAddOpen(false);
+        setEditOpen(false);
+        setStudioOpen(false);
+        setQueueOpen(false);
+        setInsightsOpen(false);
+        setPosterOpen(false);
+        setRecordOpen(false);
+        setVideoExportOpen(false);
+        setTvCastOpen(false);
+        setStatsOpen(false);
+        setPaletteOpen(false);
+        setMoodOpen(false);
+        setSubMenuOpen(false);
+        return;
+      }
+      const map = {
+        settings: setSettingsOpen,
+        add_song: setAddOpen,
+        edit_song: setEditOpen,
+        audio_studio: setStudioOpen,
+        queue: setQueueOpen,
+        insights: setInsightsOpen,
+        poster: setPosterOpen,
+        record_studio: setRecordOpen,
+        video_export: setVideoExportOpen,
+        tv_cast: setTvCastOpen,
+        stats: setStatsOpen,
+        command_palette: setPaletteOpen,
+        mood_picker: setMoodOpen,
+        sidebar: setSidebarOpen,
+        focus_mode: setFocusMode,
+      };
+      const setter = map[panel];
+      if (setter) apply(setter);
+    },
+    selectSong: (songId) => {
+      const found = (songsRef.current || []).find((s) => s.id === songId);
+      if (found) setActiveSong(found);
+    },
+    toggleFullscreen: (enabled) => {
+      if (typeof enabled === 'boolean') {
+        if (enabled && !document.fullscreenElement) {
+          document.documentElement.requestFullscreen?.().catch(() => {});
+        } else if (!enabled && document.fullscreenElement) {
+          document.exitFullscreen?.().catch(() => {});
+        }
+      } else {
+        toggleFullscreen();
+      }
+    },
+    setPlaybackModes: (data) => {
+      if (typeof data.shuffle === 'boolean') {
+        shuffleRef.current = data.shuffle;
+        setShuffle(data.shuffle);
+      }
+      if (data.repeatMode === 'off' || data.repeatMode === 'all' || data.repeatMode === 'one') {
+        repeatModeRef.current = data.repeatMode;
+        setRepeatMode(data.repeatMode);
+      }
+      if (typeof data.autoDj === 'boolean') {
+        autoDjRef.current = data.autoDj;
+        setAutoDj(data.autoDj);
+      }
+      if (Number.isFinite(Number(data.playbackRate))) {
+        setPlaybackRate(Math.max(0.5, Math.min(2.0, Number(data.playbackRate))));
+      }
+      if (Number.isFinite(Number(data.pitchSemitones))) {
+        setPitchSemitones(Math.max(-6, Math.min(6, Math.round(Number(data.pitchSemitones)))));
+      }
+    },
+    setPracticeLoop: (data) => {
+      const act = data?.action;
+      if (act === 'clear') {
+        setLoopA(null);
+        setLoopB(null);
+      } else if (act === 'set_a') {
+        setLoopA(Number.isFinite(Number(data.startSec)) ? Math.max(0, Number(data.startSec)) : currentSec);
+      } else if (act === 'set_b') {
+        setLoopB(Number.isFinite(Number(data.endSec)) ? Math.max(0, Number(data.endSec)) : currentSec);
+      } else if (act === 'set_range') {
+        if (Number.isFinite(Number(data.startSec))) setLoopA(Math.max(0, Number(data.startSec)));
+        if (Number.isFinite(Number(data.endSec))) setLoopB(Math.max(0, Number(data.endSec)));
+      }
+    },
+    setSleepTimer: (mode, minutes = 30) => {
+      if (mode === 'off') {
+        setSleepTimerMode('off');
+        setSleepEndsAt(0);
+        setSleepRemainingSec(0);
+      } else if (mode === 'end') {
+        setSleepTimerMode('end');
+        setSleepEndsAt(0);
+        setSleepRemainingSec(0);
+      } else if (mode === 'timed') {
+        const mins = Math.max(1, Math.min(240, Number(minutes) || 30));
+        setSleepTimerMode('timed');
+        setSleepEndsAt(Date.now() + mins * 60 * 1000);
+        setSleepRemainingSec(mins * 60);
+      }
+    },
+    setOffset: (offsetMs) => {
+      const target = playingSongRef.current || activeSong;
+      if (!target) return;
+      const clamped = Math.max(-15000, Math.min(15000, Math.round(offsetMs)));
+      applyUpdatedSong({ ...target, syncOffsetMs: clamped });
+      api.updateSong(target.id, { syncOffsetMs: clamped }).catch(() => {});
+    },
+    manageQueue: (action, songId) => {
+      if (action === 'clear') {
+        commitQueue((prev) => clearUpcomingQueue(prev));
+      } else if (action === 'play_next' && songId) {
+        commitQueue((prev) => insertQueueNext(prev, songId));
+      } else if (action === 'add' && songId) {
+        commitQueue((prev) => enqueueSongs(prev, [songId]));
+      }
+    },
+    setAudioDsp: (data) => {
+      if (typeof data.eqPreset === 'string' && EQ_PRESETS[data.eqPreset]) {
+        setEqPreset(data.eqPreset);
+        setEqGains([...EQ_PRESETS[data.eqPreset].gains]);
+      }
+      if (Number.isFinite(Number(data.reverbMix))) {
+        setReverbMix(Math.max(0, Math.min(1, Number(data.reverbMix))));
+      }
+      if (Number.isFinite(Number(data.stereoWidth))) {
+        setStereoWidth(Math.max(0, Math.min(1.6, Number(data.stereoWidth))));
+      }
+      if (typeof data.loudnessNorm === 'boolean') setLoudnessNorm(data.loudnessNorm);
+      if (Number.isFinite(Number(data.crossfadeSec))) setCrossfadeSec(Math.max(0, Math.min(10, Math.round(Number(data.crossfadeSec)))));
+      if (typeof data.smartSilenceTrim === 'boolean') setSmartSilenceTrim(data.smartSilenceTrim);
+      if (Number.isFinite(Number(data.stemGuideLevel))) setStemGuideLevel(Math.max(0, Math.min(1, Number(data.stemGuideLevel))));
+    },
+    settingsUpdated: (patch) => {
+      setSettings((prev) => (prev ? { ...prev, ...patch } : prev));
     },
     adjustOffset: (delta) => {
       const target = playingSongRef.current || activeSong;

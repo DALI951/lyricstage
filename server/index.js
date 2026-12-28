@@ -5617,6 +5617,9 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
     broadcastCommand: (cmd) => {
       broadcastSse('command', { ...(cmd || {}), ts: Date.now() });
     },
+    broadcastEvent: (evName, payload) => {
+      broadcastSse(evName, payload || {});
+    },
     getSongs: () => listSongs(),
     getPlaylists: () => listPlaylists(),
     searchLyrics: (q) => searchLibraryLyrics(q),

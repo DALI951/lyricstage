@@ -581,6 +581,23 @@ export default function NotesStage({
     }
   };
 
+  useEffect(() => {
+    const onExternalDisplay = (ev) => {
+      const detail = ev?.detail || {};
+      if (detail.notesView === 'staff' || detail.notesView === 'bars') {
+        changeNotesView(detail.notesView);
+      }
+      if (typeof detail.instrument === 'string' && detail.instrument) {
+        const mapped = detail.instrument === 'sheet' ? 'universal' : detail.instrument;
+        if (INSTRUMENT_MODES.some((m) => m.id === mapped)) {
+          changeInstrument(mapped);
+        }
+      }
+    };
+    window.addEventListener('lyricstage:notes-display', onExternalDisplay);
+    return () => window.removeEventListener('lyricstage:notes-display', onExternalDisplay);
+  }, []);
+
   const noteCues = Array.isArray(song?.noteCues) ? song.noteCues : [];
   const { activeIdx, nextIdx } = useMemo(
     () => findActiveNoteIndex(noteCues, nowMs),

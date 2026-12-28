@@ -231,6 +231,54 @@ test('Argon App Bridge binds 127.0.0.1:0, writes manifest atomically, enforces a
     assert.equal(cancelCalls, 1);
     assert.deepEqual(cancelJson.data.cancelled, ['library_rescan']);
 
+    // 8.5 Authorized POST /argon/execute (set_panel open/close settings, set_display_mode, set_audio_dsp, set_playback_modes)
+    const panelRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify({ command: 'set_panel', args: { panel: 'settings', action: 'open' }, focus: true }),
+    });
+    assert.equal(panelRes.status, 200);
+    assert.equal(broadcastLog.at(-1)?.command, 'setPanel');
+    assert.equal(broadcastLog.at(-1)?.panel, 'settings');
+    assert.equal(broadcastLog.at(-1)?.action, 'open');
+
+    const modeRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify({
+        command: 'set_display_mode',
+        args: { stageMode: 'both', notesView: 'staff', instrument: 'piano' },
+      }),
+    });
+    assert.equal(modeRes.status, 200);
+    assert.equal(broadcastLog.at(-1)?.command, 'setDisplayMode');
+    assert.equal(broadcastLog.at(-1)?.stageMode, 'both');
+    assert.equal(broadcastLog.at(-1)?.instrument, 'piano');
+
+    const dspRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${bridge.token}`,
+      },
+      body: JSON.stringify({
+        command: 'set_audio_dsp',
+        args: { eqPreset: 'vocal', reverbMix: 30, loudnessNorm: true },
+      }),
+    });
+    assert.equal(dspRes.status, 200);
+    assert.equal(broadcastLog.at(-1)?.command, 'setAudioDsp');
+    assert.equal(broadcastLog.at(-1)?.eqPreset, 'vocal');
+
+    assert.ok(ARGON_COMMANDS.length >= 40, 'Full command suite should expose 40+ commands');
+    assert.equal(manifest.commands.find((c) => c.name === 'delete_playlist')?.risk, 'confirm');
+
     // 9. Validation error -> 400
     const badRes = await fetch(`${bridge.baseUrl}/argon/execute`, {
       method: 'POST',
