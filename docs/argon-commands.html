@@ -1,0 +1,564 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>LyricStage — Argon App Bridge (v1.0) Commands</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0f0d14;
+      --surface: #181421;
+      --surface-2: #211c2d;
+      --border: rgba(255, 255, 255, 0.1);
+      --text: #f3f1f7;
+      --muted: #a69eb8;
+      --accent: #a78bfa;
+      --safe-bg: rgba(34, 197, 94, 0.14);
+      --safe-fg: #4ade80;
+      --confirm-bg: rgba(245, 158, 11, 0.16);
+      --confirm-fg: #fbbf24;
+      --code-bg: #110e18;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.55;
+      padding: 32px 20px 64px;
+    }
+
+    .container {
+      max-width: 980px;
+      margin: 0 auto;
+    }
+
+    header {
+      margin-bottom: 24px;
+      padding-bottom: 20px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.85rem;
+      letter-spacing: -0.02em;
+    }
+
+    .subtitle {
+      margin: 0 0 14px;
+      color: var(--muted);
+      font-size: 0.98rem;
+    }
+
+    .meta-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 10px;
+      margin-top: 14px;
+    }
+
+    .meta-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 14px;
+      font-size: 0.86rem;
+    }
+
+    .meta-card strong {
+      display: block;
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.74rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+      margin-bottom: 3px;
+    }
+
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.86em;
+      background: var(--code-bg);
+      padding: 2px 6px;
+      border-radius: 5px;
+      color: #d8c8ff;
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin: 20px 0 22px;
+      align-items: center;
+    }
+
+    .search {
+      flex: 1 1 260px;
+      padding: 10px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 0.94rem;
+      outline: none;
+    }
+
+    .search:focus {
+      border-color: var(--accent);
+    }
+
+    .filter-btn {
+      padding: 8px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 0.86rem;
+      font-weight: 600;
+    }
+
+    .filter-btn.active {
+      background: var(--surface-2);
+      color: var(--text);
+      border-color: var(--accent);
+    }
+
+    .section-title {
+      margin: 28px 0 12px;
+      font-size: 0.84rem;
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      color: var(--muted);
+    }
+
+    .grid {
+      display: grid;
+      gap: 12px;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+
+    .card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 6px;
+    }
+
+    .cmd-name {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: #e9ddff;
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 999px;
+      font-size: 0.74rem;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+
+    .badge.safe {
+      background: var(--safe-bg);
+      color: var(--safe-fg);
+    }
+
+    .badge.confirm {
+      background: var(--confirm-bg);
+      color: var(--confirm-fg);
+    }
+
+    .desc {
+      margin: 0 0 12px;
+      color: #d6d0e3;
+      font-size: 0.94rem;
+    }
+
+    .params {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.85rem;
+      margin-bottom: 10px;
+    }
+
+    .params th,
+    .params td {
+      text-align: left;
+      padding: 6px 8px;
+      border-top: 1px solid var(--border);
+      vertical-align: top;
+    }
+
+    .params th {
+      color: var(--muted);
+      font-weight: 600;
+      font-size: 0.76rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      border-top: none;
+    }
+
+    .req {
+      color: #f87171;
+      font-weight: 700;
+      font-size: 0.75rem;
+      margin-left: 4px;
+    }
+
+    .no-params {
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+
+    pre {
+      margin: 0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--code-bg);
+      border: 1px solid rgba(255, 255, 255, 0.06);
+      overflow-x: auto;
+      font-size: 0.82rem;
+      color: #cfc6e4;
+    }
+
+    .empty {
+      text-align: center;
+      padding: 36px 16px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <h1>LyricStage — Argon App Bridge (v1.0)</h1>
+      <p class="subtitle">
+        Complete reference of local commands exposed by LyricStage for Argon discovery and live control.
+      </p>
+      <div class="meta-grid">
+        <div class="meta-card">
+          <strong>App ID</strong>
+          <code>lyric-stage</code>
+        </div>
+        <div class="meta-card">
+          <strong>Auto-Discovery Manifest</strong>
+          <code>%APPDATA%\Argon\apps\lyric-stage.json</code>
+        </div>
+        <div class="meta-card">
+          <strong>Execute Endpoint</strong>
+          <code>POST &lt;baseUrl&gt;/argon/execute</code>
+        </div>
+        <div class="meta-card">
+          <strong>Auth Header</strong>
+          <code>Authorization: Bearer &lt;token&gt;</code>
+        </div>
+      </div>
+    </header>
+
+    <div class="controls">
+      <input id="search" class="search" type="search" placeholder="Search commands, descriptions, or parameters..." />
+      <button class="filter-btn active" data-filter="all">All (17)</button>
+      <button class="filter-btn" data-filter="safe">Safe (16)</button>
+      <button class="filter-btn" data-filter="confirm">Confirm (1)</button>
+    </div>
+
+    <main id="content"></main>
+  </div>
+
+  <script>
+    const COMMANDS = [
+      // Utility
+      {
+        category: "Utility",
+        name: "focus_window",
+        risk: "safe",
+        description: "Restore, unminimize, and bring the LyricStage main window to the foreground.",
+        params: [],
+        example: { command: "focus_window", args: {}, focus: true }
+      },
+      {
+        category: "Utility",
+        name: "get_status",
+        risk: "safe",
+        description: "Get current LyricStage state: now-playing track, playback position, active lyric line, volume, library counts, and any active background tasks.",
+        params: [],
+        example: { command: "get_status", args: {}, focus: false }
+      },
+      {
+        category: "Utility",
+        name: "cancel_task",
+        risk: "safe",
+        description: "Immediately cancel any active background task (such as library lyrics rescan or an in-progress URL import) without corrupting existing songs.",
+        params: [],
+        example: { command: "cancel_task", args: {}, focus: false }
+      },
+
+      // Playback & Live UI
+      {
+        category: "Playback & Live UI",
+        name: "play_song",
+        risk: "safe",
+        description: "Play a song in LyricStage by its exact songId or by searching title/artist with query.",
+        params: [
+          { name: "songId", type: "string", required: false, desc: "Exact song ID from list_songs or search_lyrics." },
+          { name: "query", type: "string", required: false, desc: "Song title or artist search query if songId is not known." },
+          { name: "startSec", type: "number", required: false, desc: "Optional start position in seconds." }
+        ],
+        example: { command: "play_song", args: { query: "Midnight Echo", startSec: 0 }, focus: true }
+      },
+      {
+        category: "Playback & Live UI",
+        name: "playback_control",
+        risk: "safe",
+        description: "Control media playback in LyricStage (play, pause, toggle, next, prev).",
+        params: [
+          { name: "action", type: "\"play\" | \"pause\" | \"toggle\" | \"next\" | \"prev\"", required: true, desc: "Playback transport action to perform." }
+        ],
+        example: { command: "playback_control", args: { action: "toggle" }, focus: false }
+      },
+      {
+        category: "Playback & Live UI",
+        name: "seek",
+        risk: "safe",
+        description: "Seek the currently playing song to a specific timestamp in seconds.",
+        params: [
+          { name: "seconds", type: "number", required: true, desc: "Target playback position in seconds (>= 0)." }
+        ],
+        example: { command: "seek", args: { seconds: 45 }, focus: false }
+      },
+      {
+        category: "Playback & Live UI",
+        name: "set_volume",
+        risk: "safe",
+        description: "Set playback volume (0-100 or 0.0-1.0) and/or mute state.",
+        params: [
+          { name: "volume", type: "number", required: false, desc: "Volume level (0 to 100, or 0.0 to 1.0)." },
+          { name: "muted", type: "boolean", required: false, desc: "Whether to mute or unmute playback." }
+        ],
+        example: { command: "set_volume", args: { volume: 75, muted: false }, focus: false }
+      },
+      {
+        category: "Playback & Live UI",
+        name: "set_vocal_remover",
+        risk: "safe",
+        description: "Adjust the real-time karaoke vocal remover amount (0-100) or switch AI stem playback mode.",
+        params: [
+          { name: "amount", type: "number", required: false, desc: "Vocal removal intensity from 0 to 100 (or 0.0 to 1.0)." },
+          { name: "stemMode", type: "\"mix\" | \"instrumental\" | \"vocals\"", required: false, desc: "Optional AI stem mode to activate." }
+        ],
+        example: { command: "set_vocal_remover", args: { amount: 85 }, focus: true }
+      },
+      {
+        category: "Playback & Live UI",
+        name: "set_display_mode",
+        risk: "safe",
+        description: "Switch LyricStage view mode (stage/subtitle), stage display mode (lyrics/notes/both), or lyric language tracks.",
+        params: [
+          { name: "stageMode", type: "\"lyrics\" | \"notes\" | \"both\"", required: false, desc: "Stage content display mode." },
+          { name: "viewMode", type: "\"stage\" | \"subtitle\"", required: false, desc: "Layout view mode." },
+          { name: "primaryTrack", type: "string", required: false, desc: "Primary lyric track (e.g. original, english, phonetic, or lang:ar)." },
+          { name: "secondaryTrack", type: "string", required: false, desc: "Secondary dual-line track (e.g. none, original, english, phonetic, or lang:en)." }
+        ],
+        example: { command: "set_display_mode", args: { stageMode: "both", primaryTrack: "original", secondaryTrack: "english" }, focus: true }
+      },
+
+      // Library & Playlists
+      {
+        category: "Library & Playlists",
+        name: "list_songs",
+        risk: "safe",
+        description: "List songs in the LyricStage library, optionally filtered by query or playlistId.",
+        params: [
+          { name: "query", type: "string", required: false, desc: "Optional filter matching title, artist, mood, or tags." },
+          { name: "playlistId", type: "string", required: false, desc: "Optional playlist ID to filter songs." },
+          { name: "limit", type: "number", required: false, desc: "Maximum songs to return (default 25, max 100)." }
+        ],
+        example: { command: "list_songs", args: { limit: 10 }, focus: false }
+      },
+      {
+        category: "Library & Playlists",
+        name: "search_lyrics",
+        risk: "safe",
+        description: "Search across all songs for matching lyrics, titles, or artists.",
+        params: [
+          { name: "query", type: "string", required: true, desc: "Lyric phrase, title, or artist to search for." },
+          { name: "limit", type: "number", required: false, desc: "Maximum matching songs to return (default 15, max 50)." }
+        ],
+        example: { command: "search_lyrics", args: { query: "midnight" }, focus: false }
+      },
+      {
+        category: "Library & Playlists",
+        name: "list_playlists",
+        risk: "safe",
+        description: "List all playlists in the LyricStage library with their song counts.",
+        params: [],
+        example: { command: "list_playlists", args: {}, focus: false }
+      },
+      {
+        category: "Library & Playlists",
+        name: "play_playlist",
+        risk: "safe",
+        description: "Load and start playing a playlist by playlistId or playlist name.",
+        params: [
+          { name: "playlistId", type: "string", required: false, desc: "Exact playlist ID." },
+          { name: "name", type: "string", required: false, desc: "Playlist name (case-insensitive substring match)." },
+          { name: "shuffle", type: "boolean", required: false, desc: "Whether to shuffle the playlist." }
+        ],
+        example: { command: "play_playlist", args: { name: "Favorites", shuffle: true }, focus: true }
+      },
+
+      // Import & AI Studio
+      {
+        category: "Import & AI Studio",
+        name: "import_url",
+        risk: "safe",
+        description: "Import a song from a YouTube or Suno URL into LyricStage with duplicate checking and optional AI lyric sync.",
+        params: [
+          { name: "url", type: "string", required: true, desc: "YouTube or Suno song URL to import." },
+          { name: "autoSync", type: "boolean", required: false, desc: "Whether to run AI lyric & note sync after import (default true)." },
+          { name: "playAfterImport", type: "boolean", required: false, desc: "Whether to start playing immediately after import (default false)." }
+        ],
+        example: { command: "import_url", args: { url: "https://www.youtube.com/watch?v=...", autoSync: true, playAfterImport: true }, focus: true }
+      },
+      {
+        category: "Import & AI Studio",
+        name: "sync_song_lyrics",
+        risk: "safe",
+        description: "Run Gemini AI lyric & musical note sync on a song by songId or query.",
+        params: [
+          { name: "songId", type: "string", required: false, desc: "Exact song ID to sync." },
+          { name: "query", type: "string", required: false, desc: "Song title/artist query if songId is omitted." }
+        ],
+        example: { command: "sync_song_lyrics", args: { query: "Midnight Echo" }, focus: true }
+      },
+      {
+        category: "Import & AI Studio",
+        name: "start_library_rescan",
+        risk: "safe",
+        description: "Start a background library lyrics rescan across songs (cancellable via cancel_task).",
+        params: [
+          { name: "scope", type: "\"outdated\" | \"all\" | \"ai_asr\" | \"missing\"", required: false, desc: "Which songs to include (default outdated)." },
+          { name: "mode", type: "\"ai_full\" | \"free_smart\" | \"realign_only\"", required: false, desc: "Upgrade mode (default ai_full)." },
+          { name: "protectManual", type: "boolean", required: false, desc: "Skip manually edited or tap-synced songs (default true)." }
+        ],
+        example: { command: "start_library_rescan", args: { scope: "outdated", mode: "ai_full", protectManual: true }, focus: false }
+      },
+
+      // Destructive
+      {
+        category: "Destructive (Confirmation Required)",
+        name: "delete_song",
+        risk: "confirm",
+        description: "Permanently delete a song and its local media files from the LyricStage library.",
+        params: [
+          { name: "songId", type: "string", required: true, desc: "Exact song ID to delete." }
+        ],
+        example: { command: "delete_song", args: { songId: "song_123" }, focus: false }
+      }
+    ];
+
+    const contentEl = document.getElementById("content");
+    const searchEl = document.getElementById("search");
+    const filterBtns = Array.from(document.querySelectorAll(".filter-btn"));
+    let activeFilter = "all";
+
+    function esc(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function render() {
+      const q = searchEl.value.trim().toLowerCase();
+      const filtered = COMMANDS.filter((c) => {
+        if (activeFilter !== "all" && c.risk !== activeFilter) return false;
+        if (!q) return true;
+        const hay = [
+          c.name,
+          c.category,
+          c.description,
+          ...c.params.map((p) => `${p.name} ${p.type} ${p.desc}`)
+        ].join(" ").toLowerCase();
+        return hay.includes(q);
+      });
+
+      if (filtered.length === 0) {
+        contentEl.innerHTML = `<div class="empty">No commands match "${esc(searchEl.value)}".</div>`;
+        return;
+      }
+
+      const groups = new Map();
+      for (const cmd of filtered) {
+        if (!groups.has(cmd.category)) groups.set(cmd.category, []);
+        groups.get(cmd.category).push(cmd);
+      }
+
+      let html = "";
+      for (const [cat, items] of groups.entries()) {
+        html += `<h2 class="section-title">${esc(cat)}</h2><div class="grid">`;
+        for (const cmd of items) {
+          const paramsHtml = cmd.params.length === 0
+            ? `<div class="no-params">No parameters required.</div>`
+            : `<table class="params">
+                <thead><tr><th>Parameter</th><th>Type</th><th>Description</th></tr></thead>
+                <tbody>
+                  ${cmd.params.map((p) => `
+                    <tr>
+                      <td><code>${esc(p.name)}</code>${p.required ? `<span class="req">required</span>` : ""}</td>
+                      <td><code>${esc(p.type)}</code></td>
+                      <td>${esc(p.desc)}</td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>`;
+
+          html += `
+            <article class="card">
+              <div class="card-head">
+                <span class="cmd-name">${esc(cmd.name)}</span>
+                <span class="badge ${esc(cmd.risk)}">${esc(cmd.risk)}</span>
+              </div>
+              <p class="desc">${esc(cmd.description)}</p>
+              ${paramsHtml}
+              <pre>${esc(JSON.stringify(cmd.example, null, 2))}</pre>
+            </article>
+          `;
+        }
+        html += `</div>`;
+      }
+      contentEl.innerHTML = html;
+    }
+
+    searchEl.addEventListener("input", render);
+    filterBtns.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        activeFilter = btn.dataset.filter;
+        filterBtns.forEach((b) => b.classList.toggle("active", b === btn));
+        render();
+      });
+    });
+
+    render();
+  </script>
+</body>
+</html>
