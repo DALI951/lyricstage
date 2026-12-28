@@ -22,6 +22,64 @@ let readyUpdateMeta = null;
 let pendingHotUpdateMeta = null;
 let hotReloadTimer = null;
 let lowEndModeActive = false;
+let pendingArgonCliCommand = null;
+
+function parseArgonCliArgsCjs(argv) {
+  const list = Array.isArray(argv) ? argv.map(String) : [];
+  let command = '';
+  let rawArgs = '';
+  let focus = false;
+  for (let i = 0; i < list.length; i++) {
+    const tok = list[i];
+    if (tok === '--argon-cmd' && i + 1 < list.length) {
+      command = String(list[++i] || '').trim();
+    } else if (tok.startsWith('--argon-cmd=')) {
+      command = tok.slice('--argon-cmd='.length).trim();
+    } else if (tok === '--argon-args' && i + 1 < list.length) {
+      rawArgs = String(list[++i] || '');
+    } else if (tok.startsWith('--argon-args=')) {
+      rawArgs = tok.slice('--argon-args='.length);
+    } else if (tok === '--argon-focus') {
+      focus = true;
+    } else if (tok.startsWith('--argon-focus=')) {
+      const val = tok.slice('--argon-focus='.length).trim().toLowerCase();
+      focus = val !== 'false' && val !== '0';
+    }
+  }
+  if (!command) return null;
+  let args = {};
+  if (rawArgs.trim()) {
+    try {
+      const parsed = JSON.parse(rawArgs);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) args = parsed;
+    } catch {
+      const stripped = rawArgs.trim().replace(/^'+|'+$/g, '');
+      try {
+        const parsed2 = JSON.parse(stripped);
+        if (parsed2 && typeof parsed2 === 'object' && !Array.isArray(parsed2)) args = parsed2;
+      } catch {
+        args = {};
+      }
+    }
+  }
+  return { command, args, focus };
+}
+
+async function dispatchArgonCliCommand(cmdObj) {
+  if (!cmdObj || !cmdObj.command) return;
+  if (cmdObj.focus) focusMainWindow();
+  if (serverHandle && typeof serverHandle.executeArgonCommand === 'function') {
+    try {
+      await serverHandle.executeArgonCommand(cmdObj.command, cmdObj.args || {}, {
+        focus: Boolean(cmdObj.focus),
+      });
+    } catch {
+      // ignore
+    }
+  }
+}
+
+pendingArgonCliCommand = parseArgonCliArgsCjs(process.argv);
 
 function compareSemverStr(a, b) {
   const pa = String(a || '0').replace(/^v/i, '').split(/[-+]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
@@ -155,16 +213,28 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    focusMainWindow();
+  app.on('second-instance', (_event, commandLine) => {
+    const cliArgon = parseArgonCliArgsCjs(commandLine);
+    if (cliArgon) {
+      dispatchArgonCliCommand(cliArgon);
+    } else {
+      focusMainWindow();
+    }
   });
 }
 
 function focusMainWindow() {
-  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
   if (mainWindow.isMinimized()) mainWindow.restore();
   mainWindow.show();
-  mainWindow.focus();
+  try {
+    mainWindow.setAlwaysOnTop(true);
+    mainWindow.focus();
+    mainWindow.setAlwaysOnTop(false);
+  } catch {
+    mainWindow.focus();
+  }
+  return true;
 }
 
 function resolveDataDir() {
@@ -358,7 +428,13 @@ async function ensureEmbeddedServer() {
       throw hotErr;
     }
   }
-  serverHandle = mod.startServer(APP_PORT, { embedded: true });
+  serverHandle = mod.startServer(APP_PORT, {
+    embedded: true,
+    executablePath: app.isPackaged
+      ? process.execPath
+      : path.join(BUNDLED_ROOT, 'Launch LyricStage.bat'),
+    focusWindow: () => focusMainWindow(),
+  });
 
   for (let i = 0; i < 40; i++) {
     if (await isServerHealthy()) return;
@@ -413,6 +489,21 @@ function createMainWindow() {
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
+  });
+
+  mainWindow.webContents.once('did-finish-load', async () => {
+    if (!pendingArgonCliCommand) return;
+    const cmdToRun = pendingArgonCliCommand;
+    pendingArgonCliCommand = null;
+    // Wait briefly for the React UI EventSource (/api/remote/stream) to connect
+    const deadline = Date.now() + 3500;
+    while (Date.now() < deadline) {
+      if (serverHandle && typeof serverHandle.getSseClientCount === 'function' && serverHandle.getSseClientCount() > 0) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    await dispatchArgonCliCommand(cmdToRun);
   });
 
   mainWindow.on('close', (event) => {

@@ -165,6 +165,7 @@ import {
   transcribeYouTubeAudio,
   transformLyrics,
 } from './lib/gemini-service.js';
+import { parseArgonCliArgs, startArgonBridge } from './lib/argon-bridge.js';
 
 const execFileAsync = promisify(execFile);
 // Single source of truth: package.json. A hardcoded string here meant the app
@@ -1573,6 +1574,7 @@ app.get('/api/songs/:id', (req, res) => {
 app.delete('/api/songs/:id', (req, res) => {
   const ok = deleteSong(req.params.id);
   if (!ok) return res.status(404).json({ error: 'Song not found.' });
+  broadcastSse('library_changed', { reason: 'song_deleted', songId: req.params.id, ts: Date.now() });
   res.json({ ok: true });
 });
 
@@ -5592,6 +5594,53 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
     startUdpDiscoveryResponder(_activeListenPort);
   }
 
+  let argonBridge = null;
+  const argonBridgeReady = startArgonBridge({
+    version: APP_VERSION,
+    dataDir: DATA_DIR,
+    executablePath:
+      options?.executablePath ||
+      process.env.LYRICSTAGE_EXEC_PATH ||
+      process.execPath,
+    focusWindow: () => {
+      if (typeof options?.focusWindow === 'function') {
+        return options.focusWindow();
+      }
+      if (typeof globalThis.__lyricstageOnRemoteHandoff === 'function') {
+        globalThis.__lyricstageOnRemoteHandoff();
+        return true;
+      }
+      return false;
+    },
+    getAppState: () => _latestRemoteState,
+    getAppPort: () => _activeListenPort,
+    broadcastCommand: (cmd) => {
+      broadcastSse('command', { ...(cmd || {}), ts: Date.now() });
+    },
+    getSongs: () => listSongs(),
+    getPlaylists: () => listPlaylists(),
+    searchLyrics: (q) => searchLibraryLyrics(q),
+    getRescanStatus: () => publicRescanStatus(),
+    cancelRescan: () => {
+      if (_rescanJob.running) {
+        _rescanJob.cancelRequested = true;
+        broadcastSse('lyrics_rescan_progress', { ...publicRescanStatus(), ts: Date.now() });
+      }
+      return publicRescanStatus();
+    },
+    getActiveAiJobs: () => _activeAiSongJobs,
+    getSseClientCount: () => _sseClients.size,
+  })
+    .then((bridge) => {
+      argonBridge = bridge;
+      console.log(`Argon App Bridge v1.0 listening at ${bridge.baseUrl} (manifest: ${bridge.manifestPath})`);
+      return bridge;
+    })
+    .catch((err) => {
+      console.warn(`[Argon] Failed to start Argon App Bridge: ${err?.message || err}`);
+      return null;
+    });
+
   const srv = app.listen(_activeListenPort, host, () => {
     console.log(`LyricStage v${APP_VERSION} listening at http://127.0.0.1:${_activeListenPort}`);
     if (host === '0.0.0.0') {
@@ -5604,9 +5653,26 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
         );
       }
     }
+    // If launched directly from CLI (non-Electron) with --argon-cmd, execute after boot
+    if (!embedded) {
+      const cliArgon = parseArgonCliArgs(process.argv.slice(2));
+      if (cliArgon) {
+        argonBridgeReady.then((bridge) => {
+          bridge?.executeCommand(cliArgon.command, cliArgon.args, { focus: cliArgon.focus }).catch(() => {});
+        });
+      }
+    }
   });
 
   const gracefulShutdown = async () => {
+    try {
+      await Promise.race([
+        argonBridge?.shutdown?.() || Promise.resolve(),
+        new Promise((r) => setTimeout(r, 1200)),
+      ]);
+    } catch {
+      // ignore
+    }
     try {
       await Promise.race([
         flushPendingCloudSync(notifyLibrarySynced),
@@ -5642,6 +5708,15 @@ export function startServer(port = DEFAULT_PORT, options = {}) {
     process.once('SIGTERM', gracefulShutdown);
   }
   srv.gracefulShutdown = gracefulShutdown;
+  srv.argonBridgeReady = argonBridgeReady;
+  srv.getSseClientCount = () => _sseClients.size;
+  srv.executeArgonCommand = async (command, args = {}, opts = {}) => {
+    const bridge = await argonBridgeReady;
+    if (!bridge) {
+      return { statusCode: 503, body: { ok: false, error: 'Argon bridge is not initialized.' } };
+    }
+    return bridge.executeCommand(command, args, opts);
+  };
   return srv;
 }
 

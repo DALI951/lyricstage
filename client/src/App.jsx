@@ -838,6 +838,8 @@ export default function App() {
           remoteCmdRef.current.seek?.(Number(data.sec));
         } else if (c === 'setVolume' && Number.isFinite(Number(data.volume))) {
           remoteCmdRef.current.setVolume?.(Number(data.volume));
+        } else if (c === 'setMuted' && typeof data.muted === 'boolean') {
+          remoteCmdRef.current.setMuted?.(data.muted);
         } else if (c === 'toggleMute') remoteCmdRef.current.toggleMute?.();
         else if (c === 'setVocalRemoval' && Number.isFinite(Number(data.value))) {
           remoteCmdRef.current.setVocalRemoval?.(Number(data.value));
@@ -845,10 +847,14 @@ export default function App() {
           remoteCmdRef.current.setStemMode?.(data.mode);
         } else if (c === 'setTrack') {
           remoteCmdRef.current.setTrack?.(data.primary, data.secondary);
+        } else if (c === 'setDisplayMode') {
+          remoteCmdRef.current.setDisplayMode?.(data.stageMode, data.viewMode);
         } else if (c === 'adjustOffset' && Number.isFinite(Number(data.delta))) {
           remoteCmdRef.current.adjustOffset?.(Number(data.delta));
         } else if (c === 'playSong' && typeof data.songId === 'string') {
           remoteCmdRef.current.playSong?.(data.songId, Number(data.startSec) || 0);
+        } else if (c === 'playPlaylist' && typeof data.playlistId === 'string') {
+          remoteCmdRef.current.playPlaylist?.(data.playlistId, data.songIds, Boolean(data.shuffle));
         } else if (c === 'handoffLoad') {
           remoteCmdRef.current.handoffLoad?.(data);
         }
@@ -1912,6 +1918,7 @@ export default function App() {
       setVolume(clamped);
       if (clamped > 0 && muted) setMuted(false);
     },
+    setMuted: (m) => setMuted(Boolean(m)),
     toggleMute: () => setMuted((m) => !m),
     setVocalRemoval: (val) => {
       const clamped = Math.max(0, Math.min(1, val));
@@ -1923,6 +1930,14 @@ export default function App() {
       if (typeof primary === 'string' && primary) setPrimaryTrack(primary);
       if (typeof secondary === 'string' && secondary) setSecondaryTrack(secondary);
     },
+    setDisplayMode: (stageMode, nextViewMode) => {
+      if (stageMode === 'lyrics' || stageMode === 'notes' || stageMode === 'both') {
+        setStageDisplayMode(stageMode);
+      }
+      if (nextViewMode === 'stage' || nextViewMode === 'subtitle') {
+        setViewMode(nextViewMode);
+      }
+    },
     adjustOffset: (delta) => {
       const target = playingSongRef.current || activeSong;
       if (!target) return;
@@ -1932,6 +1947,24 @@ export default function App() {
     },
     playSong: (songId, startSec = 0) => {
       playSongById(songId, { startSec });
+    },
+    playPlaylist: async (playlistId, songIds, useShuffle = false) => {
+      try {
+        setActivePlaylistId(playlistId);
+        const ids = Array.isArray(songIds) ? songIds.filter((id) => typeof id === 'string' && id) : [];
+        if (ids.length === 0) return;
+        shuffleRef.current = Boolean(useShuffle);
+        setShuffle(Boolean(useShuffle));
+        const nextQ = replaceQueue(createEmptyQueue(), ids, {
+          startId: ids[0],
+          shuffle: Boolean(useShuffle),
+        });
+        commitQueue(nextQ);
+        const firstId = nextQ.order?.[0] || ids[0];
+        if (firstId) await playSongById(firstId, { startSec: 0 });
+      } catch {
+        // ignore
+      }
     },
     handoffLoad: async (payload) => {
       try {

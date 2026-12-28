@@ -1,10 +1,14 @@
 # HANDOFF - LyricStage
 
-_Updated 2026-12-27_
+_Updated 2026-12-28_
 
 ## State
 
-- Version bumped to `2.8.5` (`2.8.5+285` on Android) across all surfaces and tagged `v2.8.5` for GitHub Releases — automatically mirrored & released to `DALI951/lyricstage-ayoub` via GitHub Actions!
+- Version bumped to `2.8.6` (`2.8.6+286` on Android) across all surfaces and tagged `v2.8.6` for GitHub Releases — automatically mirrored & released to `DALI951/lyricstage-ayoub` via GitHub Actions!
+- **v2.8.6 Argon App Bridge (v1.0) — Local AI Assistant Discovery & Live Control (`server/lib/argon-bridge.js`, `server/index.js`, `desktop/main.cjs`, `client/src/App.jsx`, `tests/argon-bridge.test.js`):**
+  - Added a collision-free local HTTP control server bound strictly to `127.0.0.1:0` (OS-assigned ephemeral port) with a persisted 32-byte hex Bearer token in `DATA_DIR/argon-token.json`, exposing `GET /argon/health`, `GET /argon/commands`, and `POST /argon/execute` with strict validation, window focus support, and in-process concurrency locks.
+  - Auto-registers `%APPDATA%\Argon\apps\lyric-stage.json` atomically on startup (`running: true`) and updates `"running": false` on graceful shutdown while preserving `executablePath`, `commands`, and `cliArgs`.
+  - Added cold-start CLI flag support (`--argon-cmd`, `--argon-args`, `--argon-focus`) with Electron single-instance forwarding and 17 safe/confirm-tagged commands (including `focus_window`, `get_status`, `cancel_task`, live playback/volume/vocal-remover/display/playlist controls, library/lyric search, URL import, AI sync, library rescan, and `delete_song`).
 - **v2.8.5 Real Zero-UAC Self-Updating Engine Fix (`app.asar` `depsHash` Parity) & Stats/Rescan Studio Redesign + 1-Click Rescan All (PC + Android):**
   - **Fixed Zero-UAC Self-Updater (`server/lib/hot-updater.js`, `desktop/main.cjs`, `scripts/build-hot-patch.mjs`, `server/index.js`):**
     - Root-caused why `v2.8.3` fell back to `Setup.exe` (triggering UAC "Yes"): `electron-builder` strips `devDependencies` from packaged `app.asar/package.json`, making packaged apps compute `depsHash` with `electron: ""` (`8997c8838a21a510bbe6e0b9`) while CI hashed `devDependencies.electron` (`f21eea0387aafaefe97ad909`).
