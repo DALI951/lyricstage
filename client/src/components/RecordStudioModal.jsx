@@ -407,6 +407,18 @@ export default function RecordStudioModal({
     }
   };
 
+  // Allow Argon App Bridge to trigger start / stop / save while Record Studio is open
+  useEffect(() => {
+    const onArgonRecord = (ev) => {
+      const act = ev?.detail?.action;
+      if (act === 'start') startRecording();
+      else if (act === 'stop') stopRecording();
+      else if (act === 'save') handleDownloadWav(false);
+    };
+    window.addEventListener('lyricstage:record-studio', onArgonRecord);
+    return () => window.removeEventListener('lyricstage:record-studio', onArgonRecord);
+  });
+
   // Synchronized live karaoke teleprompter during recording & review
   const nowMs = Math.max(0, backingPosSec * 1000 - (song?.syncOffsetMs || 0));
   const { activeIdx, nextIdx } = useMemo(

@@ -2107,6 +2107,12 @@ app.post('/api/songs/:id/export-video', async (req, res) => {
   let coverPath = song.coverFile ? getMediaFilePath(song.id, song.coverFile) : null;
   if (coverPath && !fs.existsSync(coverPath)) coverPath = null;
 
+  const renderAbort = new AbortController();
+  const onReqClose = () => {
+    if (!res.writableEnded) renderAbort.abort();
+  };
+  req.on('close', onReqClose);
+
   try {
     const rendered = await renderSongLyricVideo({
       song,
@@ -2117,8 +2123,10 @@ app.post('/api/songs/:id/export-video', async (req, res) => {
       secondary,
       trimStartSec,
       trimEndSec,
+      signal: renderAbort.signal,
       onProgress: (evt) => broadcastSse('video_export_progress', { songId: song.id, ...evt }),
     });
+    req.off('close', onReqClose);
 
     const aspectTag = rendered.spec.id.replace(':', 'x');
     const fileName = safeDownloadFilename(`${song.title || 'karaoke'}-${aspectTag}`, 'mp4');
